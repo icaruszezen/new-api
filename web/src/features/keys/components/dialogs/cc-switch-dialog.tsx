@@ -23,7 +23,17 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
-import { ComboboxInput } from '@/components/ui/combobox-input'
+import {
+  Combobox,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxList,
+  useComboboxAnchor,
+} from '@/components/ui/combobox'
+import type { ComboboxInputOption } from '@/components/ui/combobox-input'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { getUserModels } from '@/lib/api'
@@ -94,6 +104,82 @@ interface Props {
   tokenKey: string
 }
 
+type CCSwitchModelComboboxProps = {
+  id: string
+  label: string
+  options: ComboboxInputOption[]
+  value: string
+  onValueChange: (value: string) => void
+  placeholder: string
+  emptyText: string
+}
+
+function CCSwitchModelCombobox({
+  id,
+  label,
+  options,
+  value,
+  onValueChange,
+  placeholder,
+  emptyText,
+}: CCSwitchModelComboboxProps) {
+  const anchor = useComboboxAnchor()
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const selected = options.find((option) => option.value === value) ?? null
+
+  return (
+    <Combobox
+      items={options}
+      value={selected}
+      open={open}
+      inputValue={open ? search : value}
+      onInputValueChange={(val, details) => {
+        if (details.reason === 'input-change') {
+          setSearch(val)
+          onValueChange(val)
+        }
+      }}
+      onOpenChange={(nextOpen) => {
+        setOpen(nextOpen)
+        setSearch('')
+      }}
+      onValueChange={(option) => {
+        if (option) onValueChange(option.value)
+      }}
+      filter={(option, query) => {
+        const term = query.trim().toLowerCase()
+        return (
+          option.label.toLowerCase().includes(term) ||
+          option.value.toLowerCase().includes(term)
+        )
+      }}
+      isItemEqualToValue={(item, current) => item.value === current.value}
+    >
+      <div ref={anchor} className='min-w-0'>
+        <ComboboxInput
+          id={id}
+          aria-label={label}
+          triggerAriaLabel={label}
+          placeholder={placeholder}
+          className='w-full'
+          onFocus={() => setOpen(true)}
+        />
+      </div>
+      <ComboboxContent anchor={anchor}>
+        <ComboboxEmpty>{emptyText}</ComboboxEmpty>
+        <ComboboxList>
+          {(option: ComboboxInputOption) => (
+            <ComboboxItem key={option.value} value={option}>
+              {option.label}
+            </ComboboxItem>
+          )}
+        </ComboboxList>
+      </ComboboxContent>
+    </Combobox>
+  )
+}
+
 export function CCSwitchDialog(props: Props) {
   const { t } = useTranslation()
   const [app, setApp] = useState<AppType>('claude')
@@ -152,9 +238,7 @@ export function CCSwitchDialog(props: Props) {
       title={t('Import to CC Switch')}
       contentClassName='sm:max-w-md'
       contentHeight='auto'
-      bodyClassName={
-        currentConfig.modelFields.length === 1 ? 'space-y-4 pb-52' : 'space-y-4'
-      }
+      bodyClassName='space-y-4'
       footer={
         <>
           <Button variant='outline' onClick={() => props.onOpenChange(false)}>
@@ -189,26 +273,26 @@ export function CCSwitchDialog(props: Props) {
         </div>
 
         <div className='space-y-2'>
-          <Label>{t('Name')}</Label>
-          <ComboboxInput
-            options={[]}
+          <Label htmlFor='cc-switch-name'>{t('Name')}</Label>
+          <Input
+            id='cc-switch-name'
             value={name}
-            onValueChange={setName}
+            onChange={(event) => setName(event.target.value)}
             placeholder={currentConfig.defaultName}
-            emptyText=''
-            allowCustomValue={true}
           />
         </div>
 
         {currentConfig.modelFields.map((field) => (
           <div key={field.key} className='space-y-2'>
-            <Label>
+            <Label htmlFor={`cc-switch-${field.key}`}>
               {t(field.labelKey)}
               {field.required && (
                 <span className='text-destructive ml-0.5'>*</span>
               )}
             </Label>
-            <ComboboxInput
+            <CCSwitchModelCombobox
+              id={`cc-switch-${field.key}`}
+              label={t(field.labelKey)}
               options={modelOptions}
               value={models[field.key] || ''}
               onValueChange={(v) =>

@@ -51,7 +51,7 @@ export function ApiKeyGroupCell(props: ApiKeyGroupCellProps) {
         tooltipContent={props.group || '-'}
         tooltipClassName='break-all'
       >
-        <GroupBadge group={props.group} ratio={ratio} />
+        <GroupBadge group={props.group} ratio={ratio} type='text' />
       </TruncatedCell>
     )
   }

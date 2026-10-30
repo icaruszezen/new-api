@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -143,4 +145,48 @@ func TestSetUpLoggerRedactsOAuthCallbackQuery(t *testing.T) {
 		})
 	}
 	assert.Equal(t, "secret-code", handlerCode)
+}
+
+func TestAccessAndPanicLogsFollowLogRotation(t *testing.T) {
+	common.LogWriterMu.Lock()
+	previousMode, previousWriter, previousErrorWriter := gin.Mode(), gin.DefaultWriter, gin.DefaultErrorWriter
+	common.LogWriterMu.Unlock()
+	previousLogDir := *common.LogDir
+	gin.SetMode(gin.TestMode)
+	*common.LogDir = t.TempDir()
+	t.Cleanup(func() {
+		gin.SetMode(previousMode)
+		common.LogWriterMu.Lock()
+		gin.DefaultWriter, gin.DefaultErrorWriter = previousWriter, previousErrorWriter
+		common.LogWriterMu.Unlock()
+		*common.LogDir = previousLogDir
+	})
+
+	logger.SetupLogger()
+	router := gin.New()
+	router.Use(PanicRecover())
+	SetUpLogger(router)
+	router.GET("/ok/:step", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	router.GET("/panic", func(c *gin.Context) { panic("rotation-panic-marker") })
+
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok/before-rotation", nil))
+	content, err := os.ReadFile(logger.GetCurrentLogPath())
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "/ok/before-rotation")
+
+	// Rotation closes the file the middleware saw at startup. The new file may
+	// reuse the old name when both calls land in the same second; the checks
+	// below hold either way because only the new descriptor stays open.
+	logger.SetupLogger()
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ok/after-rotation", nil))
+	panicResponse := httptest.NewRecorder()
+	router.ServeHTTP(panicResponse, httptest.NewRequest(http.MethodGet, "/panic", nil))
+	require.Equal(t, http.StatusInternalServerError, panicResponse.Code)
+
+	content, err = os.ReadFile(logger.GetCurrentLogPath())
+	require.NoError(t, err)
+	assert.Contains(t, string(content), "/ok/after-rotation")
+	assert.Contains(t, string(content), "[Recovery]")
+	assert.Contains(t, string(content), "rotation-panic-marker\n")
+	assert.Contains(t, string(content), "middleware/logger_test.go")
 }

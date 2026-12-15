@@ -313,6 +313,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 		drainStart   time.Time
 		drainExpired <-chan time.Time
 		handlerErr   *types.NewAPIError
+		started      bool
 	)
 streamLoop:
 	for {
@@ -349,6 +350,9 @@ streamLoop:
 				info.SetFirstResponseTime()
 				info.ReceivedResponseCount++
 				handlerErr = claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
+				if handlerErr == nil {
+					started = true
+				}
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println("unknown tag:", v.Tag)
 				handlerErr = types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest)
@@ -410,7 +414,8 @@ streamLoop:
 		logger.LogError(c, fmt.Sprintf("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
 	}
 	if handlerErr != nil {
-		return handlerErr, nil
+		usage, err := claude.HandleStartedStreamError(c, info, claudeInfo, started, handlerErr)
+		return err, usage
 	}
 	claude.HandleStreamFinalResponse(c, info, claudeInfo)
 	return nil, claudeInfo.Usage

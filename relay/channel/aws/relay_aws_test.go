@@ -736,6 +736,14 @@ func TestAwsStreamHandlerRecordsUpstreamEnd(t *testing.T) {
 			events:         append(append([]string{}, awsClaudeStreamStart...), `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`),
 			wantEndReason:  relaycommon.StreamEndReasonHandlerStop,
 			wantEndError:   "Overloaded",
+			wantHandlerErr: false,
+			wantDone:       true,
+		},
+		{
+			name:           "claude error event before output",
+			events:         []string{awsClaudeStreamStart[0], `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`},
+			wantEndReason:  relaycommon.StreamEndReasonHandlerStop,
+			wantEndError:   "Overloaded",
 			wantHandlerErr: true,
 		},
 	}

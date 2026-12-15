@@ -3682,7 +3682,7 @@
     "Payment return URL is empty. Create the product without a SuccessURL redirect?": "URL возврата платежа пуст. Создать продукт без перенаправления SuccessURL?",
     "Payment type key": "Ключ типа оплаты",
     "Payment type key is required": "Ключ типа оплаты обязателен",
-    "Payment, redemption codes, subscription plans, and invitation rewards are locked until the root administrator confirms the compliance terms.": "Платежи, коды пополнения, планы подписки и награды за приглашения заблокированы, пока root-администратор не подтвердит условия соответствия.",
+    "Payment, redemption codes, subscription plans, and invitation rewards are locked until the root administrator confirms the compliance terms.": "Платежи, коды пополнения, планы подписки и награды за приглашения заблокированы, пока суперадминистратор не подтвердит условия соответствия.",
     "Payout order": "Порядок начислений",
     "Payouts": "Выплаты",
     "Peak": "Пик",

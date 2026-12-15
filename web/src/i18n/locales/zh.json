@@ -3682,7 +3682,7 @@
     "Payment return URL is empty. Create the product without a SuccessURL redirect?": "支付返回 URL 为空。是否在没有 SuccessURL 跳转的情况下创建产品？",
     "Payment type key": "支付处理标识",
     "Payment type key is required": "支付处理标识不能为空",
-    "Payment, redemption codes, subscription plans, and invitation rewards are locked until the root administrator confirms the compliance terms.": "在根管理员确认合规条款之前，支付、兑换码、订阅套餐和邀请奖励功能将保持锁定。",
+    "Payment, redemption codes, subscription plans, and invitation rewards are locked until the root administrator confirms the compliance terms.": "在超级管理员确认合规条款之前，支付、兑换码、订阅套餐和邀请奖励功能将保持锁定。",
     "Payout order": "发放顺序",
     "Payouts": "发放次数",
     "Peak": "峰值",

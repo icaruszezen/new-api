@@ -29,7 +29,6 @@ import { afterAll, afterEach, beforeAll, expect, test } from 'vitest'
 
 import { SearchProvider } from '@/context/search-provider'
 import { ROLE } from '@/lib/roles'
-import { STATUS_QUERY_KEY } from '@/lib/status-query'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CommandMenu } from '../command-menu'
@@ -73,7 +72,7 @@ async function searchEntriesFor(role: number, sidebarModulesAdmin = '') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   })
-  client.setQueryData(STATUS_QUERY_KEY, {
+  client.setQueryData(['status'], {
     SidebarModulesAdmin: sidebarModulesAdmin,
   })
   const router = createRouter({

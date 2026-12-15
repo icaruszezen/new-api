@@ -92,7 +92,7 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
 	}
 
 	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s\n", service.RewriteStreamErrorPayload(c, data))})
+	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", service.RewriteStreamErrorPayload(c, data))})
 	_ = FlushWriter(c)
 }
 

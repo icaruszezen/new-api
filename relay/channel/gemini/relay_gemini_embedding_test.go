@@ -18,7 +18,6 @@ import (
 )
 
 func TestGeminiEmbeddingHandlersBillUpstreamUsageMetadata(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	const estimate = 99
 	const withUsage = `"usageMetadata":{"promptTokenCount":12,"promptTokenDetails":[{"modality":"TEXT","tokenCount":4},{"modality":"IMAGE","tokenCount":8}]}`
 	tests := []struct {

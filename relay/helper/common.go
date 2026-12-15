@@ -71,6 +71,9 @@ func SetEventStreamHeaders(c *gin.Context) {
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
 	if requestContextDone(c) {
 		return nil
 	}
@@ -78,9 +81,15 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	jsonData, err := common.Marshal(resp)
 	if err != nil {
 		common.SysError("error marshalling stream response: " + err.Error())
-	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-		c.Render(-1, common.CustomEvent{Data: "data: " + service.RewriteStreamErrorPayload(c, string(jsonData))})
+		return err
+	}
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
+	event.Data = "data: " + service.RewriteStreamErrorPayload(c, string(jsonData))
+	if err := event.Render(c.Writer); err != nil {
+		return err
 	}
 	_ = FlushWriter(c)
 	return nil
@@ -119,7 +128,10 @@ func StringData(c *gin.Context, str string) error {
 		return clientGoneError(c)
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + service.RewriteStreamErrorPayload(c, str)})
+	event := common.CustomEvent{Data: "data: " + service.RewriteStreamErrorPayload(c, str)}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
 	return FlushWriter(c)
 }
 
@@ -162,12 +174,24 @@ func Done(c *gin.Context) {
 // StreamErrorData ends a stream whose response has already started with an
 // error event in the client's protocol.
 func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
-	if format == types.RelayFormatClaude {
+	switch format {
+	case types.RelayFormatClaude:
 		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError()})
-		return
+	case types.RelayFormatOpenAIResponses:
+		payload, err := common.Marshal(gin.H{
+			"type":  "error",
+			"error": apiError.ToOpenAIError(),
+		})
+		if err != nil {
+			return
+		}
+		_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(payload))
+	case types.RelayFormatGemini:
+		_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
+	default:
+		_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
+		Done(c)
 	}
-	_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
-	Done(c)
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

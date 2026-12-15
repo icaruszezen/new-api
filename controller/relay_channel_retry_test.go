@@ -823,9 +823,49 @@ func TestShouldRetryStopsOnceClientIsGone(t *testing.T) {
 	upstreamFailure := types.NewOpenAIError(errors.New("bad response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	channelFailure := types.NewError(errors.New("no key"), types.ErrorCodeChannelNoAvailableKey)
 
-	assert.True(t, shouldRetry(newContext(false), upstreamFailure, 1), "a connected client gets another channel")
+	assert.True(t, shouldRetry(newContext(false), types.RelayFormatOpenAI, upstreamFailure, 1), "a connected client gets another channel")
 	// After the client disconnected, a retry would be read to the end and
 	// billed on a channel that drains, with nobody waiting for the answer.
-	assert.False(t, shouldRetry(newContext(true), upstreamFailure, 1))
-	assert.False(t, shouldRetry(newContext(true), channelFailure, 1))
+	assert.False(t, shouldRetry(newContext(true), types.RelayFormatOpenAI, upstreamFailure, 1))
+	assert.False(t, shouldRetry(newContext(true), types.RelayFormatOpenAI, channelFailure, 1))
+}
+
+func TestShouldRetryStopsAfterResponseWritten(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	upstreamFailure := types.NewOpenAIError(errors.New("mid-stream failure"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	_, err := c.Writer.WriteString("data: partial\n\n")
+	require.NoError(t, err)
+	require.True(t, c.Writer.Written())
+
+	assert.False(t, shouldRetry(c, types.RelayFormatOpenAI, upstreamFailure, 2), "must not retry HTTP/SSE after bytes were written to client")
+	assert.False(t, shouldRetry(c, types.RelayFormatOpenAIResponses, upstreamFailure, 2))
+	assert.True(t, shouldRetry(c, types.RelayFormatOpenAIRealtime, upstreamFailure, 2), "realtime websocket marks writer written during upgrade")
+}
+
+func TestRelayResponsesFirstTokenErrorSkipsDuplicateStreamErrorData(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	db := setupChannelRetryRelayEnv(t)
+	prevFirstTokenLog := common.FirstTokenErrorLogEnabled
+	common.FirstTokenErrorLogEnabled = false
+	t.Cleanup(func() { common.FirstTokenErrorLogEnabled = prevFirstTokenLog })
+
+	sseBody := "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":17000,\"output_tokens\":1,\"total_tokens\":17001}}}\n\n" +
+		"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"message\":\"after fake completed\"}}}\n\n"
+	upstream := newScriptedUpstream(t, channelRetryContentTypeEvent, sseBody)
+	channel := createChannelRetryTestChannel(t, db, channelRetryTestChannelID, constant.ChannelTypeOpenAI, upstream.server.URL, "", "")
+
+	c, recorder := newChannelRetryRelayContext(t, "/v1/responses", channel, `{"model":"channel-retry-model","input":"hi","stream":true}`)
+	Relay(c, types.RelayFormatOpenAIResponses)
+
+	body := recorder.Body.String()
+	assert.Contains(t, body, `"type":"response.failed"`)
+	assert.NotContains(t, body, "event: error", "FirstTokenErrorHandled must not append a duplicate SSE error frame")
+	assert.NotContains(t, body, "[DONE]", "Responses stream must not append a Chat Completions [DONE] sentinel")
+	assert.Empty(t, channelRetryConsumeLogs(t, db))
+	userQuota, tokenQuota := channelRetryUserAndTokenQuota(t, db)
+	assert.Equal(t, channelRetryTestQuota, userQuota)
+	assert.Equal(t, channelRetryTestQuota, tokenQuota)
 }

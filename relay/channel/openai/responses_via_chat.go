@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -84,7 +85,10 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 			return false
 		}
-		helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, string(data))
+		if err := helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, string(data)); err != nil && !errors.Is(err, helper.ErrClientGone) {
+			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError, types.ErrOptionWithSkipRetry())
+			return false
+		}
 		return true
 	}
 
@@ -131,6 +135,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}, helper.WithFirstResponsePredicate(hasOpenAIStreamOutput))
 
 	if streamErr != nil {
+		if c.Writer != nil && c.Writer.Written() {
+			types.ErrOptionWithSkipRetry()(streamErr)
+		}
 		return nil, streamErr
 	}
 
@@ -142,14 +149,25 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 
 	finalResults, err := relayconvert.FinalizeStreamResponse(c, info, state)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+		apiErr := types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+		if c.Writer != nil && c.Writer.Written() {
+			types.ErrOptionWithSkipRetry()(apiErr)
+		}
+		return nil, apiErr
 	}
 	for _, result := range finalResults {
 		event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
 		if !ok {
-			return nil, types.NewOpenAIError(fmt.Errorf("expected OAI responses stream event, got %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			apiErr := types.NewOpenAIError(fmt.Errorf("expected OAI responses stream event, got %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			if c.Writer != nil && c.Writer.Written() {
+				types.ErrOptionWithSkipRetry()(apiErr)
+			}
+			return nil, apiErr
 		}
 		if !sendEvent(event) {
+			if c.Writer != nil && c.Writer.Written() {
+				types.ErrOptionWithSkipRetry()(streamErr)
+			}
 			return nil, streamErr
 		}
 	}

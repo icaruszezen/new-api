@@ -5,14 +5,37 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 )
 
+func usablePerfMetricGroups(c *gin.Context) []string {
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	usableGroups := service.GetUserUsableGroups(userGroup)
+	// A non-nil empty list restricts the metrics query to zero groups.
+	groups := make([]string, 0, len(usableGroups))
+	for group := range usableGroups {
+		if group == "auto" || ratio_setting.ContainsGroupRatio(group) {
+			groups = append(groups, group)
+		}
+	}
+	return groups
+}
+
 func GetPerfMetricsSummary(c *gin.Context) {
+	getPerfMetricsSummary(c, usablePerfMetricGroups(c))
+}
+
+func GetDashboardPerfMetricsSummary(c *gin.Context) {
+	getPerfMetricsSummary(c, append(lo.Keys(ratio_setting.GetGroupRatioCopy()), "auto"))
+}
+
+func getPerfMetricsSummary(c *gin.Context, groups []string) {
 	hours := 24
 	if rawHours := c.Query("hours"); rawHours != "" {
 		if parsed, err := strconv.Atoi(rawHours); err == nil {
@@ -20,8 +43,7 @@ func GetPerfMetricsSummary(c *gin.Context) {
 		}
 	}
 
-	activeGroups := append(lo.Keys(ratio_setting.GetGroupRatioCopy()), "auto")
-	result, err := perfmetrics.QuerySummaryAll(hours, activeGroups)
+	result, err := perfmetrics.QuerySummaryAll(hours, groups)
 	if err != nil {
 		common.ApiErrorStatus(c, http.StatusInternalServerError, err)
 		return
@@ -50,9 +72,26 @@ func GetPerfMetrics(c *gin.Context) {
 		}
 	}
 
+	allowedGroups := usablePerfMetricGroups(c)
+	allowedSet := make(map[string]struct{}, len(allowedGroups))
+	for _, g := range allowedGroups {
+		allowedSet[g] = struct{}{}
+	}
+	requestedGroup := c.Query("group")
+	if len(allowedSet) == 0 || (requestedGroup != "" && func() bool { _, ok := allowedSet[requestedGroup]; return !ok }()) {
+		c.JSON(http.StatusOK, gin.H{
+			"success": true,
+			"data": perfmetrics.QueryResult{
+				ModelName: modelName,
+				Groups:    []perfmetrics.GroupResult{},
+			},
+		})
+		return
+	}
+
 	result, err := perfmetrics.Query(perfmetrics.QueryParams{
 		Model: modelName,
-		Group: c.Query("group"),
+		Group: requestedGroup,
 		Hours: hours,
 	})
 	if err != nil {
@@ -60,18 +99,13 @@ func GetPerfMetrics(c *gin.Context) {
 		return
 	}
 
-	result.Groups = filterActiveGroups(result.Groups)
+	result.Groups = lo.Filter(result.Groups, func(g perfmetrics.GroupResult, _ int) bool {
+		_, ok := allowedSet[g.Group]
+		return ok
+	})
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data":    result,
-	})
-}
-
-func filterActiveGroups(groups []perfmetrics.GroupResult) []perfmetrics.GroupResult {
-	activeRatios := ratio_setting.GetGroupRatioCopy()
-	return lo.Filter(groups, func(g perfmetrics.GroupResult, _ int) bool {
-		_, ok := activeRatios[g.Group]
-		return ok || g.Group == "auto"
 	})
 }

@@ -162,7 +162,10 @@ func TestDisabledPricingRequiresRootAuthentication(t *testing.T) {
 				c.JSON(http.StatusOK, gin.H{"success": true})
 			})
 
-			response := middlewareBearerRequest(router, "/api/"+module, token)
+			response := httptest.NewRecorder()
+			request := httptest.NewRequest(http.MethodGet, "/api/"+module, nil)
+			request.Header.Set("Authorization", "Bearer "+token)
+			router.ServeHTTP(response, request)
 
 			assert.Equal(t, tc.wantStatus, response.Code)
 			assert.Equal(t, tc.wantStatus == http.StatusOK, handled)

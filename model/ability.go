@@ -122,6 +122,44 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 }
 
 func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
+	return GetChannelExcluding(group, model, retry, requestPath, nil)
+}
+
+func GetChannelExcluding(group string, model string, retry int, requestPath string, exclusion *ChannelRetryExclusion) (*Channel, error) {
+	if exclusion.HasFailedChannels() {
+		var abilities []Ability
+		if err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).Find(&abilities).Error; err != nil {
+			return nil, err
+		}
+		if len(abilities) == 0 {
+			normalizedModel := ratio_setting.FormatMatchingModelName(model)
+			if normalizedModel != model {
+				if err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, normalizedModel, true).Find(&abilities).Error; err != nil {
+					return nil, err
+				}
+			}
+		}
+		abilities = filterAbilitiesByRequestPathAndModel(abilities, requestPath, model)
+		if len(abilities) == 0 {
+			return nil, nil
+		}
+
+		channelIds := make([]int, 0, len(abilities))
+		seen := make(map[int]struct{}, len(abilities))
+		for _, ability := range abilities {
+			if _, ok := seen[ability.ChannelId]; ok {
+				continue
+			}
+			seen[ability.ChannelId] = struct{}{}
+			channelIds = append(channelIds, ability.ChannelId)
+		}
+		var channels []*Channel
+		if err := DB.Where("id IN ? and status = ?", channelIds, common.ChannelStatusEnabled).Find(&channels).Error; err != nil {
+			return nil, err
+		}
+		return selectChannelFromCandidates(channels, group, model, retry, exclusion)
+	}
+
 	var abilities []Ability
 
 	var err error = nil

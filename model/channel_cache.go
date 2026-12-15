@@ -111,70 +111,180 @@ func SyncChannelCache(frequency int) {
 	}
 }
 
+// ChannelRetryExclusion tracks channels and multi-key indices that have already
+// failed during a single request's cross-channel retry lifecycle.
+type ChannelRetryExclusion struct {
+	FailedChannels        map[int]struct{}
+	FailedMultiKeyIndices map[int]map[int]struct{}
+}
+
+func (e *ChannelRetryExclusion) RecordFailure(channelId int, isMultiKey bool, keyIndex int) {
+	if e == nil || channelId == 0 {
+		return
+	}
+	if e.FailedChannels == nil {
+		e.FailedChannels = make(map[int]struct{})
+	}
+	e.FailedChannels[channelId] = struct{}{}
+	if isMultiKey {
+		if e.FailedMultiKeyIndices == nil {
+			e.FailedMultiKeyIndices = make(map[int]map[int]struct{})
+		}
+		if e.FailedMultiKeyIndices[channelId] == nil {
+			e.FailedMultiKeyIndices[channelId] = make(map[int]struct{})
+		}
+		e.FailedMultiKeyIndices[channelId][keyIndex] = struct{}{}
+	}
+}
+
+func (e *ChannelRetryExclusion) HasFailedChannels() bool {
+	return e != nil && len(e.FailedChannels) > 0
+}
+
+func (e *ChannelRetryExclusion) IsChannelFailed(channelId int) bool {
+	if e == nil || len(e.FailedChannels) == 0 {
+		return false
+	}
+	_, ok := e.FailedChannels[channelId]
+	return ok
+}
+
+func (e *ChannelRetryExclusion) ExcludedKeyIndices(channelId int) map[int]struct{} {
+	if e == nil || len(e.FailedMultiKeyIndices) == 0 {
+		return nil
+	}
+	return e.FailedMultiKeyIndices[channelId]
+}
+
 func GetRandomSatisfiedChannel(group string, model string, retry int, requestPath string) (*Channel, error) {
+	return GetRandomSatisfiedChannelExcluding(group, model, retry, requestPath, nil)
+}
+
+func GetRandomSatisfiedChannelExcluding(group string, model string, retry int, requestPath string, exclusion *ChannelRetryExclusion) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry, requestPath)
+		return GetChannelExcluding(group, model, retry, requestPath, exclusion)
 	}
 
 	channelSyncLock.RLock()
-	defer channelSyncLock.RUnlock()
-
 	// First, try to find channels with the exact model name.
-	channels := filterChannelsByRequestPathAndModel(group2model2channels[group][model], requestPath, model)
+	channelIds := filterChannelsByRequestPathAndModel(group2model2channels[group][model], requestPath, model)
 
 	// If no channels found, try to find channels with the normalized model name.
-	if len(channels) == 0 {
+	if len(channelIds) == 0 {
 		normalizedModel := ratio_setting.FormatMatchingModelName(model)
-		channels = filterChannelsByRequestPathAndModel(group2model2channels[group][normalizedModel], requestPath, model)
+		channelIds = filterChannelsByRequestPathAndModel(group2model2channels[group][normalizedModel], requestPath, model)
 	}
 
-	if len(channels) == 0 {
+	if len(channelIds) == 0 {
+		channelSyncLock.RUnlock()
 		return nil, nil
 	}
 
-	if len(channels) == 1 {
-		if channel, ok := channelsIDM[channels[0]]; ok {
-			return channel, nil
+	candidates := make([]*Channel, 0, len(channelIds))
+	seen := make(map[int]struct{}, len(channelIds))
+	for _, channelId := range channelIds {
+		if _, dup := seen[channelId]; dup {
+			continue
 		}
-		return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channels[0])
+		seen[channelId] = struct{}{}
+		channel, ok := channelsIDM[channelId]
+		if !ok {
+			channelSyncLock.RUnlock()
+			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+		}
+		candidates = append(candidates, channel)
+	}
+	// Release channelSyncLock before selectChannelFromCandidates so multi-key
+	// checks (which acquire per-channel pollingLock) never invert lock order.
+	channelSyncLock.RUnlock()
+
+	return selectChannelFromCandidates(candidates, group, model, retry, exclusion)
+}
+
+func selectChannelFromCandidates(candidates []*Channel, group string, modelName string, retry int, exclusion *ChannelRetryExclusion) (*Channel, error) {
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+
+	if exclusion.HasFailedChannels() {
+		pool := make([]*Channel, 0, len(candidates))
+		for _, channel := range candidates {
+			if !exclusion.IsChannelFailed(channel.Id) {
+				pool = append(pool, channel)
+			}
+		}
+		if len(pool) == 0 {
+			for _, channel := range candidates {
+				if channel.HasUntriedEnabledKey(exclusion.ExcludedKeyIndices(channel.Id)) {
+					pool = append(pool, channel)
+				}
+			}
+		}
+		if len(pool) == 0 {
+			return nil, nil
+		}
+
+		maxPriority := pool[0].GetPriority()
+		for _, channel := range pool[1:] {
+			if p := channel.GetPriority(); p > maxPriority {
+				maxPriority = p
+			}
+		}
+		targetChannels := make([]*Channel, 0, len(pool))
+		for _, channel := range pool {
+			if channel.GetPriority() == maxPriority {
+				targetChannels = append(targetChannels, channel)
+			}
+		}
+		return selectWeightedChannel(targetChannels)
+	}
+
+	if len(candidates) == 1 {
+		return candidates[0], nil
 	}
 
 	uniquePriorities := make(map[int]bool)
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			uniquePriorities[int(channel.GetPriority())] = true
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
-		}
+	for _, channel := range candidates {
+		uniquePriorities[int(channel.GetPriority())] = true
 	}
-	var sortedUniquePriorities []int
+	sortedUniquePriorities := make([]int, 0, len(uniquePriorities))
 	for priority := range uniquePriorities {
 		sortedUniquePriorities = append(sortedUniquePriorities, priority)
 	}
 	sort.Sort(sort.Reverse(sort.IntSlice(sortedUniquePriorities)))
 
-	if retry >= len(uniquePriorities) {
-		retry = len(uniquePriorities) - 1
+	if retry >= len(sortedUniquePriorities) {
+		retry = len(sortedUniquePriorities) - 1
+	}
+	if retry < 0 {
+		retry = 0
 	}
 	targetPriority := int64(sortedUniquePriorities[retry])
 
-	// get the priority for the given retry number
-	var sumWeight = 0
-	var targetChannels []*Channel
-	for _, channelId := range channels {
-		if channel, ok := channelsIDM[channelId]; ok {
-			if channel.GetPriority() == targetPriority {
-				sumWeight += channel.GetWeight()
-				targetChannels = append(targetChannels, channel)
-			}
-		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+	targetChannels := make([]*Channel, 0, len(candidates))
+	for _, channel := range candidates {
+		if channel.GetPriority() == targetPriority {
+			targetChannels = append(targetChannels, channel)
 		}
 	}
-
 	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+		return nil, fmt.Errorf("no channel found, group: %s, model: %s, priority: %d", group, modelName, targetPriority)
+	}
+	return selectWeightedChannel(targetChannels)
+}
+
+func selectWeightedChannel(targetChannels []*Channel) (*Channel, error) {
+	if len(targetChannels) == 0 {
+		return nil, errors.New("channel not found")
+	}
+	if len(targetChannels) == 1 {
+		return targetChannels[0], nil
+	}
+
+	sumWeight := 0
+	for _, channel := range targetChannels {
+		sumWeight += channel.GetWeight()
 	}
 
 	// smoothing factor and adjustment
@@ -191,7 +301,7 @@ func GetRandomSatisfiedChannel(group string, model string, retry int, requestPat
 		smoothingFactor = 100
 	}
 
-	// Calculate the total weight of all channels up to endIdx
+	// Calculate the total weight of all channels
 	totalWeight := sumWeight * smoothingFactor
 
 	// Generate a random value in the range [0, totalWeight)

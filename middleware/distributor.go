@@ -114,10 +114,11 @@ func Distribute() func(c *gin.Context) {
 						if usingGroup == "auto" {
 							userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 							autoGroups := service.GetRequestAutoGroups(c, userGroup)
-							for _, g := range autoGroups {
+							for idx, g := range autoGroups {
 								if model.IsChannelEnabledForGroupModel(g, modelRequest.Model, preferred.Id) {
 									selectGroup = g
 									common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
+									common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, idx)
 									channel = preferred
 									affinityUsable = true
 									service.MarkChannelAffinityUsed(c, g, preferred.Id)
@@ -481,7 +482,11 @@ func SetupContextForSelectedChannel(c *gin.Context, channel *model.Channel, mode
 	common.SetContextKey(c, constant.ContextKeyChannelModelMapping, channel.GetModelMapping())
 	common.SetContextKey(c, constant.ContextKeyChannelStatusCodeMapping, channel.GetStatusCodeMapping())
 
-	key, index, newAPIError := channel.GetNextEnabledKey()
+	var excludedKeys map[int]struct{}
+	if exclusion, ok := common.GetContextKeyType[*model.ChannelRetryExclusion](c, constant.ContextKeyRetryExclusion); ok && exclusion != nil {
+		excludedKeys = exclusion.ExcludedKeyIndices(channel.Id)
+	}
+	key, index, newAPIError := channel.GetNextEnabledKeyExcluding(excludedKeys)
 	if newAPIError != nil {
 		return newAPIError
 	}

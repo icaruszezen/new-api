@@ -38,7 +38,11 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
-import { LOG_TYPE_ALL_VALUE, LOG_TYPE_FILTERS } from '../constants'
+import {
+  LOG_TYPE_ALL_VALUE,
+  LOG_TYPE_ENUM,
+  LOG_TYPE_FILTERS,
+} from '../constants'
 import { buildSearchParams } from '../lib/filter'
 import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
@@ -68,13 +72,19 @@ function isLogTypeValue(value: string): value is LogTypeValue {
   return logTypeValueSet.has(value)
 }
 
-function getLogTypeValue(value: unknown): LogTypeValue {
-  return Array.isArray(value) &&
+function getLogTypeValue(value: unknown, isAdmin: boolean): LogTypeValue {
+  if (
+    Array.isArray(value) &&
     value.length === 1 &&
     typeof value[0] === 'string' &&
     isLogTypeValue(value[0])
-    ? value[0]
-    : LOG_TYPE_ALL_VALUE
+  ) {
+    if (!isAdmin && value[0] === String(LOG_TYPE_ENUM.RETRY)) {
+      return LOG_TYPE_ALL_VALUE
+    }
+    return value[0]
+  }
+  return LOG_TYPE_ALL_VALUE
 }
 
 function buildSearchSourceKey(values: {
@@ -149,11 +159,12 @@ export function CommonLogsFilterBar<TData>(
       upstreamRequestId: searchParams.upstreamRequestId || undefined,
     }
     return {
-      sourceKey: buildSearchSourceKey(sourceValues),
+      sourceKey: `${isAdmin ? 'admin' : 'user'}\u001f${buildSearchSourceKey(sourceValues)}`,
       filters,
-      logType: getLogTypeValue(searchParams.type),
+      logType: getLogTypeValue(searchParams.type, isAdmin),
     }
   }, [
+    isAdmin,
     searchParams.startTime,
     searchParams.endTime,
     searchParams.channel,
@@ -210,7 +221,7 @@ export function CommonLogsFilterBar<TData>(
       endTime: end.getTime(),
     }
     setDraft({
-      sourceKey: buildSearchSourceKey(resetSearch),
+      sourceKey: `${isAdmin ? 'admin' : 'user'}\u001f${buildSearchSourceKey(resetSearch)}`,
       filters: resetFilters,
       logType: LOG_TYPE_ALL_VALUE,
     })
@@ -225,7 +236,7 @@ export function CommonLogsFilterBar<TData>(
     })
     queryClient.invalidateQueries({ queryKey: ['logs'] })
     queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
-  }, [navigate, queryClient])
+  }, [isAdmin, navigate, queryClient])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
@@ -255,13 +266,22 @@ export function CommonLogsFilterBar<TData>(
   const sensitiveInputClass = sensitiveVisible
     ? undefined
     : '[-webkit-text-security:disc]'
+  const visibleLogTypeFilters = useMemo(
+    () =>
+      isAdmin
+        ? LOG_TYPE_FILTERS
+        : LOG_TYPE_FILTERS.filter(
+            (type) => type.value !== String(LOG_TYPE_ENUM.RETRY)
+          ),
+    [isAdmin]
+  )
   const logTypeItems = useMemo(
     () =>
-      LOG_TYPE_FILTERS.map((type) => ({
+      visibleLogTypeFilters.map((type) => ({
         value: type.value,
         label: t(type.label),
       })),
-    [t]
+    [t, visibleLogTypeFilters]
   )
   const logTypeLabel =
     logTypeItems.find((type) => type.value === logType)?.label ?? t('All Types')
@@ -351,7 +371,7 @@ export function CommonLogsFilterBar<TData>(
         </SelectTrigger>
         <SelectContent alignItemWithTrigger={false}>
           <SelectGroup>
-            {LOG_TYPE_FILTERS.map((type) => (
+            {visibleLogTypeFilters.map((type) => (
               <SelectItem key={type.value} value={type.value}>
                 {t(type.label)}
               </SelectItem>

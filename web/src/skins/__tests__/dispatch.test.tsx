@@ -63,6 +63,7 @@ describe('authenticated console skin dispatch', () => {
   })
 
   test('renders the classic shell when the administrator chose classic', () => {
+    setUserRole(ROLE.USER)
     renderConsole('classic')
 
     expect(screen.getByTestId('classic-shell')).toBeInTheDocument()
@@ -71,6 +72,7 @@ describe('authenticated console skin dispatch', () => {
   })
 
   test('renders the next shell when the administrator chose next', () => {
+    setUserRole(ROLE.USER)
     renderConsole('next')
 
     expect(screen.getByTestId('next-shell')).toBeInTheDocument()
@@ -124,11 +126,19 @@ describe('authenticated console skin dispatch', () => {
   })
 
   test('renders the classic shell while the status response is unavailable', () => {
+    setUserRole(ROLE.USER)
     renderConsole(undefined)
 
     expect(screen.getByTestId('classic-shell')).toBeInTheDocument()
     expect(screen.queryByTestId('next-shell')).toBeNull()
     expect(document.body.getAttribute('data-ui-skin')).toBe('classic')
+  })
+
+  test('unmounts authenticated console shells when signed out', () => {
+    renderConsole('next')
+
+    expect(screen.queryByTestId('next-shell')).toBeNull()
+    expect(screen.queryByTestId('classic-shell')).toBeNull()
   })
 
   test('clears the body marker once the console unmounts', () => {

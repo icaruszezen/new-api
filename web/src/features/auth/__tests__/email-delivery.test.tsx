@@ -29,7 +29,6 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { Toaster } from '@/components/ui/sonner'
 import { api } from '@/lib/api'
-import { STATUS_QUERY_KEY } from '@/lib/status-query'
 
 import { ForgotPassword } from '../forgot-password'
 import { SignUp } from '../sign-up'
@@ -37,7 +36,7 @@ import type { SystemStatus } from '../types'
 
 async function renderAuthPage(page: typeof SignUp, status: SystemStatus) {
   const client = new QueryClient()
-  client.setQueryData(STATUS_QUERY_KEY, status)
+  client.setQueryData(['status'], status)
   const router = createRouter({
     routeTree: createRootRoute({ component: page }),
     history: createMemoryHistory({ initialEntries: ['/'] }),

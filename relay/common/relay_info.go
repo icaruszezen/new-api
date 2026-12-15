@@ -894,6 +894,10 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	return options
 }
 
+func (info *RelayInfo) IsFirstResponsePending() bool {
+	return info != nil && !info.firstResponseSet.Load()
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.firstResponseSet.CompareAndSwap(false, true) {
 		now := time.Now()

@@ -5857,6 +5857,7 @@
     "If this email is available for registration, we will send a verification code.": "Si cette adresse peut être utilisée pour créer un compte, nous vous enverrons un code de vérification.",
     "If this email is registered, we will send a password reset link.": "Si cette adresse est associée à un compte, nous vous enverrons un lien de réinitialisation du mot de passe.",
     "Start ≤ end: within the day; start > end: across midnight": "Début ≤ fin : plage dans la journée ; début > fin : plage après minuit",
-    "Time range": "Plage horaire"
+    "Time range": "Plage horaire",
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Préférence enregistrée comme {{pref}}, mais aucun abonnement actif. Les demandes seront rejetées."
   }
 }

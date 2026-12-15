@@ -5857,6 +5857,7 @@
     "If this email is available for registration, we will send a verification code.": "If this email is available for registration, we will send a verification code.",
     "If this email is registered, we will send a password reset link.": "If this email is registered, we will send a password reset link.",
     "Start ≤ end: within the day; start > end: across midnight": "Start ≤ end: within the day; start > end: across midnight",
-    "Time range": "Time range"
+    "Time range": "Time range",
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Preference saved as {{pref}}, but no active subscription. Requests will be rejected."
   }
 }

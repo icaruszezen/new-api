@@ -5857,6 +5857,7 @@
     "If this email is available for registration, we will send a verification code.": "如果该邮箱可用于注册，我们会发送验证码。",
     "If this email is registered, we will send a password reset link.": "如果该邮箱已注册，我们会发送密码重置链接。",
     "Start ≤ end: within the day; start > end: across midnight": "开始 ≤ 结束为当日区间，开始 > 结束为跨零点区间",
-    "Time range": "时间范围"
+    "Time range": "时间范围",
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "已保存偏好为{{pref}}，当前无生效订阅，请求将被拒绝"
   }
 }

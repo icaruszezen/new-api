@@ -152,6 +152,9 @@ export function useApiKeyMutateForm(params: UseApiKeyMutateFormParams) {
 
   useEffect(() => {
     if (!params.open) {
+      form.reset(
+        getApiKeyFormDefaultValues(defaultUseAutoGroup && backendHasAuto)
+      )
       setInitializedTarget(null)
       return
     }
@@ -290,7 +293,7 @@ export function useApiKeyMutateForm(params: UseApiKeyMutateFormParams) {
 
   const handleSetExpiry = (months: number, days: number, hours: number) => {
     if (months === 0 && days === 0 && hours === 0) {
-      form.setValue('expired_time', undefined)
+      form.setValue('expired_time', null)
       return
     }
 
@@ -304,9 +307,6 @@ export function useApiKeyMutateForm(params: UseApiKeyMutateFormParams) {
 
   const handleOpenChange = (open: boolean) => {
     params.onOpenChange(open)
-    if (!open) {
-      form.reset()
-    }
   }
 
   const { meta: currencyMeta } = getCurrencyDisplay()

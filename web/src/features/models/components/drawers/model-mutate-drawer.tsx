@@ -365,7 +365,7 @@ export function ModelMutateDrawer({
       description: '',
       icon: '',
       tags: [],
-      vendor_id: undefined,
+      vendor_id: 0,
       endpoints: '',
       name_rule: 0,
       status: true,
@@ -414,6 +414,21 @@ export function ModelMutateDrawer({
 
   // Load model data for editing and ratio configuration
   useEffect(() => {
+    if (!open) {
+      form.reset({
+        model_name: '',
+        description: '',
+        icon: '',
+        tags: [],
+        vendor_id: 0,
+        endpoints: '',
+        name_rule: 0,
+        status: true,
+        sync_official: true,
+        ...EMPTY_PRICING_FIELDS,
+      })
+      return
+    }
     if (open && isEditing && modelData?.data) {
       const model = modelData.data
       setOldModelName(model.model_name)
@@ -433,7 +448,7 @@ export function ModelMutateDrawer({
         description: model.description || '',
         icon: model.icon || '',
         tags: parseModelTags(model.tags),
-        vendor_id: model.vendor_id,
+        vendor_id: model.vendor_id ?? 0,
         endpoints: model.endpoints || '',
         name_rule: model.name_rule || 0,
         status: model.status === 1,
@@ -458,7 +473,7 @@ export function ModelMutateDrawer({
         description: '',
         icon: '',
         tags: [],
-        vendor_id: undefined,
+        vendor_id: 0,
         endpoints: '',
         name_rule: 0,
         status: true,
@@ -827,10 +842,10 @@ export function ModelMutateDrawer({
                       }))}
                       onValueChange={(value) =>
                         field.onChange(
-                          value ? Number.parseInt(value) : undefined
+                          value ? Number.parseInt(value) : 0
                         )
                       }
-                      value={field.value ? String(field.value) : undefined}
+                      value={field.value ? String(field.value) : null}
                     >
                       <FormControl>
                         <SelectTrigger>

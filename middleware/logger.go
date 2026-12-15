@@ -3,6 +3,7 @@ package middleware
 import (
 	"fmt"
 	"net/url"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -31,7 +32,10 @@ func SetUpLogger(server *gin.Engine) {
 		// Gemini-style clients send the API key as ?key=. Redact the log value
 		// only; the handler still sees the original query.
 		path := param.Path
-		if requestURL := param.Request.URL; requestURL.RawQuery != "" {
+		if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			// OAuth callbacks carry one-time codes and state in the query string.
+			path, _, _ = strings.Cut(path, "?")
+		} else if requestURL := param.Request.URL; requestURL.RawQuery != "" {
 			// The /jimeng and /kling adapters rewrite the path in place, so log
 			// the URL the client sent, as param.Path did before.
 			if clientURL, err := url.ParseRequestURI(param.Request.RequestURI); err == nil {

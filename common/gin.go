@@ -205,7 +205,12 @@ func GetContextKeyType[T any](c *gin.Context, key constant.ContextKey) (T, bool)
 }
 
 func ApiError(c *gin.Context, err error) {
-	c.JSON(http.StatusOK, gin.H{
+	ApiErrorStatus(c, http.StatusOK, err)
+}
+
+func ApiErrorStatus(c *gin.Context, status int, err error) {
+	err = PublicError(err)
+	c.JSON(status, gin.H{
 		"success": false,
 		"message": err.Error(),
 	})
@@ -214,7 +219,7 @@ func ApiError(c *gin.Context, err error) {
 func ApiErrorMsg(c *gin.Context, msg string) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": false,
-		"message": msg,
+		"message": PublicErrorText(msg),
 	})
 }
 

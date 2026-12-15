@@ -478,7 +478,7 @@ func RelayMidjourney(c *gin.Context) {
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"description": fmt.Sprintf("failed to generate relay info: %s", err.Error()),
+			"description": fmt.Sprintf("failed to generate relay info: %s", common.PublicError(err)),
 			"type":        "upstream_error",
 			"code":        4,
 		})
@@ -507,7 +507,7 @@ func RelayMidjourney(c *gin.Context) {
 			statusCode = http.StatusTooManyRequests
 		}
 		c.JSON(statusCode, gin.H{
-			"description": fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result),
+			"description": common.PublicErrorText(fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)),
 			"type":        "upstream_error",
 			"code":        mjErr.Code,
 		})
@@ -548,7 +548,7 @@ func RelayNotFound(c *gin.Context) {
 func RelayTaskFetch(c *gin.Context) {
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, &taskdto.TaskError{
+		respondTaskError(c, &taskdto.TaskError{
 			Code:       "gen_relay_info_failed",
 			Message:    err.Error(),
 			StatusCode: http.StatusInternalServerError,
@@ -563,7 +563,7 @@ func RelayTaskFetch(c *gin.Context) {
 func RelayTask(c *gin.Context) {
 	relayInfo, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, &taskdto.TaskError{
+		respondTaskError(c, &taskdto.TaskError{
 			Code:       "gen_relay_info_failed",
 			Message:    err.Error(),
 			StatusCode: http.StatusInternalServerError,
@@ -702,15 +702,17 @@ func RelayTask(c *gin.Context) {
 
 // respondTaskError 统一输出 Task 错误响应（含 429 限流提示改写）
 func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
+	public := *taskErr
+	public.Message = common.PublicErrorText(taskErr.Message)
 	if taskErr.StatusCode == http.StatusTooManyRequests {
-		taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
+		public.Message = "当前分组上游负载已饱和，请稍后再试"
 	}
 	if !taskErr.LocalError {
-		if replacement, ok := service.MatchErrorMessageOverride(c, taskErr.Message); ok {
-			taskErr.Message = replacement
+		if replacement, ok := service.MatchErrorMessageOverride(c, public.Message); ok {
+			public.Message = replacement
 		}
 	}
-	c.JSON(taskErr.StatusCode, taskErr)
+	c.JSON(public.StatusCode, &public)
 }
 
 // shouldRetryTaskSameChannel is shouldRetrySameChannel for task submits, whose

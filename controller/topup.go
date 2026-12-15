@@ -232,7 +232,7 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
 	}
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": err.Error()})
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": common.PublicError(err).Error()})
 		return true
 	}
 	return false
@@ -244,7 +244,7 @@ func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
 		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
 	}
 	if err != nil {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": err.Error()})
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": common.PublicError(err).Error()})
 		return true
 	}
 	return false

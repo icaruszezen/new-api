@@ -145,8 +145,16 @@ func formatUserLogs(logs []*Log, startIdx int) {
 			delete(otherMap, "reject_reason")
 		}
 		logs[i].Other = common.MapToJsonStr(otherMap)
+		formatLogErrorFields(logs[i])
 	}
 	assignDisplayLogIds(logs, startIdx)
+}
+
+func formatLogErrorFields(log *Log) {
+	if log.Type == LogTypeError || log.Type == LogTypeRefund {
+		log.Content = common.PublicErrorText(log.Content)
+	}
+	log.Other = common.PublicErrorFieldsJSON(log.Other)
 }
 
 func GetLogByTokenId(tokenId int) (logs []*Log, err error) {
@@ -578,6 +586,9 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 		} else {
 			// Bulk query channels from DB
 			if err = DB.Table("channels").Select("id, name").Where("id IN ?", channelIds.Items()).Find(&channels).Error; err != nil {
+				for i := range logs {
+					formatLogErrorFields(logs[i])
+				}
 				return logs, total, err
 			}
 		}
@@ -588,6 +599,10 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 		for i := range logs {
 			logs[i].ChannelName = channelMap[logs[i].ChannelId]
 		}
+	}
+
+	for i := range logs {
+		formatLogErrorFields(logs[i])
 	}
 
 	return logs, total, err

@@ -28,7 +28,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 
 func abortWithMidjourneyMessage(c *gin.Context, statusCode int, code int, description string) {
 	c.JSON(statusCode, gin.H{
-		"description": description,
+		"description": common.PublicErrorText(description),
 		"type":        "new_api_error",
 		"code":        code,
 	})

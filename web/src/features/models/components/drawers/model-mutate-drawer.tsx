@@ -841,9 +841,7 @@ export function ModelMutateDrawer({
                         label: vendor.name,
                       }))}
                       onValueChange={(value) =>
-                        field.onChange(
-                          value ? Number.parseInt(value) : 0
-                        )
+                        field.onChange(value ? Number.parseInt(value) : 0)
                       }
                       value={field.value ? String(field.value) : null}
                     >

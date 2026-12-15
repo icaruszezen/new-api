@@ -5858,6 +5858,9 @@
     "If this email is registered, we will send a password reset link.": "Si cette adresse est associée à un compte, nous vous enverrons un lien de réinitialisation du mot de passe.",
     "Start ≤ end: within the day; start > end: across midnight": "Début ≤ fin : plage dans la journée ; début > fin : plage après minuit",
     "Time range": "Plage horaire",
-    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Préférence enregistrée comme {{pref}}, mais aucun abonnement actif. Les demandes seront rejetées."
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Préférence enregistrée comme {{pref}}, mais aucun abonnement actif. Les demandes seront rejetées.",
+    "New user registration has been disabled by administrator": "L’inscription de nouveaux utilisateurs a été désactivée par l’administrateur",
+    "Password login has been disabled by administrator": "La connexion par mot de passe a été désactivée par l’administrateur",
+    "Password registration has been disabled by administrator, please use third-party account verification": "L’inscription par mot de passe a été désactivée par l’administrateur, veuillez utiliser la vérification par un compte tiers"
   }
 }

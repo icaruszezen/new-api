@@ -5858,6 +5858,9 @@
     "If this email is registered, we will send a password reset link.": "Если этот адрес зарегистрирован, мы отправим на него ссылку для сброса пароля.",
     "Start ≤ end: within the day; start > end: across midnight": "Начало ≤ конца — в пределах дня, начало > конца — через полночь",
     "Time range": "Временной диапазон",
-    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Настройка сохранена как {{pref}}, но нет активной подписки. Запросы будут отклонены."
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Настройка сохранена как {{pref}}, но нет активной подписки. Запросы будут отклонены.",
+    "New user registration has been disabled by administrator": "Администратор отключил регистрацию новых пользователей",
+    "Password login has been disabled by administrator": "Администратор отключил вход по паролю",
+    "Password registration has been disabled by administrator, please use third-party account verification": "Администратор отключил регистрацию по паролю, используйте проверку через сторонний аккаунт"
   }
 }

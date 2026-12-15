@@ -5858,6 +5858,9 @@
     "If this email is registered, we will send a password reset link.": "Nếu địa chỉ email này đã được đăng ký, chúng tôi sẽ gửi liên kết đặt lại mật khẩu.",
     "Start ≤ end: within the day; start > end: across midnight": "Bắt đầu ≤ kết thúc: trong ngày; bắt đầu > kết thúc: qua nửa đêm",
     "Time range": "Khoảng thời gian",
-    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Tùy chọn đã lưu là {{pref}}, nhưng không có gói đăng ký đang hoạt động. Các yêu cầu sẽ bị từ chối."
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Tùy chọn đã lưu là {{pref}}, nhưng không có gói đăng ký đang hoạt động. Các yêu cầu sẽ bị từ chối.",
+    "New user registration has been disabled by administrator": "Quản trị viên đã tắt đăng ký người dùng mới",
+    "Password login has been disabled by administrator": "Quản trị viên đã tắt đăng nhập bằng mật khẩu",
+    "Password registration has been disabled by administrator, please use third-party account verification": "Quản trị viên đã tắt đăng ký bằng mật khẩu, vui lòng dùng xác minh tài khoản bên thứ ba"
   }
 }

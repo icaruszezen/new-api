@@ -5858,6 +5858,9 @@
     "If this email is registered, we will send a password reset link.": "若此電子郵件地址已註冊，我們會寄送密碼重設連結。",
     "Start ≤ end: within the day; start > end: across midnight": "開始 ≤ 結束為當日區間，開始 > 結束為跨午夜區間",
     "Time range": "時間範圍",
-    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "已儲存偏好為{{pref}}，目前無生效訂閱，請求將被拒絕"
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "已儲存偏好為{{pref}}，目前無生效訂閱，請求將被拒絕",
+    "New user registration has been disabled by administrator": "管理員關閉了新使用者註冊",
+    "Password login has been disabled by administrator": "管理員關閉了密碼登入",
+    "Password registration has been disabled by administrator, please use third-party account verification": "管理員關閉了透過密碼進行註冊，請使用第三方帳號驗證的方式進行註冊"
   }
 }

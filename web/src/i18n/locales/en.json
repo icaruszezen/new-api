@@ -5858,6 +5858,9 @@
     "If this email is registered, we will send a password reset link.": "If this email is registered, we will send a password reset link.",
     "Start ≤ end: within the day; start > end: across midnight": "Start ≤ end: within the day; start > end: across midnight",
     "Time range": "Time range",
-    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Preference saved as {{pref}}, but no active subscription. Requests will be rejected."
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.",
+    "New user registration has been disabled by administrator": "New user registration has been disabled by administrator",
+    "Password login has been disabled by administrator": "Password login has been disabled by administrator",
+    "Password registration has been disabled by administrator, please use third-party account verification": "Password registration has been disabled by administrator, please use third-party account verification"
   }
 }

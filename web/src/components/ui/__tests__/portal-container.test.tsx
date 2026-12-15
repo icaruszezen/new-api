@@ -34,6 +34,7 @@ import {
   DrawerDescription,
   DrawerTitle,
 } from '../drawer'
+import { Popover, PopoverContent, PopoverTrigger } from '../popover'
 import {
   Select,
   SelectContent,
@@ -88,6 +89,19 @@ function ProviderSelect(props: {
         ))}
       </SelectContent>
     </Select>
+  )
+}
+
+function FilterPopover(props: { onAction: () => void }) {
+  return (
+    <Popover>
+      <PopoverTrigger>Open details</PopoverTrigger>
+      <PopoverContent>
+        <button type='button' onClick={props.onAction}>
+          Apply detail
+        </button>
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -166,6 +180,27 @@ describe('popups inside a drawer', () => {
     expect(change).toHaveBeenCalledWith('gemini', expect.anything())
     expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
   })
+
+  it('renders popover content inside the drawer dialog and clicking an action keeps the drawer open', async () => {
+    const action = vi.fn()
+    render(
+      <FilterDrawer>
+        <FilterPopover onAction={action} />
+      </FilterDrawer>
+    )
+    const user = userEvent.setup()
+    const dialog = screen.getByRole('dialog', { name: 'Filters' })
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Open details' })
+    )
+    await user.click(
+      await within(dialog).findByRole('button', { name: 'Apply detail' })
+    )
+
+    expect(action).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('dialog', { name: 'Filters' })).toBeInTheDocument()
+  })
 })
 
 describe('popups outside a drawer', () => {
@@ -189,5 +224,18 @@ describe('popups outside a drawer', () => {
 
     expect(document.body).toContainElement(listbox)
     expect(view.container).not.toContainElement(listbox)
+  })
+
+  it('portals popover content to document.body outside the component subtree', async () => {
+    const view = render(<FilterPopover onAction={vi.fn()} />)
+    const user = userEvent.setup()
+
+    await user.click(screen.getByRole('button', { name: 'Open details' }))
+    const actionButton = await screen.findByRole('button', {
+      name: 'Apply detail',
+    })
+
+    expect(document.body).toContainElement(actionButton)
+    expect(view.container).not.toContainElement(actionButton)
   })
 })

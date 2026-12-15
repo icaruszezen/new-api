@@ -38,7 +38,12 @@
             var raw = localStorage.getItem('system-config-storage')
             if (raw) {
               var parsed = JSON.parse(raw)
-              if (parsed && parsed.state && parsed.state.config && parsed.state.config.uiSkin === 'next') {
+              if (
+                parsed &&
+                parsed.state &&
+                parsed.state.config &&
+                parsed.state.config.uiSkin === 'next'
+              ) {
                 theme = 'light'
               }
             }

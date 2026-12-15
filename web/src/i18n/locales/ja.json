@@ -5858,6 +5858,9 @@
     "If this email is registered, we will send a password reset link.": "このメールアドレスが登録されている場合は、パスワード再設定用のリンクをお送りします。",
     "Start ≤ end: within the day; start > end: across midnight": "開始 ≤ 終了は日内範囲、開始 > 終了は日をまたぐ範囲",
     "Time range": "時間範囲",
-    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "設定は{{pref}}として保存されましたが、アクティブなサブスクリプションがありません。リクエストは拒否されます。"
+    "Preference saved as {{pref}}, but no active subscription. Requests will be rejected.": "設定は{{pref}}として保存されましたが、アクティブなサブスクリプションがありません。リクエストは拒否されます。",
+    "New user registration has been disabled by administrator": "管理者により新規ユーザー登録が無効化されています",
+    "Password login has been disabled by administrator": "管理者によりパスワードログインが無効化されています",
+    "Password registration has been disabled by administrator, please use third-party account verification": "管理者によりパスワードでの登録が無効化されています。外部アカウント認証で登録してください"
   }
 }

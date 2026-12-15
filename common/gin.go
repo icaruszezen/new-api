@@ -34,6 +34,15 @@ func IsRequestBodyTooLargeError(err error) bool {
 	return errors.As(err, &mbe)
 }
 
+// NormalizeRelayPath maps Playground relay paths (/pg/...) onto their canonical
+// API path (/v1/...) for route matching while leaving other paths unchanged.
+func NormalizeRelayPath(path string) string {
+	if rest, ok := strings.CutPrefix(path, "/pg/"); ok {
+		return "/v1/" + rest
+	}
+	return path
+}
+
 func GetRequestBody(c *gin.Context) (io.Seeker, error) {
 	// 首先检查是否有 BodyStorage 缓存
 	if storage, exists := c.Get(KeyBodyStorage); exists && storage != nil {
@@ -205,7 +214,12 @@ func GetContextKeyType[T any](c *gin.Context, key constant.ContextKey) (T, bool)
 }
 
 func ApiError(c *gin.Context, err error) {
-	c.JSON(http.StatusOK, gin.H{
+	ApiErrorStatus(c, http.StatusOK, err)
+}
+
+func ApiErrorStatus(c *gin.Context, status int, err error) {
+	err = PublicError(err)
+	c.JSON(status, gin.H{
 		"success": false,
 		"message": err.Error(),
 	})
@@ -214,7 +228,7 @@ func ApiError(c *gin.Context, err error) {
 func ApiErrorMsg(c *gin.Context, msg string) {
 	c.JSON(http.StatusOK, gin.H{
 		"success": false,
-		"message": msg,
+		"message": PublicErrorText(msg),
 	})
 }
 

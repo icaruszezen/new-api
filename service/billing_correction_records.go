@@ -406,9 +406,12 @@ func findBillingCorrectionRecords(filter BillingCorrectionRecordFilter) ([]*Bill
 
 // billingCorrectionLogOther 是判定记录要用到的消费日志 other 字段。
 type billingCorrectionLogOther struct {
-	BillingCorrected bool   `json:"billing_corrected"`
-	RequestPath      string `json:"request_path"`
-	AdminInfo        struct {
+	BillingCorrected     bool   `json:"billing_corrected"`
+	BillingSource        string `json:"billing_source"`
+	SubscriptionConsumed *int64 `json:"subscription_consumed"`
+	WalletQuotaDeducted  *int64 `json:"wallet_quota_deducted"`
+	RequestPath          string `json:"request_path"`
+	AdminInfo            struct {
 		LocalCountTokens  bool   `json:"local_count_tokens"`
 		UsageBillingPath  string `json:"usage_billing_path"`
 		BillingCorrection *struct {
@@ -458,7 +461,20 @@ func billingCorrectionRecordFromLog(log *model.Log, threshold int) *BillingCorre
 		}
 		return record
 	}
-	if log.Quota <= 0 {
+	chargedQuota := log.Quota
+	if other.BillingSource == BillingSourceSubscription {
+		if other.SubscriptionConsumed != nil {
+			if *other.SubscriptionConsumed <= 0 {
+				chargedQuota = 0
+			} else if *other.SubscriptionConsumed < int64(chargedQuota) {
+				chargedQuota = int(*other.SubscriptionConsumed)
+			}
+		} else if other.WalletQuotaDeducted != nil && *other.WalletQuotaDeducted == 0 {
+			chargedQuota = 0
+		}
+	}
+	record.Quota = chargedQuota
+	if record.Quota <= 0 {
 		return nil
 	}
 	record.Status = BillingCorrectionRecordStatusPending

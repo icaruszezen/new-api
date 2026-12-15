@@ -139,7 +139,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]inter
 		"end_reason": string(ss.EndReason),
 	}
 	if ss.EndError != nil {
-		streamInfo["end_error"] = ss.EndError.Error()
+		streamInfo["end_error"] = common.PublicError(ss.EndError).Error()
 	}
 	if ss.ClientGone {
 		streamInfo["client_disconnected"] = true
@@ -154,7 +154,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]inter
 		streamInfo["error_count"] = ss.ErrorCount
 		messages := make([]string, 0, len(ss.Errors))
 		for _, e := range ss.Errors {
-			messages = append(messages, e.Message)
+			messages = append(messages, common.PublicErrorText(e.Message))
 		}
 		streamInfo["errors"] = messages
 	}

@@ -293,8 +293,8 @@ export function NextApiKeyDialog() {
                           <FormLabel>{t('Expiration Time')}</FormLabel>
                           <FormControl>
                             <DateTimePicker
-                              value={field.value}
-                              onChange={field.onChange}
+                              value={field.value ?? undefined}
+                              onChange={(date) => field.onChange(date ?? null)}
                               placeholder={t('Never expires')}
                               className='min-w-0 [&_input[type=time]]:w-24 sm:[&_input[type=time]]:w-32'
                             />

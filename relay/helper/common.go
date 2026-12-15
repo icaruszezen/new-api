@@ -71,6 +71,9 @@ func SetEventStreamHeaders(c *gin.Context) {
 }
 
 func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
+	if c == nil || c.Writer == nil {
+		return errors.New("context or writer is nil")
+	}
 	if requestContextDone(c) {
 		return nil
 	}
@@ -78,31 +81,41 @@ func ClaudeData(c *gin.Context, resp dto.ClaudeResponse) error {
 	jsonData, err := common.Marshal(resp)
 	if err != nil {
 		common.SysError("error marshalling stream response: " + err.Error())
-	} else {
-		c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-		c.Render(-1, common.CustomEvent{Data: "data: " + service.RewriteStreamErrorPayload(c, string(jsonData))})
+		return err
+	}
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
+	event.Data = "data: " + service.RewriteStreamErrorPayload(c, string(jsonData))
+	if err := event.Render(c.Writer); err != nil {
+		return err
 	}
 	_ = FlushWriter(c)
 	return nil
 }
 
-func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) {
-	if requestContextDone(c) {
-		return
-	}
-
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s\n", service.RewriteStreamErrorPayload(c, data))})
-	_ = FlushWriter(c)
+func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error {
+	return writeStreamEvent(c, resp.Type, data)
 }
 
 func ResponseChunkData(c *gin.Context, resp dto.ResponsesStreamResponse, data string) error {
+	return writeStreamEvent(c, resp.Type, data)
+}
+
+func writeStreamEvent(c *gin.Context, eventType, data string) error {
 	if requestContextDone(c) {
 		return clientGoneError(c)
 	}
 
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("event: %s\n", resp.Type)})
-	c.Render(-1, common.CustomEvent{Data: fmt.Sprintf("data: %s", service.RewriteStreamErrorPayload(c, data))})
+	event := common.CustomEvent{Data: fmt.Sprintf("event: %s\n", eventType)}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
+	event.Data = fmt.Sprintf("data: %s", service.RewriteStreamErrorPayload(c, data))
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
 	return FlushWriter(c)
 }
 
@@ -115,7 +128,10 @@ func StringData(c *gin.Context, str string) error {
 		return clientGoneError(c)
 	}
 
-	c.Render(-1, common.CustomEvent{Data: "data: " + service.RewriteStreamErrorPayload(c, str)})
+	event := common.CustomEvent{Data: "data: " + service.RewriteStreamErrorPayload(c, str)}
+	if err := event.Render(c.Writer); err != nil {
+		return err
+	}
 	return FlushWriter(c)
 }
 
@@ -153,6 +169,29 @@ func ObjectData(c *gin.Context, object interface{}) error {
 
 func Done(c *gin.Context) {
 	_ = StringData(c, "[DONE]")
+}
+
+// StreamErrorData ends a stream whose response has already started with an
+// error event in the client's protocol.
+func StreamErrorData(c *gin.Context, format types.RelayFormat, apiError *types.NewAPIError) {
+	switch format {
+	case types.RelayFormatClaude:
+		_ = ClaudeData(c, dto.ClaudeResponse{Type: "error", Error: apiError.ToClaudeError()})
+	case types.RelayFormatOpenAIResponses:
+		payload, err := common.Marshal(gin.H{
+			"type":  "error",
+			"error": apiError.ToOpenAIError(),
+		})
+		if err != nil {
+			return
+		}
+		_ = ResponseChunkData(c, dto.ResponsesStreamResponse{Type: "error"}, string(payload))
+	case types.RelayFormatGemini:
+		_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
+	default:
+		_ = ObjectData(c, gin.H{"error": apiError.ToOpenAIError()})
+		Done(c)
+	}
 }
 
 func WssString(c *gin.Context, ws *websocket.Conn, str string) error {

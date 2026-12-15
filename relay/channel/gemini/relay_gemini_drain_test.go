@@ -48,7 +48,6 @@ func (r *lockedRecorder) received() string {
 // 客户端在流中途断开：开排水时断开后才到的最后一块 usageMetadata 必须进计费，
 // 不开排水时上游要立即关闭、按 client_gone 结束。
 func TestGeminiStreamHandlersClientDisconnect(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	oldTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 30
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })

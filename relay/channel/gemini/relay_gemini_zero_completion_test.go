@@ -20,7 +20,6 @@ import (
 // estimated completion must be filled into the upstream metadata snapshot that
 // settlement prefers, without dropping its cache and modality details.
 func TestGeminiStreamHandlerZeroCompletionKeepsUpstreamCacheDetails(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 

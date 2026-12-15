@@ -1,12 +1,14 @@
 package common
 
 import (
+	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/QuantumNous/new-api/relaykit/dto"
-
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newFakeFrtInfo(stream bool, enabled bool, minSeconds, maxSeconds int, startedAgo time.Duration) *RelayInfo {
@@ -90,4 +92,42 @@ func TestSetFirstResponseTime_NilChannelMetaKeepsReal(t *testing.T) {
 
 	frtMs := info.FirstResponseTime.Sub(info.StartTime).Milliseconds()
 	assert.Greater(t, frtMs, int64(5000))
+}
+
+func TestSetFirstResponseTime_FakeZeroDelayBounds(t *testing.T) {
+	info := newFakeFrtInfo(true, true, 0, 0, 30*time.Second)
+	info.SetFirstResponseTime()
+
+	assert.Equal(t, int64(0), info.FirstResponseTime.Sub(info.StartTime).Milliseconds())
+	assert.True(t, info.HasSendResponse())
+	assert.False(t, info.IsFirstResponsePending())
+}
+
+func TestInitChannelMetaResetsPreOutputFirstResponseTime(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	info := newFakeFrtInfo(true, false, 0, 0, 10*time.Second)
+	info.SetFirstResponseTime()
+	info.ReceivedResponseCount = 2
+	info.SendResponseCount = 1
+	require.True(t, info.HasSendResponse())
+	require.False(t, info.IsFirstResponsePending())
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info.InitChannelMeta(c)
+
+	assert.True(t, info.IsFirstResponsePending())
+	assert.False(t, info.HasSendResponse())
+	assert.Zero(t, info.ReceivedResponseCount)
+	assert.Zero(t, info.SendResponseCount)
+
+	// Once the response has been written to the client, InitChannelMeta must not clobber TTFT tracking.
+	info.SetFirstResponseTime()
+	recorded := info.FirstResponseTime
+	_, err := c.Writer.WriteString("data: ok\n\n")
+	require.NoError(t, err)
+	require.True(t, c.Writer.Written())
+
+	info.InitChannelMeta(c)
+	assert.False(t, info.IsFirstResponsePending())
+	assert.Equal(t, recorded, info.FirstResponseTime)
 }

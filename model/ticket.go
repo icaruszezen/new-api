@@ -214,7 +214,12 @@ func runTicketTransaction(fn func(tx *gorm.DB) error) error {
 		if err == nil || attempt == ticketTransactionAttempts || !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 			break
 		}
-		if message := err.Error(); !strings.Contains(message, "database is locked") && !strings.Contains(message, "database table is locked") {
+		checkErr := err
+		var dbErr *databaseError
+		if errors.As(err, &dbErr) && dbErr.cause != nil {
+			checkErr = dbErr.cause
+		}
+		if message := checkErr.Error(); !strings.Contains(message, "database is locked") && !strings.Contains(message, "database table is locked") {
 			break
 		}
 		// 随机退避，避免同时失败的事务再次同时重试

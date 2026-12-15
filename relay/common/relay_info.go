@@ -264,6 +264,9 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	}
 
 	info.ChannelMeta = channelMeta
+	if c == nil || c.Writer == nil || !c.Writer.Written() {
+		info.resetResponseTracking()
+	}
 	info.cacheReadBillingRatio = 0
 	info.cacheReadBillingRatioSet = false
 	// 每次选中渠道（含换渠道重试）都按该渠道设置重算，避免上一渠道的值粘住。
@@ -894,6 +897,10 @@ func (info *RelayInfo) ConvOptions() *convmeta.Options {
 	return options
 }
 
+func (info *RelayInfo) IsFirstResponsePending() bool {
+	return info != nil && !info.firstResponseSet.Load()
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.firstResponseSet.CompareAndSwap(false, true) {
 		now := time.Now()
@@ -903,7 +910,10 @@ func (info *RelayInfo) SetFirstResponseTime() {
 		// 限制不晚于真实首字时间，避免出现首字晚于完成时间这类不一致。
 		if info.shouldFakeStreamFirstResponseTime() {
 			faked := info.StartTime.Add(info.randomStreamPreludeDelay())
-			if faked.After(info.StartTime) && faked.Before(now) {
+			if !faked.After(info.StartTime) {
+				faked = info.StartTime.Add(time.Nanosecond)
+			}
+			if faked.Before(now) {
 				info.FirstResponseTime = faked
 			}
 		}
@@ -953,6 +963,21 @@ func (info *RelayInfo) RestoreAttemptState(state AttemptState) {
 	info.UseRuntimeHeadersOverride = state.useRuntimeHeadersOverride
 	info.RequestConversionChain = slices.Clone(state.requestConversionChain)
 	info.FinalRequestRelayFormat = state.finalRequestRelayFormat
+	info.resetResponseTracking()
+}
+
+func (info *RelayInfo) resetResponseTracking() {
+	if info == nil {
+		return
+	}
+	info.firstResponseSet.Store(false)
+	info.ReceivedResponseCount = 0
+	info.SendResponseCount = 0
+	if !info.StartTime.IsZero() {
+		info.FirstResponseTime = info.StartTime.Add(-time.Second)
+	} else {
+		info.FirstResponseTime = time.Time{}
+	}
 }
 
 // shouldFakeStreamFirstResponseTime 判断是否对记录的首字时间进行伪造：

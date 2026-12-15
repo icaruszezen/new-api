@@ -135,6 +135,22 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// StreamScannerOption customizes StreamScannerHandler behavior.
+type StreamScannerOption func(*streamScannerConfig)
+
+type streamScannerConfig struct {
+	isFirstResponse func(data string) bool
+}
+
+// WithFirstResponsePredicate delays info.SetFirstResponseTime until a
+// non-[DONE] SSE data frame satisfies pred. A nil predicate preserves the
+// default behavior of recording the first non-[DONE] data frame.
+func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.isFirstResponse = pred
+	}
+}
+
 // StreamScannerHandler reads an SSE upstream and hands every `data:` payload
 // to dataHandler; a `data: [DONE]` or bare `[DONE]` line ends the stream (only
 // an exact marker after trimming whitespace). When the client disconnects
@@ -142,8 +158,8 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 // is set: then it keeps reading until the upstream ends on its own, so the
 // handler still sees the final usage event, bounded by the STREAMING_TIMEOUT
 // idle watchdog and STREAM_DRAIN_MAX_SECONDS.
-func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
-	scanUpstreamStream(c, resp, info, false, dataHandler)
+func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult), opts ...StreamScannerOption) {
+	scanUpstreamStream(c, resp, info, false, dataHandler, opts...)
 }
 
 // StreamLineScannerHandler is StreamScannerHandler for upstreams that do not
@@ -151,16 +167,22 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 // non-blank line reaches dataHandler untouched, and no line ends the stream
 // by itself: dataHandler calls sr.Done() on the protocol's final event, or
 // the stream ends at EOF.
-func StreamLineScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(line string, sr *StreamResult)) {
-	scanUpstreamStream(c, resp, info, true, dataHandler)
+func StreamLineScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(line string, sr *StreamResult), opts ...StreamScannerOption) {
+	scanUpstreamStream(c, resp, info, true, dataHandler, opts...)
 }
 
-func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, rawLines bool, dataHandler func(data string, sr *StreamResult)) {
+func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, rawLines bool, dataHandler func(data string, sr *StreamResult), opts ...StreamScannerOption) {
 
 	if resp == nil || dataHandler == nil {
 		return
 	}
 
+	var cfg streamScannerConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
 
@@ -360,7 +382,9 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 				return
 			}
 
-			info.SetFirstResponseTime()
+			if info.IsFirstResponsePending() && (cfg.isFirstResponse == nil || cfg.isFirstResponse(data)) {
+				info.SetFirstResponseTime()
+			}
 			info.ReceivedResponseCount++
 
 			select {

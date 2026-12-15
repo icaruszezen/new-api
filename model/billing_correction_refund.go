@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -22,7 +21,10 @@ const (
 	BillingCorrectionRefundKindAuto = "auto"
 )
 
-var ErrBillingCorrectionRefundUserNotFound = errors.New("billing correction refund user not found")
+var (
+	ErrBillingCorrectionRefundUserNotFound = errors.New("billing correction refund user not found")
+	ErrBillingCorrectionRefundWalletMax    = errors.New("billing correction refund exceeds wallet quota limit")
+)
 
 // BillingCorrectionRefund 记录一条消费日志已经退费：要么是管理员标记为另行退费（只是记录，不改余额），
 // 要么是补费，额度已经退回用户钱包。每个请求最多一条，同一请求不会重复退费。
@@ -165,10 +167,13 @@ func CreateBillingCorrectionRefunds(refunds []*BillingCorrectionRefund) error {
 
 // CreditBillingCorrectionRefund 把一次扣费退回用户钱包，并写下补费记录。补费记录和余额变动在同一个事务里，
 // request_id 唯一索引保证同一请求只退一次：已经标记退费或补过费的请求返回 false，余额不变。
-// 这是退回当初扣掉的额度，不是新增额度，所以不受钱包上限约束。
+// 钱包余额受 common.MaxWalletQuota 上限约束，超限时整个事务回滚，避免写出越界余额。
 func CreditBillingCorrectionRefund(refund *BillingCorrectionRefund) (bool, error) {
 	if refund.Quota <= 0 {
 		return false, nil
+	}
+	if refund.Quota > common.MaxWalletQuota {
+		return false, ErrBillingCorrectionRefundWalletMax
 	}
 	refund.CreatedAt = common.GetTimestamp()
 	credited := false
@@ -180,12 +185,21 @@ func CreditBillingCorrectionRefund(refund *BillingCorrectionRefund) (bool, error
 		if result.RowsAffected == 0 {
 			return nil
 		}
-		result = tx.Model(&User{}).Where("id = ?", refund.UserId).Update("quota", gorm.Expr("quota + ?", refund.Quota))
+		result = tx.Model(&User{}).
+			Where("id = ? AND quota <= ?", refund.UserId, common.MaxWalletQuota-refund.Quota).
+			Update("quota", gorm.Expr("quota + ?", refund.Quota))
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected == 0 {
-			return ErrBillingCorrectionRefundUserNotFound
+			var count int64
+			if err := tx.Model(&User{}).Where("id = ?", refund.UserId).Count(&count).Error; err != nil {
+				return err
+			}
+			if count == 0 {
+				return ErrBillingCorrectionRefundUserNotFound
+			}
+			return ErrBillingCorrectionRefundWalletMax
 		}
 		credited = true
 		return nil
@@ -193,12 +207,7 @@ func CreditBillingCorrectionRefund(refund *BillingCorrectionRefund) (bool, error
 	if err != nil || !credited {
 		return false, err
 	}
-	userId, quota := refund.UserId, int64(refund.Quota)
-	gopool.Go(func() {
-		if err := cacheIncrUserQuota(userId, quota); err != nil {
-			common.SysLog("failed to increase user quota cache: " + err.Error())
-		}
-	})
+	syncCreditUserQuotaCache(refund.UserId, refund.Quota, "billing_correction_refund")
 	return true, nil
 }
 

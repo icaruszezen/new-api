@@ -73,23 +73,28 @@ func isWaffoWebhookEnabled() bool {
 	return isWaffoTopUpEnabled()
 }
 
+func isWaffoPancakeWebhookConfigured() bool {
+	// Presence-of-credentials = configured. Webhook public keys ship inside
+	// the SDK; mode (test/prod) is read from each event, and StoreID binds
+	// both checkout sessions and webhook verification to one Pancake store.
+	return strings.TrimSpace(setting.WaffoPancakeMerchantID) != "" &&
+		strings.TrimSpace(setting.WaffoPancakePrivateKey) != "" &&
+		strings.TrimSpace(setting.WaffoPancakeStoreID) != ""
+}
+
 func isWaffoPancakeTopUpEnabled() bool {
 	if !isPaymentComplianceConfirmed() {
 		return false
 	}
-	// Presence-of-credentials = enabled. Webhook public keys ship inside
-	// the SDK; mode (test/prod) is read from each event.
-	return strings.TrimSpace(setting.WaffoPancakeMerchantID) != "" &&
-		strings.TrimSpace(setting.WaffoPancakePrivateKey) != "" &&
+	return isWaffoPancakeWebhookConfigured() &&
 		strings.TrimSpace(setting.WaffoPancakeProductID) != ""
 }
 
-func isWaffoPancakeWebhookConfigured() bool {
-	return isWaffoPancakeTopUpEnabled()
-}
-
 func isWaffoPancakeWebhookEnabled() bool {
-	return isWaffoPancakeTopUpEnabled()
+	if !isPaymentComplianceConfirmed() {
+		return false
+	}
+	return isWaffoPancakeWebhookConfigured()
 }
 
 func isEpayTopUpEnabled() bool {

@@ -9,6 +9,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const panicResponseMessage = "Internal server error. Please submit an issue here: https://github.com/Calcium-Ion/new-api"
+
 func RelayPanicRecover() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
@@ -17,7 +19,7 @@ func RelayPanicRecover() gin.HandlerFunc {
 				common.SysLog(fmt.Sprintf("stacktrace from panic: %s", string(debug.Stack())))
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"error": gin.H{
-						"message": fmt.Sprintf("Panic detected, error: %v. Please submit a issue here: https://github.com/Calcium-Ion/new-api", err),
+						"message": panicResponseMessage,
 						"type":    "new_api_panic",
 					},
 				})
@@ -26,4 +28,18 @@ func RelayPanicRecover() gin.HandlerFunc {
 		}()
 		c.Next()
 	}
+}
+
+// PanicRecover is the server-wide panic recovery. Gin logs the panic stack
+// through common.ErrorLogWriter so it reaches the current log file.
+func PanicRecover() gin.HandlerFunc {
+	return gin.CustomRecoveryWithWriter(common.ErrorLogWriter, func(c *gin.Context, err any) {
+		common.SysLog(fmt.Sprintf("panic detected: %v", err))
+		c.JSON(http.StatusInternalServerError, gin.H{
+			"error": gin.H{
+				"message": panicResponseMessage,
+				"type":    "new_api_panic",
+			},
+		})
+	})
 }

@@ -15,6 +15,48 @@
     />
 
     <meta name="theme-color" content="#fff" />
+    <!-- Resolve the theme before first paint so the page never flashes light
+         and one-shot detectors (e.g. Dark Reader) see the real theme.
+         Keep in sync with ThemeProvider (vite-ui-theme cookie) and theme-defaults.ts. -->
+    <script>
+      ;(function () {
+        var theme = ''
+        try {
+          var prefix = 'vite-ui-theme='
+          var parts = document.cookie.split(';')
+          for (var i = 0; i < parts.length; i++) {
+            var part = parts[i].trim()
+            if (part.indexOf(prefix) === 0) {
+              theme = decodeURIComponent(part.slice(prefix.length))
+              break
+            }
+          }
+        } catch (e) {}
+        if (theme !== 'dark' && theme !== 'light' && theme !== 'system') {
+          theme = 'system'
+          try {
+            var raw = localStorage.getItem('system-config-storage')
+            if (raw) {
+              var parsed = JSON.parse(raw)
+              if (
+                parsed &&
+                parsed.state &&
+                parsed.state.config &&
+                parsed.state.config.uiSkin === 'next'
+              ) {
+                theme = 'light'
+              }
+            }
+          } catch (e) {}
+        }
+        if (theme !== 'dark' && theme !== 'light') {
+          theme = window.matchMedia('(prefers-color-scheme: dark)').matches
+            ? 'dark'
+            : 'light'
+        }
+        document.documentElement.classList.add(theme)
+      })()
+    </script>
     <!--umami-->
     <!--Google Analytics-->
   </head>

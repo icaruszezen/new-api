@@ -2,6 +2,8 @@ package middleware
 
 import (
 	"context"
+	"fmt"
+	"math"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -23,7 +25,7 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 
 	ctx := context.Background()
 	recordKey := "rateLimit:model-utc-record"
-	recordRedisRequest(ctx, redisClient, recordKey, 2)
+	recordRedisRequest(ctx, redisClient, recordKey, 2, 60)
 	recorded, err := redisClient.LIndex(ctx, recordKey, 0).Result()
 	require.NoError(t, err)
 	recordedAt, err := time.Parse(modelRateLimitTimeFormat, recorded)
@@ -81,4 +83,66 @@ func TestModelMemoryRateLimitRejectionsReturnOpenAIError(t *testing.T) {
 			assert.JSONEq(t, string(want), resp.Body.String())
 		})
 	}
+}
+
+func TestModelRateLimitFailedRequestsDoNotConsumeSuccessLimit(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		for _, totalLimit := range []int{0, 2} {
+			t.Run(fmt.Sprintf("%s/total=%d", backend, totalLimit), func(t *testing.T) {
+				userID := 7200000 + int(modelRateLimitTestUsers.Add(1))
+				handler := memoryRateLimitHandler(60, totalLimit, 1)
+				if backend == "redis" {
+					useRateLimitMiniRedis(t)
+					handler = redisRateLimitHandler(60, totalLimit, 1)
+				}
+				router := gin.New()
+				router.GET("/:outcome", func(c *gin.Context) { c.Set("id", userID) }, handler, func(c *gin.Context) {
+					if c.Param("outcome") == "failed" {
+						c.Status(http.StatusBadGateway)
+						return
+					}
+					c.Status(http.StatusOK)
+				})
+				assert.Equal(t, http.StatusBadGateway, performRateLimitRequest(router, "/failed", "127.0.0.1:1000").Code)
+				if totalLimit > 0 {
+					assert.Equal(t, http.StatusBadGateway, performRateLimitRequest(router, "/failed", "127.0.0.1:1000").Code)
+				} else {
+					assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+				}
+				assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+			})
+		}
+	}
+}
+
+func TestModelMemoryRateLimitReservesConcurrentSuccessAdmission(t *testing.T) {
+	userID := 7200000 + int(modelRateLimitTestUsers.Add(1))
+	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	router := gin.New()
+	router.GET("/:outcome", func(c *gin.Context) { c.Set("id", userID) }, memoryRateLimitHandler(60, 0, 1), func(c *gin.Context) {
+		if c.Param("outcome") == "failed" {
+			close(entered)
+			<-release
+			c.Status(http.StatusBadGateway)
+			return
+		}
+		c.Status(http.StatusOK)
+	})
+	go func() {
+		defer close(finished)
+		assert.Equal(t, http.StatusBadGateway, performRateLimitRequest(router, "/failed", "127.0.0.1:1000").Code)
+	}()
+	<-entered
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+	close(release)
+	<-finished
+	assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+}
+
+func TestRateLimitExpirationDurationSaturates(t *testing.T) {
+	assert.Equal(t, time.Duration(0), rateLimitExpirationDuration(0))
+	assert.Equal(t, time.Duration(0), rateLimitExpirationDuration(-10))
+	assert.Equal(t, 60*time.Second, rateLimitExpirationDuration(60))
+	assert.Equal(t, time.Duration(math.MaxInt64), rateLimitExpirationDuration(math.MaxInt64))
 }

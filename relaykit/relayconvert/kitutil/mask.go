@@ -1,6 +1,7 @@
 package kitutil
 
 import (
+	"net"
 	"net/url"
 	"regexp"
 	"strings"
@@ -9,7 +10,9 @@ import (
 var (
 	maskURLPattern    = regexp.MustCompile(`(http|https)://[^\s/$.?#].[^\s]*`)
 	maskDomainPattern = regexp.MustCompile(`\b(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,}\b`)
-	maskIPPattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b`)
+	maskIPPattern     = regexp.MustCompile(`\b(?:\d{1,3}\.){3}\d{1,3}\b(?::[0-9]+)?`)
+	// maskBracketedIPv6Pattern matches bracketed IPv6 literals in Go network errors.
+	maskBracketedIPv6Pattern = regexp.MustCompile(`\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)(%[^\]\s]*)?\](?::[0-9]+)?`)
 	// maskApiKeyPattern matches patterns like 'api_key:xxx' or "api_key:xxx" to mask the API key value
 	maskApiKeyPattern = regexp.MustCompile(`(['"]?)api_key:([^\s'"]+)(['"]?)`)
 )
@@ -45,7 +48,7 @@ func maskHostForURL(host string) string {
 func maskHostForPlainDomain(domain string) string {
 	parts := strings.Split(domain, ".")
 	if len(parts) < 2 {
-		return domain
+		return "***"
 	}
 	tail := maskHostTail(parts)
 	numStars := len(parts) - len(tail)
@@ -124,8 +127,15 @@ func MaskSensitiveInfo(str string) string {
 		return maskHostForPlainDomain(domain)
 	})
 
-	// Mask IP addresses
+	// Mask IP addresses (with optional port)
 	str = maskIPPattern.ReplaceAllString(str, "***.***.***.***")
+	str = maskBracketedIPv6Pattern.ReplaceAllStringFunc(str, func(match string) string {
+		sub := maskBracketedIPv6Pattern.FindStringSubmatch(match)
+		if len(sub) > 1 && net.ParseIP(sub[1]) != nil {
+			return "[***]"
+		}
+		return match
+	})
 
 	// Mask API keys (e.g., "api_key:AIzaSyAAAaUooTUni8AdaOkSRMda30n_Q4vrV70" -> "api_key:***")
 	str = maskApiKeyPattern.ReplaceAllString(str, "${1}api_key:***${3}")

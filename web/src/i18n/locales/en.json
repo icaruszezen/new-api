@@ -3559,7 +3559,6 @@
     "overall": "overall",
     "Overflow": "Overflow",
     "Overflow items": "Overflow items",
-    "Overnight range": "Overnight range",
     "override": "override",
     "Override": "Override",
     "Override auto-discovered endpoint": "Override auto-discovered endpoint",
@@ -5856,6 +5855,8 @@
     "By creating an account, you agree to our": "By creating an account, you agree to our",
     "Email verification for registration is disabled": "Email verification for registration is disabled",
     "If this email is available for registration, we will send a verification code.": "If this email is available for registration, we will send a verification code.",
-    "If this email is registered, we will send a password reset link.": "If this email is registered, we will send a password reset link."
+    "If this email is registered, we will send a password reset link.": "If this email is registered, we will send a password reset link.",
+    "Start ≤ end: within the day; start > end: across midnight": "Start ≤ end: within the day; start > end: across midnight",
+    "Time range": "Time range"
   }
 }

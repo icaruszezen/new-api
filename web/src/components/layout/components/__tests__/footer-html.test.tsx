@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, render } from '@testing-library/react'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test } from 'vitest'
 
 import { MinimalFooter } from '@/skins/next/home/components/minimal-footer'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -36,9 +36,34 @@ function renderFooterWithHtml(footerHtml: string): void {
   )
 }
 
+const originalIntersectionObserver = globalThis.IntersectionObserver
+
+beforeEach(() => {
+  if (!globalThis.IntersectionObserver) {
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      configurable: true,
+      writable: true,
+      value: class IntersectionObserverMock {
+        observe(): void {}
+        unobserve(): void {}
+        disconnect(): void {}
+      },
+    })
+  }
+})
+
 afterEach(() => {
   cleanup()
   useSystemConfigStore.getState().setConfig({ footerHtml: undefined })
+  if (originalIntersectionObserver) {
+    Object.defineProperty(globalThis, 'IntersectionObserver', {
+      configurable: true,
+      writable: true,
+      value: originalIntersectionObserver,
+    })
+  } else {
+    Reflect.deleteProperty(globalThis, 'IntersectionObserver')
+  }
 })
 
 describe('custom footer HTML', () => {

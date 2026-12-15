@@ -21,6 +21,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { AnimateInView } from '@/components/animate-in-view'
+import { HtmlContent } from '@/components/html-content'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { cn } from '@/lib/utils'
@@ -117,12 +118,11 @@ export function MinimalFooter() {
         ignoreReducedMotion
         className={cn(LANDING_MEASURE_CLASS, 'py-8')}
       >
-        {/* Same trust model as the classic footer: this markup can only be set
-            by an administrator through the site settings. */}
         {footerHtml && (
-          <div
+          <HtmlContent
+            variant='embedded'
+            content={footerHtml}
             className='custom-footer text-muted-foreground mb-5 text-xs'
-            dangerouslySetInnerHTML={{ __html: footerHtml }}
           />
         )}
 

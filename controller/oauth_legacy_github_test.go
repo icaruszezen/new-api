@@ -56,7 +56,10 @@ func (*legacyGitHubOAuthProvider) ProviderUserIDColumn() string { return "github
 // A legacy GitHub binding stores a login name that can be renamed and
 // re-registered by someone else, so it must never sign a user in on its own.
 func TestOAuthLoginLegacyGitHubBindingRequiresVerifiedEmail(t *testing.T) {
+	prevTranslate := common.TranslateMessage
 	require.NoError(t, i18n.Init())
+	common.TranslateMessage = i18n.T
+	t.Cleanup(func() { common.TranslateMessage = prevTranslate })
 	const declined = "This GitHub account cannot be linked to an existing account automatically, please sign in or register another way and then link GitHub in account settings"
 	tests := []struct {
 		name              string
@@ -204,7 +207,10 @@ func TestOAuthBindIgnoresLegacyGitHubUsernames(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			prevTranslate := common.TranslateMessage
 			require.NoError(t, i18n.Init())
+			common.TranslateMessage = i18n.T
+			t.Cleanup(func() { common.TranslateMessage = prevTranslate })
 			db := setupLegacyGitHubOAuthTest(t)
 			user := &model.User{Username: "binding-user", Role: common.RoleCommonUser, Status: common.UserStatusEnabled, Group: "default", AffCode: "binding-user", AuthVersion: 1, GitHubId: test.ownGitHubID}
 			require.NoError(t, db.Create(user).Error)

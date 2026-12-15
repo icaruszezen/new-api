@@ -2,6 +2,7 @@ package common
 
 import (
 	"crypto/subtle"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -17,7 +18,12 @@ type verificationValue struct {
 const (
 	EmailVerificationPurpose = "v"
 	PasswordResetPurpose     = "r"
+	EmailBindPurpose         = "b"
 )
+
+func EmailBindVerificationKey(userID int, email string) string {
+	return strconv.Itoa(userID) + ":" + email
+}
 
 var verificationMutex sync.Mutex
 var verificationMap map[string]verificationValue

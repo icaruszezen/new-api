@@ -263,9 +263,13 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 
 	RecalculateTaskQuota(ctx, task, actualQuota, "subscription overrun settle")
 
+	const (
+		appliedDelta = 50
+		settledQuota = preConsumed + appliedDelta
+	)
 	assert.Equal(t, int64(1000), getSubscriptionUsed(t, sub.Id))
-	assert.Equal(t, actualQuota, task.Quota)
-	assert.Equal(t, actualQuota, getTaskQuota(t, task.ID))
+	assert.Equal(t, settledQuota, task.Quota)
+	assert.Equal(t, settledQuota, getTaskQuota(t, task.ID))
 	assert.Equal(t, tokenRemain-(actualQuota-preConsumed), getTokenRemainQuota(t, tokenID))
 	usedQuota, requestCount := getUserUsageAccounting(t, userID)
 	assert.Equal(t, actualQuota, usedQuota)
@@ -276,4 +280,12 @@ func TestRecalculateTaskQuota_SubscriptionOverrunCapsPlan(t *testing.T) {
 	require.NotNil(t, log)
 	assert.Equal(t, model.LogTypeConsume, log.Type)
 	assert.Equal(t, actualQuota-preConsumed, log.Quota)
+	var logOther map[string]interface{}
+	require.NoError(t, common.UnmarshalJsonStr(log.Other, &logOther))
+	assert.EqualValues(t, appliedDelta, logOther["subscription_settled_delta"])
+
+	// Subsequent refund only returns the funded portion (preConsumed + appliedDelta), not uncapped actualQuota.
+	require.True(t, RefundTaskQuota(ctx, task, "late failure"))
+	assert.Equal(t, int64(1000-settledQuota), getSubscriptionUsed(t, sub.Id))
+	assert.Zero(t, getTaskQuota(t, task.ID))
 }

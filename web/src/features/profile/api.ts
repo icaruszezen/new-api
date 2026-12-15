@@ -97,17 +97,12 @@ export async function generateAccessToken(): Promise<ApiResponse<string>> {
 // ============================================================================
 
 /**
- * Send email verification code
+ * Send email verification code for authenticated email binding
  */
 export async function sendEmailVerification(
-  email: string,
-  turnstileToken?: string
+  email: string
 ): Promise<ApiResponse> {
-  const params = new URLSearchParams({ email })
-  if (turnstileToken) {
-    params.append('turnstile', turnstileToken)
-  }
-  const res = await api.get(`/api/verification?${params}`)
+  const res = await api.post('/api/oauth/email/bind/verification', { email })
   return res.data
 }
 

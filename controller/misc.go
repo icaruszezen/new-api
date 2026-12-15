@@ -280,20 +280,11 @@ func dispatchAccountEmail(c *gin.Context, email string, deliver func(email, requ
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": ""})
 }
 
-func SendEmailVerification(c *gin.Context) {
-	requireEmail, errMsgKey := passwordRegistrationPolicy()
-	if errMsgKey != "" {
-		common.ApiErrorI18n(c, errMsgKey)
-		return
-	}
-	if !requireEmail {
-		common.ApiErrorMsg(c, "Email verification for registration is disabled")
-		return
-	}
-	email := model.NormalizeEmail(c.Query("email"))
+func validateVerificationEmail(c *gin.Context, rawEmail string) (string, bool) {
+	email := model.NormalizeEmail(rawEmail)
 	if err := common.Validate.Var(email, "required,email"); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
-		return
+		return "", false
 	}
 	parts := strings.Split(email, "@")
 	if len(parts) != 2 {
@@ -301,7 +292,7 @@ func SendEmailVerification(c *gin.Context) {
 			"success": false,
 			"message": "无效的邮箱地址",
 		})
-		return
+		return "", false
 	}
 	localPart := parts[0]
 	domainPart := parts[1]
@@ -318,7 +309,7 @@ func SendEmailVerification(c *gin.Context) {
 				"success": false,
 				"message": "The administrator has enabled the email domain name whitelist, and your email address is not allowed due to special symbols or it's not in the whitelist.",
 			})
-			return
+			return "", false
 		}
 	}
 	if common.EmailAliasRestrictionEnabled {
@@ -328,11 +319,77 @@ func SendEmailVerification(c *gin.Context) {
 				"success": false,
 				"message": "管理员已启用邮箱地址别名限制，您的邮箱地址由于包含特殊符号而被拒绝。",
 			})
-			return
+			return "", false
 		}
+	}
+	return email, true
+}
+
+func SendEmailVerification(c *gin.Context) {
+	requireEmail, errMsgKey := passwordRegistrationPolicy()
+	if errMsgKey != "" {
+		common.ApiErrorI18n(c, errMsgKey)
+		return
+	}
+	if !requireEmail {
+		common.ApiErrorMsg(c, "Email verification for registration is disabled")
+		return
+	}
+	email, ok := validateVerificationEmail(c, c.Query("email"))
+	if !ok {
+		return
 	}
 
 	dispatchAccountEmail(c, email, deliverRegistrationEmail)
+}
+
+type emailBindVerificationRequest struct {
+	Email string `json:"email"`
+}
+
+func SendEmailBindVerification(c *gin.Context) {
+	userId := c.GetInt("id")
+	if userId <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": "not authenticated"})
+		return
+	}
+	var req emailBindVerificationRequest
+	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	email, ok := validateVerificationEmail(c, req.Email)
+	if !ok {
+		return
+	}
+	dispatchAccountEmail(c, email, func(targetEmail, requestID string) {
+		deliverEmailBindVerification(userId, targetEmail, requestID)
+	})
+}
+
+func deliverEmailBindVerification(userId int, email, requestID string) {
+	count, err := model.CountUsersByEmail(email)
+	if err != nil {
+		common.SysError(fmt.Sprintf("Email bind verification lookup failed (request %s)", requestID))
+		return
+	}
+	if count > 0 {
+		return
+	}
+	common.OptionMapRWMutex.RLock()
+	systemName := common.SystemName
+	common.OptionMapRWMutex.RUnlock()
+	code := common.GenerateVerificationCode(6)
+	subject := fmt.Sprintf("%s邮箱验证邮件", systemName)
+	content := fmt.Sprintf("<p>您好，你正在进行%s邮箱绑定验证。</p>"+
+		"<p>您的验证码为: <strong>%s</strong></p>"+
+		"<p>验证码 %d 分钟内有效，如果不是本人操作，请忽略。</p>", systemName, code, common.VerificationValidMinutes)
+	key := common.EmailBindVerificationKey(userId, email)
+	common.RegisterVerificationCodeWithKey(key, code, common.EmailBindPurpose)
+	if err := common.SendEmail(subject, email, content); err != nil {
+		common.ConsumeCodeWithKey(key, code, common.EmailBindPurpose)
+		common.SysError(fmt.Sprintf("Email bind verification delivery failed (request %s, error %T)", requestID, err))
+	}
 }
 
 func deliverRegistrationEmail(email, requestID string) {

@@ -1239,12 +1239,11 @@ func ManageUser(c *gin.Context) {
 				common.ApiErrorI18n(c, i18n.MsgUserQuotaExceedWalletMax, map[string]any{"Max": common.MaxWalletQuota})
 				return
 			}
-			oldQuota := user.Quota
-			if err := model.DB.Model(&model.User{}).Where("id = ?", user.Id).Update("quota", req.Value).Error; err != nil {
+			oldQuota, err := model.OverrideUserQuota(user.Id, req.Value)
+			if err != nil {
 				common.ApiError(c, err)
 				return
 			}
-			model.RearmWalletQuotaReminderIfRecovered(user.Id)
 			recordManageAuditFor(c, user.Id, "user.quota_override", map[string]interface{}{
 				"from": logger.LogQuota(oldQuota),
 				"to":   logger.LogQuota(req.Value),
@@ -1321,24 +1320,25 @@ type emailBindRequest struct {
 }
 
 func EmailBind(c *gin.Context) {
+	userId := c.GetInt("id")
+	if userId <= 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": "not authenticated"})
+		return
+	}
 	var req emailBindRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
 		common.ApiError(c, errors.New("invalid request body"))
 		return
 	}
-	email := req.Email
-	email = model.NormalizeEmail(email)
+	email := model.NormalizeEmail(req.Email)
 	code := req.Code
-	if !common.VerifyCodeWithKey(email, code, common.EmailVerificationPurpose) {
+	if !common.ConsumeCodeWithKey(common.EmailBindVerificationKey(userId, email), code, common.EmailBindPurpose) &&
+		!common.ConsumeCodeWithKey(email, code, common.EmailVerificationPurpose) {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
 		return
 	}
 	user := model.User{
-		Id: c.GetInt("id"),
-	}
-	if user.Id == 0 {
-		c.JSON(http.StatusUnauthorized, gin.H{"success": false, "message": "not authenticated"})
-		return
+		Id: userId,
 	}
 	err := user.FillUserById()
 	if err != nil {

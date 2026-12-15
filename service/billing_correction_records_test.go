@@ -381,3 +381,80 @@ func TestCreditBillingCorrectionRecords(t *testing.T) {
 	assert.Equal(t, int64(700_000), page.Stats.CreditedQuota)
 	assert.Equal(t, int64(1_100_000), page.Stats.RefundedQuota)
 }
+
+func TestBillingCorrectionSubscriptionOverrunCapsRefundAndWalletCeiling(t *testing.T) {
+	seedBillingCorrectionRules(t,
+		&model.BillingCorrectionRule{ChannelId: correctedChannelId, PromptTokensThreshold: billingCorrectionTrigger, Enabled: true},
+	)
+	seedUser(t, 1, 100_000)
+	seedToken(t, 5, 1, "sk-sub-credit", 500_000)
+	seedChannel(t, correctedChannelId)
+	seedChargedAccounting(t, 1, correctedChannelId, 5, 2_000_000, 1)
+
+	seedCorrectionLogs(t, []seededCorrectionLog{
+		{
+			requestId:    "sub-overrun",
+			username:     "alice",
+			channelId:    correctedChannelId,
+			tokenId:      5,
+			createdAt:    recordsDayStart + 300,
+			promptTokens: 20_000,
+			quota:        2_000_000,
+			other: map[string]interface{}{
+				"request_path":          "/v1/messages",
+				"billing_source":        BillingSourceSubscription,
+				"subscription_consumed": int64(200_000),
+				"wallet_quota_deducted": int64(0),
+				"admin_info":            map[string]interface{}{"local_count_tokens": true, "usage_billing_path": "local"},
+			},
+		},
+		{
+			requestId:    "sub-zero-consumed",
+			username:     "alice",
+			channelId:    correctedChannelId,
+			tokenId:      5,
+			createdAt:    recordsDayStart + 200,
+			promptTokens: 20_000,
+			quota:        1_000_000,
+			other: map[string]interface{}{
+				"request_path":          "/v1/messages",
+				"billing_source":        BillingSourceSubscription,
+				"wallet_quota_deducted": int64(0),
+				"admin_info":            map[string]interface{}{"local_count_tokens": true, "usage_billing_path": "local"},
+			},
+		},
+	})
+
+	page, err := QueryBillingCorrectionRecords(BillingCorrectionRecordFilter{
+		BillingCorrectionLogFilter: model.BillingCorrectionLogFilter{StartTimestamp: recordsDayStart},
+	}, 1, 20)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1, "zero-consumed subscription log must not be refundable")
+	assert.Equal(t, "sub-overrun", page.Items[0].RequestId)
+	assert.Equal(t, 200_000, page.Items[0].Quota, "refundable quota must be capped at actual subscription_consumed")
+
+	result, err := CreditBillingCorrectionRecords(BillingCorrectionRecordFilter{
+		BillingCorrectionLogFilter: model.BillingCorrectionLogFilter{RequestIds: []string{"sub-overrun", "sub-zero-consumed"}},
+	}, recordsAdminId)
+	require.NoError(t, err)
+	assert.Equal(t, BillingCorrectionCreditResult{Credited: 1, Quota: 200_000}, result)
+	assert.Equal(t, 300_000, getUserQuota(t, 1))
+	assert.Equal(t, 700_000, getTokenRemainQuota(t, 5))
+
+	// Wallet ceiling guard: refund that would exceed MaxWalletQuota must fail and roll back.
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", 1).Update("quota", common.MaxWalletQuota-100).Error)
+	credited, err := model.CreditBillingCorrectionRefund(&model.BillingCorrectionRefund{
+		RequestId:  "over-wallet-max",
+		UserId:     1,
+		ChannelId:  correctedChannelId,
+		Quota:      200,
+		Kind:       model.BillingCorrectionRefundKindCredit,
+		OperatorId: recordsAdminId,
+	})
+	assert.False(t, credited)
+	assert.ErrorIs(t, err, model.ErrBillingCorrectionRefundWalletMax)
+	assert.Equal(t, common.MaxWalletQuota-100, getUserQuota(t, 1))
+	refunds, err := model.GetBillingCorrectionRefundsByRequestIds([]string{"over-wallet-max"})
+	require.NoError(t, err)
+	assert.Empty(t, refunds, "failed refund must roll back the refund record")
+}

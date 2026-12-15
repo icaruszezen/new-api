@@ -575,8 +575,11 @@ func countInvitedUser(inviterId int) error {
 
 func (user *User) TransferAffQuotaToQuota(quota int) error {
 	// 检查quota是否小于最小额度
-	if float64(quota) < common.QuotaPerUnit {
+	if quota <= 0 || float64(quota) < common.QuotaPerUnit {
 		return fmt.Errorf("转移额度最小为%s！", logger.LogQuota(common.QuotaFromFloat(common.QuotaPerUnit)))
+	}
+	if quota > common.MaxWalletQuota {
+		return errors.New("转移后余额将超出系统可记录的额度上限")
 	}
 
 	// 开始数据库事务
@@ -596,6 +599,9 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	if user.AffQuota < quota {
 		return errors.New("邀请额度不足！")
 	}
+	if quota > common.MaxWalletQuota-user.Quota {
+		return errors.New("转移后余额将超出系统可记录的额度上限")
+	}
 
 	// 更新用户额度
 	user.AffQuota -= quota
@@ -610,8 +616,45 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	if err := tx.Commit().Error; err != nil {
 		return err
 	}
-	RearmWalletQuotaReminderIfRecovered(user.Id)
+	syncCreditUserQuotaCache(user.Id, quota, "aff_transfer")
 	return nil
+}
+
+// OverrideUserQuota sets a user's wallet quota to targetQuota within wallet
+// bounds, updates the Redis quota cache synchronously with the committed delta,
+// and rearms the low-balance reminder latch when the balance increases.
+func OverrideUserQuota(userId int, targetQuota int) (oldQuota int, err error) {
+	if targetQuota > common.MaxWalletQuota || targetQuota < common.MinWalletQuota {
+		return 0, errors.New("quota out of wallet bounds")
+	}
+	tx := DB.Begin()
+	if tx.Error != nil {
+		return 0, tx.Error
+	}
+	defer tx.Rollback()
+
+	var user User
+	if err := lockForUpdate(tx).Select("id", "quota").First(&user, userId).Error; err != nil {
+		return 0, err
+	}
+	oldQuota = user.Quota
+	if err := tx.Model(&User{}).Where("id = ?", userId).Update("quota", targetQuota).Error; err != nil {
+		return 0, err
+	}
+	if err := tx.Commit().Error; err != nil {
+		return 0, err
+	}
+
+	delta := int64(targetQuota) - int64(oldQuota)
+	if delta != 0 {
+		if err := cacheIncrUserQuota(userId, delta); err != nil {
+			common.SysLog("failed to sync override quota to user quota cache: " + err.Error())
+		}
+	}
+	if delta > 0 {
+		RearmWalletQuotaReminderIfRecovered(userId)
+	}
+	return oldQuota, nil
 }
 
 func (user *User) prepareForInsert(tx *gorm.DB) error {

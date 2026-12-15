@@ -35,6 +35,7 @@ type mockRouterSMTPServer struct {
 	port       int
 	mu         sync.Mutex
 	recipients []string
+	bodies     []string
 }
 
 func startMockRouterSMTPServer(t *testing.T) *mockRouterSMTPServer {
@@ -74,6 +75,7 @@ func startMockRouterSMTPServer(t *testing.T) *mockRouterSMTPServer {
 						_, _ = fmt.Fprint(c, "250 OK\r\n")
 					case upper == "DATA":
 						_, _ = fmt.Fprint(c, "354 End data\r\n")
+						var body strings.Builder
 						for {
 							dl, err := r.ReadString('\n')
 							if err != nil {
@@ -82,9 +84,11 @@ func startMockRouterSMTPServer(t *testing.T) *mockRouterSMTPServer {
 							if strings.TrimRight(dl, "\r\n") == "." {
 								break
 							}
+							body.WriteString(dl)
 						}
 						srv.mu.Lock()
 						srv.recipients = append(srv.recipients, rcpts...)
+						srv.bodies = append(srv.bodies, body.String())
 						srv.mu.Unlock()
 						_, _ = fmt.Fprint(c, "250 OK\r\n")
 					case upper == "QUIT":
@@ -105,6 +109,14 @@ func (s *mockRouterSMTPServer) takeRecipients() []string {
 	defer s.mu.Unlock()
 	out := append([]string(nil), s.recipients...)
 	s.recipients = nil
+	return out
+}
+
+func (s *mockRouterSMTPServer) takeBodies() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := append([]string(nil), s.bodies...)
+	s.bodies = nil
 	return out
 }
 
@@ -254,4 +266,143 @@ func TestPublicEmailDeliveryRequiresEnabledFlowAndTurnstile(t *testing.T) {
 		}
 		assert.Empty(t, smtpSrv.takeRecipients())
 	})
+}
+
+func TestAuthenticatedEmailBindWorksWhenPublicRegistrationDisabledAndTurnstileEnabled(t *testing.T) {
+	prevTranslate := common.TranslateMessage
+	require.NoError(t, i18n.Init())
+	common.TranslateMessage = i18n.T
+	t.Cleanup(func() { common.TranslateMessage = prevTranslate })
+
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	t.Cleanup(func() { model.DB, model.LOG_DB = previousDB, previousLogDB })
+	setupRelayRouterTestDB(t)
+
+	takenEmail := "already-taken@example.org"
+	targetEmail := "bind-target@example.org"
+	ownerToken := "pat-email-bind-owner"
+	otherToken := "pat-email-bind-other"
+	owner := model.User{
+		Username:    "bind-owner",
+		Role:        common.RoleCommonUser,
+		Status:      common.UserStatusEnabled,
+		AccessToken: &ownerToken,
+		Group:       "default",
+		AuthVersion: 1,
+		AffCode:     "bind-owner-aff",
+	}
+	other := model.User{
+		Username:    "bind-other",
+		Email:       takenEmail,
+		Role:        common.RoleCommonUser,
+		Status:      common.UserStatusEnabled,
+		AccessToken: &otherToken,
+		Group:       "default",
+		AuthVersion: 1,
+		AffCode:     "bind-other-aff",
+	}
+	require.NoError(t, model.DB.Create(&owner).Error)
+	require.NoError(t, model.DB.Create(&other).Error)
+
+	smtpSrv := startMockRouterSMTPServer(t)
+
+	previousRegister, previousPasswordRegister := common.RegisterEnabled, common.PasswordRegisterEnabled
+	previousEmail, previousTurnstile, previousSecret := common.EmailVerificationEnabled, common.TurnstileCheckEnabled, common.TurnstileSecretKey
+	previousRedis, previousRDB := common.RedisEnabled, common.RDB
+	oldSMTPServer, oldSMTPPort, oldSMTPAccount, oldSMTPToken, oldSMTPFrom, oldSMTPSSL, oldSMTPStartTLS := common.SMTPServer, common.SMTPPort, common.SMTPAccount, common.SMTPToken, common.SMTPFrom, common.SMTPSSLEnabled, common.SMTPStartTLSEnabled
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	t.Cleanup(func() {
+		common.RegisterEnabled, common.PasswordRegisterEnabled = previousRegister, previousPasswordRegister
+		common.EmailVerificationEnabled, common.TurnstileCheckEnabled, common.TurnstileSecretKey = previousEmail, previousTurnstile, previousSecret
+		common.RedisEnabled, common.RDB = previousRedis, previousRDB
+		common.SMTPServer, common.SMTPPort = oldSMTPServer, oldSMTPPort
+		common.SMTPAccount, common.SMTPToken, common.SMTPFrom = oldSMTPAccount, oldSMTPToken, oldSMTPFrom
+		common.SMTPSSLEnabled, common.SMTPStartTLSEnabled = oldSMTPSSL, oldSMTPStartTLS
+		common.DeleteKey(common.EmailBindVerificationKey(owner.Id, targetEmail), common.EmailBindPurpose)
+		_ = client.Close()
+	})
+	common.RegisterEnabled = false
+	common.PasswordRegisterEnabled = false
+	common.EmailVerificationEnabled = false
+	common.TurnstileCheckEnabled = true
+	common.TurnstileSecretKey = "test-secret"
+	common.RedisEnabled, common.RDB = true, client
+	common.SMTPServer, common.SMTPPort = smtpSrv.host, smtpSrv.port
+	common.SMTPAccount, common.SMTPToken, common.SMTPFrom = "", "", "sender@example.org"
+	common.SMTPSSLEnabled, common.SMTPStartTLSEnabled = false, false
+
+	engine := gin.New()
+	SetApiRouter(engine)
+
+	// 1. Unauthenticated caller must be rejected with 401.
+	unauthRec := httptest.NewRecorder()
+	unauthReq := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind/verification", strings.NewReader(`{"email":"`+targetEmail+`"}`))
+	engine.ServeHTTP(unauthRec, unauthReq)
+	assert.Equal(t, http.StatusUnauthorized, unauthRec.Code)
+
+	// 2. Authenticated user sends bind verification without Turnstile even when registration & email verification are disabled.
+	sendRec := httptest.NewRecorder()
+	sendReq := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind/verification", strings.NewReader(`{"email":"`+targetEmail+`"}`))
+	sendReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	engine.ServeHTTP(sendRec, sendReq)
+	require.NoError(t, controller.WaitForAccountEmails(t.Context()))
+	require.Equal(t, http.StatusOK, sendRec.Code)
+	assert.Contains(t, sendRec.Header().Get("Cache-Control"), "no-store")
+	assert.JSONEq(t, `{"success":true,"message":""}`, sendRec.Body.String())
+
+	recipients := smtpSrv.takeRecipients()
+	bodies := smtpSrv.takeBodies()
+	require.Equal(t, []string{targetEmail}, recipients)
+	require.Len(t, bodies, 1)
+	start := strings.Index(bodies[0], "<strong>")
+	end := strings.Index(bodies[0], "</strong>")
+	require.True(t, start >= 0 && end > start+len("<strong>"), "verification code missing from email body: %s", bodies[0])
+	code := bodies[0][start+len("<strong>") : end]
+	require.Len(t, code, 6)
+
+	// 3. Anti-enumeration: already-taken email returns identical success response but sends no SMTP email.
+	server.FlushAll()
+	takenRec := httptest.NewRecorder()
+	takenReq := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind/verification", strings.NewReader(`{"email":"`+takenEmail+`"}`))
+	takenReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	engine.ServeHTTP(takenRec, takenReq)
+	require.NoError(t, controller.WaitForAccountEmails(t.Context()))
+	require.Equal(t, http.StatusOK, takenRec.Code)
+	assert.JSONEq(t, `{"success":true,"message":""}`, takenRec.Body.String())
+	assert.Empty(t, smtpSrv.takeRecipients())
+
+	// 4. A different user cannot redeem owner's verification code.
+	otherBindRec := httptest.NewRecorder()
+	otherBindReq := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind", strings.NewReader(`{"email":"`+targetEmail+`","code":"`+code+`"}`))
+	otherBindReq.Header.Set("Authorization", "Bearer "+otherToken)
+	engine.ServeHTTP(otherBindRec, otherBindReq)
+	require.Equal(t, http.StatusOK, otherBindRec.Code)
+	assert.Contains(t, otherBindRec.Header().Get("Cache-Control"), "no-store")
+	var otherResp struct{ Success bool }
+	require.NoError(t, common.Unmarshal(otherBindRec.Body.Bytes(), &otherResp))
+	assert.False(t, otherResp.Success)
+
+	// 5. Requesting user binds email with the delivered code.
+	bindRec := httptest.NewRecorder()
+	bindReq := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind", strings.NewReader(`{"email":"`+targetEmail+`","code":"`+code+`"}`))
+	bindReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	engine.ServeHTTP(bindRec, bindReq)
+	require.Equal(t, http.StatusOK, bindRec.Code)
+	assert.Contains(t, bindRec.Header().Get("Cache-Control"), "no-store")
+	assert.JSONEq(t, `{"success":true,"message":""}`, bindRec.Body.String())
+
+	var reloaded model.User
+	require.NoError(t, model.DB.First(&reloaded, owner.Id).Error)
+	assert.Equal(t, targetEmail, reloaded.Email)
+
+	// 6. Code is single-use: replaying it fails.
+	replayRec := httptest.NewRecorder()
+	replayReq := httptest.NewRequest(http.MethodPost, "/api/oauth/email/bind", strings.NewReader(`{"email":"`+targetEmail+`","code":"`+code+`"}`))
+	replayReq.Header.Set("Authorization", "Bearer "+ownerToken)
+	engine.ServeHTTP(replayRec, replayReq)
+	require.Equal(t, http.StatusOK, replayRec.Code)
+	var replayResp struct{ Success bool }
+	require.NoError(t, common.Unmarshal(replayRec.Body.Bytes(), &replayResp))
+	assert.False(t, replayResp.Success, "bind code must be single-use")
 }

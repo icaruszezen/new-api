@@ -39,13 +39,6 @@ func protectDatabaseError(err error) error {
 	return &databaseError{cause: err}
 }
 
-// Errors returned directly by database/sql bypass both GORM translation and
-// its query logger (for example, a connection lost while iterating rows).
-func reportDirectDatabaseError(db *gorm.DB, err error) error {
-	db.Logger.Error(db.Statement.Context, "%v", err)
-	return protectDatabaseError(err)
-}
-
 // Embed the concrete dialects so GORM retains their optional interfaces,
 // including savepoints, initialization options and the custom migrators.
 type sqliteDialector struct{ sqlite.Dialector }

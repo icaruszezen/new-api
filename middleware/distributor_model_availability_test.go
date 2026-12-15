@@ -12,7 +12,10 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -130,4 +133,123 @@ func TestDistributeModelAvailability(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestDistributePlaygroundAffinityNormalizesAdvancedCustomPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	prevTranslate := common.TranslateMessage
+	require.NoError(t, i18n.Init())
+	common.TranslateMessage = i18n.T
+	t.Cleanup(func() { common.TranslateMessage = prevTranslate })
+
+	previousDB, previousLogDB := model.DB, model.LOG_DB
+	previousMain, previousLog := common.MainDatabaseType(), common.LogDatabaseType()
+	previousCache := common.MemoryCacheEnabled
+	previousSQLitePath := common.SQLitePath
+	previousMaster := common.IsMasterNode
+	affinitySetting := operation_setting.GetChannelAffinitySetting()
+	previousEnabled := affinitySetting.Enabled
+	previousRules := affinitySetting.Rules
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = previousDB, previousLogDB
+		common.SetDatabaseTypes(previousMain, previousLog)
+		common.MemoryCacheEnabled = previousCache
+		common.SQLitePath = previousSQLitePath
+		common.IsMasterNode = previousMaster
+		affinitySetting.Enabled = previousEnabled
+		affinitySetting.Rules = previousRules
+		service.ClearChannelAffinityCacheAll()
+	})
+
+	t.Setenv("SQL_DSN", "")
+	t.Setenv("LOG_SQL_DSN", "")
+	common.SQLitePath = ":memory:"
+	common.IsMasterNode = false
+	common.MemoryCacheEnabled = true
+	require.NoError(t, model.InitDB())
+	db := model.DB
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { _ = sqlDB.Close() })
+	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}))
+
+	preferred := &model.Channel{
+		Name:   "adv-custom-preferred",
+		Type:   constant.ChannelTypeAdvancedCustom,
+		Key:    "sk-adv",
+		Group:  "default",
+		Models: "pg-adv-model",
+		Status: common.ChannelStatusEnabled,
+	}
+	preferred.SetOtherSettings(dto.ChannelOtherSettings{
+		AdvancedCustom: &dto.AdvancedCustomConfig{
+			Routes: []dto.AdvancedCustomRoute{
+				{
+					IncomingPath: "/v1/chat/completions",
+					Models:       []string{"pg-adv-model"},
+				},
+			},
+		},
+	})
+	fallback := &model.Channel{
+		Name:   "openai-fallback",
+		Type:   constant.ChannelTypeOpenAI,
+		Key:    "sk-fallback",
+		Group:  "default",
+		Models: "pg-adv-model",
+		Status: common.ChannelStatusEnabled,
+	}
+	require.NoError(t, db.Create(preferred).Error)
+	require.NoError(t, preferred.AddAbilities(db))
+	require.NoError(t, db.Create(fallback).Error)
+	require.NoError(t, fallback.AddAbilities(db))
+	model.InitChannelCache()
+
+	affinitySetting.Enabled = true
+	affinitySetting.Rules = []operation_setting.ChannelAffinityRule{
+		{
+			Name:             "pg-adv-affinity",
+			ModelRegex:       []string{"^pg-adv-model$"},
+			KeySources:       []operation_setting.ChannelAffinityKeySource{{Type: "request_header", Key: "X-PG-Affinity"}},
+			IncludeRuleName:  true,
+			IncludeModelName: true,
+		},
+	}
+
+	// Seed affinity for the preferred Advanced Custom channel using the Playground path.
+	seedCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	seedCtx.Request = httptest.NewRequest(http.MethodPost, "/pg/chat/completions", nil)
+	seedCtx.Request.Header.Set("X-PG-Affinity", "pg-session-1")
+	_, _ = service.GetPreferredChannelByAffinity(seedCtx, "pg-adv-model", "default")
+	service.RecordChannelAffinity(seedCtx, preferred.Id)
+
+	var selectedChannelID int
+	router := gin.New()
+	router.Use(func(c *gin.Context) {
+		common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+		c.Next()
+	}, Distribute())
+	router.POST("/pg/chat/completions", func(c *gin.Context) {
+		selectedChannelID = common.GetContextKeyInt(c, constant.ContextKeyChannelId)
+		c.Status(http.StatusNoContent)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/pg/chat/completions", strings.NewReader(`{"model":"pg-adv-model"}`))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-PG-Affinity", "pg-session-1")
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+	assert.Equal(t, preferred.Id, selectedChannelID, "Playground affinity must match normalized /v1/chat/completions on Advanced Custom channels")
+
+	// Affinity cache must remain intact after the Playground request.
+	checkCtx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	checkCtx.Request = httptest.NewRequest(http.MethodPost, "/pg/chat/completions", nil)
+	checkCtx.Request.Header.Set("X-PG-Affinity", "pg-session-1")
+	cachedID, found := service.GetPreferredChannelByAffinity(checkCtx, "pg-adv-model", "default")
+	assert.True(t, found)
+	assert.Equal(t, preferred.Id, cachedID)
 }

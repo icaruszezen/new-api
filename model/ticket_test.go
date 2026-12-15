@@ -375,6 +375,7 @@ func TestRunTicketTransactionRetriesSQLiteBusy(t *testing.T) {
 		wantErr   error
 	}{
 		{name: "busy once then committed", database: common.DatabaseTypeSQLite, failures: 1, failWith: busy, wantCalls: 2},
+		{name: "protected databaseError busy once then committed", database: common.DatabaseTypeSQLite, failures: 1, failWith: protectDatabaseError(busy), wantCalls: 2},
 		{name: "gives up after the last attempt", database: common.DatabaseTypeSQLite, failures: 10, failWith: busy, wantCalls: ticketTransactionAttempts, wantErr: busy},
 		{name: "other errors are not retried", database: common.DatabaseTypeSQLite, failures: 10, failWith: other, wantCalls: 1, wantErr: other},
 		{name: "not retried on mysql", database: common.DatabaseTypeMySQL, failures: 10, failWith: busy, wantCalls: 1, wantErr: busy},

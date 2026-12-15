@@ -3,6 +3,7 @@ package middleware
 import (
 	"context"
 	"fmt"
+	"math"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -24,7 +25,7 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 
 	ctx := context.Background()
 	recordKey := "rateLimit:model-utc-record"
-	recordRedisRequest(ctx, redisClient, recordKey, 2)
+	recordRedisRequest(ctx, redisClient, recordKey, 2, 60)
 	recorded, err := redisClient.LIndex(ctx, recordKey, 0).Result()
 	require.NoError(t, err)
 	recordedAt, err := time.Parse(modelRateLimitTimeFormat, recorded)
@@ -137,4 +138,11 @@ func TestModelMemoryRateLimitReservesConcurrentSuccessAdmission(t *testing.T) {
 	<-finished
 	assert.Equal(t, http.StatusOK, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
 	assert.Equal(t, http.StatusTooManyRequests, performRateLimitRequest(router, "/completed", "127.0.0.1:1000").Code)
+}
+
+func TestRateLimitExpirationDurationSaturates(t *testing.T) {
+	assert.Equal(t, time.Duration(0), rateLimitExpirationDuration(0))
+	assert.Equal(t, time.Duration(0), rateLimitExpirationDuration(-10))
+	assert.Equal(t, 60*time.Second, rateLimitExpirationDuration(60))
+	assert.Equal(t, time.Duration(math.MaxInt64), rateLimitExpirationDuration(math.MaxInt64))
 }

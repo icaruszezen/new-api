@@ -387,7 +387,9 @@ func createStripeCheckoutSession(params *stripe.CheckoutSessionParams, customerI
 			params.CustomerEmail = stripe.String(email)
 		}
 
-		params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+		if params.Mode == nil || *params.Mode != string(stripe.CheckoutSessionModeSubscription) {
+			params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+		}
 	} else {
 		params.Customer = stripe.String(customerId)
 	}

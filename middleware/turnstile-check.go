@@ -1,58 +1,79 @@
 package middleware
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/gin-gonic/gin"
 )
 
-type turnstileCheckResponse struct {
-	Success bool `json:"success"`
+var turnstileClient = &http.Client{
+	Timeout: 10 * time.Second,
+	CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	},
 }
 
 func TurnstileCheck() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if common.TurnstileCheckEnabled {
-			response := c.Query("turnstile")
-			if response == "" {
-				c.JSON(http.StatusOK, gin.H{
-					"success": false,
-					"message": "Turnstile token 为空",
-				})
-				c.Abort()
-				return
-			}
-			rawRes, err := http.PostForm("https://challenges.cloudflare.com/turnstile/v0/siteverify", url.Values{
-				"secret":   {common.TurnstileSecretKey},
-				"response": {response},
-				"remoteip": {c.ClientIP()},
-			})
-			if err != nil {
-				common.SysLog(err.Error())
-				common.ApiErrorMsg(c, "Turnstile 校验失败，请刷新重试！")
-				c.Abort()
-				return
-			}
-			defer rawRes.Body.Close()
-			var res turnstileCheckResponse
-			err = common.DecodeJson(rawRes.Body, &res)
-			if err != nil {
-				common.SysLog(err.Error())
-				common.ApiErrorMsg(c, "Turnstile 校验失败，请刷新重试！")
-				c.Abort()
-				return
-			}
-			if !res.Success {
-				c.JSON(http.StatusOK, gin.H{
-					"success": false,
-					"message": "Turnstile 校验失败，请刷新重试！",
-				})
-				c.Abort()
-				return
-			}
+		common.OptionMapRWMutex.RLock()
+		enabled, secret := common.TurnstileCheckEnabled, common.TurnstileSecretKey
+		common.OptionMapRWMutex.RUnlock()
+		if !enabled {
+			c.Next()
+			return
+		}
+		token := strings.TrimSpace(c.Query("turnstile"))
+		if token == "" {
+			common.ApiErrorMsg(c, "Turnstile token 为空")
+			c.Abort()
+			return
+		}
+		if !verifyTurnstile(c, secret, token) {
+			common.ApiErrorMsg(c, "Turnstile 校验失败，请刷新重试！")
+			c.Abort()
+			return
 		}
 		c.Next()
 	}
+}
+
+func verifyTurnstile(c *gin.Context, secret, token string) bool {
+	if strings.TrimSpace(secret) == "" || len(token) > 2048 {
+		return false
+	}
+	form := url.Values{
+		"secret":   {secret},
+		"response": {token},
+		"remoteip": {c.ClientIP()},
+	}
+	req, err := http.NewRequestWithContext(c.Request.Context(), http.MethodPost,
+		"https://challenges.cloudflare.com/turnstile/v0/siteverify", strings.NewReader(form.Encode()))
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := turnstileClient.Do(req)
+	if err != nil {
+		common.SysError("Turnstile verification request failed")
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		common.SysError(fmt.Sprintf("Turnstile verification returned HTTP %d", resp.StatusCode))
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	if err != nil {
+		return false
+	}
+	var result struct {
+		Success bool `json:"success"`
+	}
+	return common.Unmarshal(body, &result) == nil && result.Success
 }

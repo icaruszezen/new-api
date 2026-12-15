@@ -54,12 +54,14 @@ func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 	oldSMTPFrom, oldSMTPServer, oldSMTPPort := common.SMTPFrom, common.SMTPServer, common.SMTPPort
 	oldWeChat, oldWeChatAddress := common.WeChatAuthEnabled, common.WeChatServerAddress
 	oldTransport := http.DefaultTransport
-	oldTurnstile := common.TurnstileCheckEnabled
+	oldTurnstile, oldSecret := common.TurnstileCheckEnabled, common.TurnstileSecretKey
+	oldRegister, oldPasswordRegister, oldVerification := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
 	t.Cleanup(func() {
 		common.SMTPFrom, common.SMTPServer, common.SMTPPort = oldSMTPFrom, oldSMTPServer, oldSMTPPort
 		common.WeChatAuthEnabled, common.WeChatServerAddress = oldWeChat, oldWeChatAddress
 		http.DefaultTransport = oldTransport
-		common.TurnstileCheckEnabled = oldTurnstile
+		common.TurnstileCheckEnabled, common.TurnstileSecretKey = oldTurnstile, oldSecret
+		common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = oldRegister, oldPasswordRegister, oldVerification
 	})
 	common.SMTPFrom, common.SMTPServer = "sender@example.org", host
 	common.SMTPPort, err = strconv.Atoi(port)
@@ -71,14 +73,15 @@ func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 		return nil, cacheErr
 	})
-	common.TurnstileCheckEnabled = true
+	common.TurnstileCheckEnabled, common.TurnstileSecretKey = true, "test-secret"
+	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = true, true, true
 
 	for _, tc := range []struct {
 		name, path, body, want string
 		handler                gin.HandlerFunc
 	}{
 		{"cache", "/cache", "", public, func(c *gin.Context) { common.ApiError(c, fmt.Errorf("cache lookup: %w", cacheErr)) }},
-		{"SMTP", "/api/verification?email=reader@example.org", "", public, SendEmailVerification},
+		{"SMTP", "/api/verification?email=reader@example.org", "", `"success":true`, SendEmailVerification},
 		{"WeChat", "/api/oauth/wechat?code=private-test-code", "", public, WeChatAuth},
 		{"Turnstile", "/api/verification?turnstile=private-test-code", "", "Turnstile 校验失败", middleware.TurnstileCheck()},
 		{"OIDC", "/api/custom-oauth-provider/discovery", fmt.Sprintf(`{"well_known_url":%q}`, server.URL+"/private-test-code"), "无法连接 OIDC 服务器", FetchCustomOAuthDiscovery},
@@ -95,6 +98,10 @@ func TestServiceOutagesHideConnectionDetails(t *testing.T) {
 			c.Request = httptest.NewRequest(method, tc.path, strings.NewReader(tc.body))
 			c.Request.Header.Set("Content-Type", "application/json")
 			tc.handler(c)
+			if tc.name == "SMTP" {
+				require.NoError(t, WaitForAccountEmails(t.Context()))
+				assert.JSONEq(t, `{"success":true,"message":""}`, rec.Body.String())
+			}
 			body := rec.Body.String()
 			assert.Contains(t, body, tc.want)
 			assert.NotContains(t, body, host)

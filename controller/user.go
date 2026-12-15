@@ -37,9 +37,18 @@ var (
 	errOriginalPasswordFail = errors.New("original password is incorrect")
 )
 
-func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
+func requirePasswordLogin(c *gin.Context) bool {
+	common.OptionMapRWMutex.RLock()
+	enabled := common.PasswordLoginEnabled
+	common.OptionMapRWMutex.RUnlock()
+	if !enabled {
 		common.ApiErrorI18n(c, i18n.MsgUserPasswordLoginDisabled)
+	}
+	return enabled
+}
+
+func Login(c *gin.Context) {
+	if !requirePasswordLogin(c) {
 		return
 	}
 	var loginRequest LoginRequest
@@ -203,18 +212,28 @@ func setupLoginAtAuthVersion(user *model.User, expectedAuthVersion int64, c *gin
 	})
 }
 
-func Register(c *gin.Context) {
+// Read the registration and email requirements together so a settings change
+// cannot make a single request skip verification and still bind an email.
+func passwordRegistrationPolicy() (requireEmail bool, errMsgKey string) {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	if !common.RegisterEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserRegisterDisabled)
-		return
+		return false, i18n.MsgUserRegisterDisabled
 	}
 	if !common.PasswordRegisterEnabled {
-		common.ApiErrorI18n(c, i18n.MsgUserPasswordRegisterDisabled)
+		return false, i18n.MsgUserPasswordRegisterDisabled
+	}
+	return common.EmailVerificationEnabled, ""
+}
+
+func Register(c *gin.Context) {
+	requireEmail, errMsgKey := passwordRegistrationPolicy()
+	if errMsgKey != "" {
+		common.ApiErrorI18n(c, errMsgKey)
 		return
 	}
 	var user model.User
-	err := common.DecodeJson(c.Request.Body, &user)
-	if err != nil {
+	if err := common.DecodeJson(c.Request.Body, &user); err != nil {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
@@ -228,7 +247,8 @@ func Register(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
 		return
 	}
-	if common.EmailVerificationEnabled {
+	verifiedEmail := ""
+	if requireEmail {
 		if user.Email == "" || user.VerificationCode == "" {
 			common.ApiErrorI18n(c, i18n.MsgUserEmailVerificationRequired)
 			return
@@ -245,12 +265,9 @@ func Register(c *gin.Context) {
 			common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 			return
 		}
+		verifiedEmail = user.Email
 	}
-	emailForExistCheck := ""
-	if common.EmailVerificationEnabled {
-		emailForExistCheck = user.Email
-	}
-	exist, err := model.CheckUserExistOrDeleted(user.Username, emailForExistCheck)
+	exist, err := model.CheckUserExistOrDeleted(user.Username, verifiedEmail)
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 		common.SysLog(fmt.Sprintf("CheckUserExistOrDeleted error: %v", err))
@@ -260,17 +277,20 @@ func Register(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserExists)
 		return
 	}
+	// Allow correcting a taken username, then claim the code atomically before insertion.
+	if requireEmail && !common.ConsumeCodeWithKey(verifiedEmail, user.VerificationCode, common.EmailVerificationPurpose) {
+		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
+		return
+	}
 	affCode := user.AffCode // this code is the inviter's code, not the user's own code
 	inviterId, _ := model.GetUserIdByAffCode(affCode)
 	cleanUser := model.User{
 		Username:    user.Username,
 		Password:    user.Password,
+		Email:       verifiedEmail,
 		DisplayName: user.Username,
 		InviterId:   inviterId,
 		Role:        common.RoleCommonUser, // 明确设置角色为普通用户
-	}
-	if common.EmailVerificationEnabled {
-		cleanUser.Email = user.Email
 	}
 	if err := cleanUser.Insert(inviterId); err != nil {
 		if errors.Is(err, model.ErrEmailAlreadyTaken) {

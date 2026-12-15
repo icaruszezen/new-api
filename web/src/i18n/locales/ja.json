@@ -1,4 +1,7 @@
 {
+  "Email verification for registration is disabled": "登録時のメール認証は無効です",
+  "If this email is available for registration, we will send a verification code.": "このメールアドレスで登録できる場合は、認証コードをお送りします。",
+  "If this email is registered, we will send a password reset link.": "このメールアドレスが登録されている場合は、パスワード再設定用のリンクをお送りします。",
   "translation": {
     "360": "360",
     "1000": "1000",

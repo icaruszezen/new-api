@@ -5854,6 +5854,8 @@
     "Zero-output requests made after the check is turned on are checked in the background; when the upstream did not charge one, its quota goes straight back to the user. Records checked by hand are never refunded automatically.": "Les requêtes sans sortie faites après l'activation de la vérification sont vérifiées en arrière-plan ; si l'amont ne les a pas facturées, leur quota retourne directement à l'utilisateur. Les requêtes vérifiées à la main ne sont jamais remboursées automatiquement.",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "By clicking sign in, you agree to our": "En cliquant sur se connecter, vous acceptez nos",
+    "By creating an account, you agree to our": "En créant un compte, vous acceptez nos"
   }
 }

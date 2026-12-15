@@ -5854,6 +5854,8 @@
     "Zero-output requests made after the check is turned on are checked in the background; when the upstream did not charge one, its quota goes straight back to the user. Records checked by hand are never refunded automatically.": "照合を有効にした後の出力 0 のリクエストはバックグラウンドで照合され、上流が課金していなければクォータはすぐユーザーに戻ります。手動で照合した記録は自動返還されません。",
     "Zhipu": "Zhipu",
     "Zhipu V4": "Zhipu V 4",
-    "Zoom": "ズーム"
+    "Zoom": "ズーム",
+    "By clicking sign in, you agree to our": "サインインをクリックすると、以下に同意したことになります：",
+    "By creating an account, you agree to our": "アカウントを作成すると、以下に同意したことになります："
   }
 }

@@ -111,4 +111,34 @@ describe('usage log details billing correction', () => {
     expect(screen.queryByText(WAIVED_NOTE)).not.toBeInTheDocument()
     expect(screen.queryByText('Billing Correction')).not.toBeInTheDocument()
   })
+
+  test('admins viewing a retry error log see its Retry Error badge, channel, retry chain, and error content', async () => {
+    const retryLog: UsageLog = {
+      ...buildConsumeLog({
+        admin_info: {
+          use_channel: [21, 22],
+        },
+      }),
+      type: 8,
+      channel: 21,
+      channel_name: 'upstream-a',
+      content: 'status_code=502, upstream unavailable',
+      use_time: 2,
+    }
+
+    render(
+      <DetailsDialog
+        log={retryLog}
+        isAdmin
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+
+    expect(await screen.findByText('Retry Error')).toBeInTheDocument()
+    expect(screen.getByText('21 → 22')).toBeInTheDocument()
+    expect(
+      screen.getByText('status_code=502, upstream unavailable')
+    ).toBeInTheDocument()
+  })
 })

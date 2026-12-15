@@ -60,6 +60,7 @@ export const STATIC_I18N_KEYS = [
   'Token-based',
   'Per Request',
   'All Types',
+  'Retry Error',
   'Chat',
   'Response',
   'Anthropic',

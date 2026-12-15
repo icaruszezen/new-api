@@ -16,7 +16,38 @@ type RetryParam struct {
 	ModelName    string
 	RequestPath  string
 	Retry        *int
+	Exclusion    *model.ChannelRetryExclusion
 	resetNextTry bool
+}
+
+func (p *RetryParam) RecordFailedChannel(channelId int, isMultiKey bool, keyIndex int) {
+	if p == nil || channelId == 0 {
+		return
+	}
+	if p.Exclusion == nil {
+		p.Exclusion = &model.ChannelRetryExclusion{}
+	}
+	p.Exclusion.RecordFailure(channelId, isMultiKey, keyIndex)
+	if p.Ctx != nil {
+		common.SetContextKey(p.Ctx, constant.ContextKeyRetryExclusion, p.Exclusion)
+	}
+}
+
+func (p *RetryParam) HasFailedChannels() bool {
+	return p != nil && p.Exclusion.HasFailedChannels()
+}
+
+// HasNextIteration reports whether the caller's retry loop
+// (`for ; p.GetRetry() <= maxRetries; p.IncreaseRetry()`) will execute at
+// least one more iteration after IncreaseRetry.
+func (p *RetryParam) HasNextIteration(maxRetries int) bool {
+	if p == nil {
+		return false
+	}
+	if p.resetNextTry {
+		return p.GetRetry() <= maxRetries
+	}
+	return p.GetRetry()+1 <= maxRetries
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -119,11 +150,17 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			candidate, groupErr := model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry, param.RequestPath)
+			candidate, groupErr := model.GetRandomSatisfiedChannelExcluding(autoGroup, param.ModelName, priorityRetry, param.RequestPath, param.Exclusion)
 			if groupErr != nil {
 				lookupErr = groupErr
 			}
 			if groupErr != nil || candidate == nil {
+				// If cross-group retry is disabled and we already failed inside this
+				// committed group, stop here instead of spilling over into the next group.
+				committedGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyAutoGroup)
+				if !crossGroupRetry && param.HasFailedChannels() && committedGroup != "" && autoGroup == committedGroup {
+					return nil, autoGroup, groupErr
+				}
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
 				logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", autoGroup, param.ModelName, priorityRetry)
@@ -142,7 +179,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 
 			// Prepare state for next retry
 			// 为下一次重试准备状态
-			if crossGroupRetry && groupRetry >= common.RetryTimes {
+			if crossGroupRetry && groupRetry >= common.RetryTimes && i+1 < len(autoGroups) {
 				// Current group has exhausted all retries, prepare to switch to next group
 				// This request still uses current group, but next retry will use next group
 				// 当前分组已用完所有重试次数，准备切换到下一个分组
@@ -163,7 +200,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		}
 		return nil, param.TokenGroup, lookupErr
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, max(param.GetRetry()-affinityRetryOffset, 0), param.RequestPath)
+		channel, err = model.GetRandomSatisfiedChannelExcluding(param.TokenGroup, param.ModelName, max(param.GetRetry()-affinityRetryOffset, 0), param.RequestPath, param.Exclusion)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}

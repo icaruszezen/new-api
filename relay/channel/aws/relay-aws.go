@@ -288,14 +288,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 	// client that stopped reading.
 	helper.SetEventStreamHeaders(c)
 
-	claudeInfo := &claude.ClaudeResponseInfo{
-		ResponseId:   helper.GetResponseID(c),
-		Created:      common.GetTimestamp(),
-		Model:        info.UpstreamModelName,
-		ResponseText: strings.Builder{},
-		Usage:        &dto.Usage{},
-	}
-
+	output := claude.NewStream(c, info)
 	info.StreamStatus = relaycommon.NewStreamStatus()
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
 	maxDrain := time.Duration(constant.StreamDrainMaxSeconds) * time.Second
@@ -304,7 +297,7 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 
 	// 与 StreamScannerHandler 一致：上游每个事件都重置空闲看门狗。客户端断开：默认立即
 	// 结束并关闭事件流（invoke ctx 随请求取消）。DrainUpstreamOnClientDisconnect 时 invoke
-	// ctx 已脱离客户端，事件继续交给 HandleStreamResponseData（写客户端变成空操作）直到
+	// ctx 已脱离客户端，事件继续交给 HandleData（写客户端变成空操作）直到
 	// 上游自己结束以拿到最终 usage；排水同样受空闲看门狗约束，并以 STREAM_DRAIN_MAX_SECONDS 封顶。
 	var (
 		events       = stream.Events()
@@ -313,7 +306,6 @@ func awsStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, a *Adaptor) (
 		drainStart   time.Time
 		drainExpired <-chan time.Time
 		handlerErr   *types.NewAPIError
-		started      bool
 	)
 streamLoop:
 	for {
@@ -331,6 +323,9 @@ streamLoop:
 				default:
 					logger.LogError(c, "aws event stream error: "+streamErr.Error())
 					info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonScannerErr, streamErr)
+					if !draining && requestContext.Err() == nil {
+						handlerErr = newAwsInvokeError(requestContext, streamErr, "InvokeModelWithResponseStream")
+					}
 				}
 				// The client may have left in the same instant; record it as the
 				// scanner does, so the outcome does not depend on which case won.
@@ -349,10 +344,7 @@ streamLoop:
 			case *bedrockruntimeTypes.ResponseStreamMemberChunk:
 				info.SetFirstResponseTime()
 				info.ReceivedResponseCount++
-				handlerErr = claude.HandleStreamResponseData(c, info, claudeInfo, string(v.Value.Bytes))
-				if handlerErr == nil {
-					started = true
-				}
+				handlerErr = output.HandleData(c, info, string(v.Value.Bytes))
 			case *bedrockruntimeTypes.UnknownUnionMember:
 				fmt.Println("unknown tag:", v.Tag)
 				handlerErr = types.NewError(errors.New("unknown response type"), types.ErrorCodeInvalidRequest)
@@ -413,12 +405,8 @@ streamLoop:
 	} else {
 		logger.LogError(c, fmt.Sprintf("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
 	}
-	if handlerErr != nil {
-		usage, err := claude.HandleStartedStreamError(c, info, claudeInfo, started, handlerErr)
-		return err, usage
-	}
-	claude.HandleStreamFinalResponse(c, info, claudeInfo)
-	return nil, claudeInfo.Usage
+	usage, finishErr := output.Finish(c, info, handlerErr)
+	return finishErr, usage
 }
 
 // Nova模型处理函数

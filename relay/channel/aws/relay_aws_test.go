@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -831,6 +832,43 @@ func TestAwsStreamHandlerBoundsClientWrites(t *testing.T) {
 	require.NotEmpty(t, recorder.deadlines)
 	assert.False(t, recorder.deadlines[0].Before(before.Add(30*time.Second)), "a write may take at least the 30s write timeout")
 	assert.Contains(t, recorder.Body.String(), "partial")
+}
+
+func TestAwsStreamFailureAfterOutput(t *testing.T) {
+	useAwsStreamLimits(t, 30, 1800)
+	for _, tc := range []struct {
+		name      string
+		truncated bool
+		wantEnd   relaycommon.StreamEndReason
+	}{
+		{"Claude error", false, relaycommon.StreamEndReasonHandlerStop},
+		{"truncated SDK frame", true, relaycommon.StreamEndReasonScannerErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body bytes.Buffer
+			require.NoError(t, writeAwsStreamEvent(&body, `{"type":"message_start","message":{"id":"msg_test","model":"claude-test","usage":{"input_tokens":100,"output_tokens":1}}}`))
+			require.NoError(t, writeAwsStreamEvent(&body, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"partial"}}`))
+			require.NoError(t, writeAwsStreamEvent(&body, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`))
+			if tc.truncated {
+				body.Truncate(body.Len() - 1)
+			}
+			client := newAwsTestClient(awsHTTPClientFunc(func(request *http.Request) (*http.Response, error) {
+				return newAwsStreamResponse(request, io.NopCloser(&body)), nil
+			}))
+			recorder := httptest.NewRecorder()
+			c := newAwsTestContext(recorder, t.Context())
+			info := newAwsTestRelayInfo()
+			apiErr, usage := awsStreamHandler(c, info, &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()})
+
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 100, usage.PromptTokens)
+			assert.Contains(t, recorder.Body.String(), "partial")
+			assert.Equal(t, 1, strings.Count(recorder.Body.String(), `"error":`))
+			require.NotNil(t, info.StreamStatus)
+			assert.Equal(t, tc.wantEnd, info.StreamStatus.EndReason)
+		})
+	}
 }
 
 func TestAwsStreamHandlerClosesUpstreamWhenClientLeavesWithoutDrain(t *testing.T) {

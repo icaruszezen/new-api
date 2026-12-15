@@ -41,18 +41,19 @@ func TestClaudeStreamFinalUsageEstimatesOnlyUncountedUsage(t *testing.T) {
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
 			info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatClaude, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "claude-opus-4-8"}}
 			info.SetEstimatePromptTokens(1200)
-			state := &ClaudeResponseInfo{Usage: &dto.Usage{}}
+			state := NewStream(c, info)
 			start := fmt.Sprintf(`{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":%s}}`, tc.startUsage)
-			require.Nil(t, HandleStreamResponseData(c, info, state, start))
+			require.Nil(t, state.HandleData(c, info, start))
 			if tc.streamText {
-				require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`))
+				require.Nil(t, state.HandleData(c, info, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"hello"}}`))
 			}
 			if tc.deltaUsage != "" {
 				delta := fmt.Sprintf(`{"type":"message_delta","delta":{"stop_reason":%q},"usage":%s}`, tc.stopReason, tc.deltaUsage)
-				require.Nil(t, HandleStreamResponseData(c, info, state, delta))
-				require.Nil(t, HandleStreamResponseData(c, info, state, `{"type":"message_stop"}`))
+				require.Nil(t, state.HandleData(c, info, delta))
+				require.Nil(t, state.HandleData(c, info, `{"type":"message_stop"}`))
 			}
-			HandleStreamFinalResponse(c, info, state)
+			_, apiErr := state.Finish(c, info, nil)
+			require.Nil(t, apiErr)
 			assert.Equal(t, tc.wantInput, state.Usage.PromptTokens)
 			assert.Equal(t, tc.wantOutput, state.Usage.CompletionTokens)
 			assert.Equal(t, tc.wantLocalCount, common.GetContextKeyBool(c, constant.ContextKeyLocalCountTokens))
@@ -72,6 +73,8 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 	t.Cleanup(func() { constant.StreamingTimeout = previousTimeout })
 	start := `{"type":"message_start","message":{"id":"msg_1","model":"claude-opus-4-8","usage":{"input_tokens":1000,"output_tokens":1}}}`
 	thinking := `{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hello"}}`
+	textStart := `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"hello"}}`
+	ping := `{"type":"ping"}`
 	overloaded := `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
 	for _, tc := range []struct {
 		name       string
@@ -84,7 +87,10 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 		wantBody   []string
 	}{
 		{name: "error before any event may retry", format: types.RelayFormatClaude, events: []string{overloaded}, wantErr: true, wantRetry: true},
+		{name: "filtered ping permits chat retry", format: types.RelayFormatOpenAI, events: []string{ping, overloaded}, wantErr: true, wantRetry: true},
 		{name: "error after message_start ends the stream unbilled", format: types.RelayFormatClaude, events: []string{start, overloaded}, wantErr: true},
+		{name: "text in initial block is billed", format: types.RelayFormatClaude, events: []string{start, textStart, overloaded}, wantInput: 1000, wantOutput: 2, wantBody: []string{"event: error\n", "hello"}},
+		{name: "initial block text reaches chat", format: types.RelayFormatOpenAI, events: []string{start, textStart, overloaded}, wantInput: 1000, wantOutput: 2, wantBody: []string{`"error":`, "hello"}},
 		{name: "error after output reaches the client and bills it", format: types.RelayFormatClaude, events: []string{start, thinking, overloaded}, wantInput: 1000, wantOutput: 2, wantBody: []string{"event: error\n", `"type":"overloaded_error"`}},
 		{name: "converted chat stream gets the error and bills the output", format: types.RelayFormatOpenAI, events: []string{start, thinking, overloaded}, wantInput: 1000, wantOutput: 2, wantBody: []string{`"error":`, `"overloaded_error"`, "data: [DONE]"}},
 	} {
@@ -102,24 +108,29 @@ func TestClaudeStreamErrorRetriesOnlyBeforeTheClientGotEvents(t *testing.T) {
 
 			usage, apiErr := ClaudeStreamHandler(c, resp, info)
 
+			assert.NotEqual(t, relaycommon.StreamEndReasonPanic, info.StreamStatus.EndReason)
+			if len(tc.wantBody) > 0 {
+				for _, want := range tc.wantBody {
+					assert.Contains(t, recorder.Body.String(), want)
+				}
+				assert.Equal(t, 1, strings.Count(recorder.Body.String(), tc.wantBody[0]), "the failure is sent once")
+			}
 			if tc.wantErr {
 				require.NotNil(t, apiErr)
 				assert.Nil(t, usage, "a failure without output is refunded")
 				assert.Equal(t, tc.wantRetry, !types.IsSkipRetryError(apiErr))
-				assert.NotContains(t, recorder.Body.String(), "Overloaded", "the relay sends the error once")
+				if tc.wantRetry {
+					assert.Empty(t, recorder.Body.String())
+				} else if len(tc.wantBody) == 0 {
+					assert.NotContains(t, recorder.Body.String(), "Overloaded", "the relay sends the error once")
+				}
 				return
 			}
 			require.Nil(t, apiErr)
-			for _, want := range tc.wantBody {
-				assert.Contains(t, recorder.Body.String(), want)
-			}
-			assert.Equal(t, 1, strings.Count(recorder.Body.String(), tc.wantBody[0]), "the failure is sent once")
 			assert.True(t, info.StreamStatus.HasErrors())
+			require.NotNil(t, usage)
 			assert.Equal(t, tc.wantInput, usage.PromptTokens)
 			assert.Equal(t, tc.wantOutput, usage.CompletionTokens)
-			if tc.wantOutput == 0 {
-				return
-			}
 			require.NotNil(t, usage.BillingUsage)
 			require.NotNil(t, usage.BillingUsage.ClaudeUsage)
 			assert.Equal(t, tc.wantOutput, usage.BillingUsage.ClaudeUsage.OutputTokens, "settlement must bill the delivered output")
@@ -383,7 +394,7 @@ func TestHandleStreamFinalResponseEstimatedBillingUsageKeepsOutput(t *testing.T)
 			claudeInfo := &ClaudeResponseInfo{Usage: &dto.Usage{}}
 			claudeInfo.ResponseText.WriteString(tt.responseText)
 
-			HandleStreamFinalResponse(c, info, claudeInfo)
+			completeClaudeStreamUsage(c, info, claudeInfo)
 
 			require.NotNil(t, claudeInfo.Usage.BillingUsage)
 			require.NotNil(t, claudeInfo.Usage.BillingUsage.ClaudeUsage)
@@ -570,7 +581,7 @@ func TestClaudeResponsePassesInputTransformationsThrough(t *testing.T) {
 	c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
 	event := `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"claude-opus-5-5","content":[],` +
 		transformations + `,"usage":{"input_tokens":5,"output_tokens":1}}}`
-	require.Nil(t, HandleStreamResponseData(c, info, &ClaudeResponseInfo{Usage: &dto.Usage{}}, event))
+	require.Nil(t, NewStream(c, info).HandleData(c, info, event))
 	assert.Contains(t, w.Body.String(), "data: "+event+"\n")
 }
 

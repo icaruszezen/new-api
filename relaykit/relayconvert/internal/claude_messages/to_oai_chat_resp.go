@@ -402,8 +402,18 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 		claudeInfo.Done = true
 	} else if claudeResponse.Type == "content_block_start" {
-		if claudeResponse.ContentBlock != nil && claudeResponse.ContentBlock.Type == "tool_use" {
-			claudeInfo.ResponseText.WriteString(claudeResponse.ContentBlock.Name)
+		// Some providers send the first text on the start frame itself.
+		if block := claudeResponse.ContentBlock; block != nil {
+			switch block.Type {
+			case "text":
+				claudeInfo.ResponseText.WriteString(block.GetText())
+			case "thinking":
+				if block.Thinking != nil {
+					claudeInfo.ResponseText.WriteString(*block.Thinking)
+				}
+			case "tool_use":
+				claudeInfo.ResponseText.WriteString(block.Name)
+			}
 		}
 	} else {
 		return false

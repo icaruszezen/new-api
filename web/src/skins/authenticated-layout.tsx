@@ -29,12 +29,15 @@ import { resolveConsoleSkin } from './registry'
 
 function ActiveSkinLayout() {
   const siteSkin = useUiSkin()
+  const signedIn = useAuthStore((state) => !!state.auth.user)
   const role = useAuthStore((state) => state.auth.user?.role ?? 0)
   const userId = useAuthStore((state) => state.auth.user?.id)
   const previewUserConsole = useConsolePreviewStore(
     (state) => state.previewUserConsole
   )
   const previewUserId = useConsolePreviewStore((state) => state.previewUserId)
+  // Unmount pages on sign-out, otherwise their queries refetch and toast "Session expired!" / "invalid access token"
+  if (!signedIn) return null
   const skin = resolveConsoleSkin(
     siteSkin,
     role,

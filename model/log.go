@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -153,7 +154,17 @@ func formatUserLogs(logs []*Log, startIdx int) {
 
 func formatLogErrorFields(log *Log) {
 	if log.Type == LogTypeError || log.Type == LogTypeRefund || log.Type == LogTypeRetry {
-		log.Content = common.PublicErrorText(log.Content)
+		skipContentRedaction := false
+		if log.Type == LogTypeError && strings.Contains(log.Other, string(relaytypes.ErrorTypeServiceUnavailable)) {
+			if otherMap, err := common.StrToMap(log.Other); err == nil &&
+				otherMap["error_type"] == string(relaytypes.ErrorTypeServiceUnavailable) &&
+				otherMap["error_code"] == string(relaytypes.ErrorCodeServiceUnavailable) {
+				skipContentRedaction = true
+			}
+		}
+		if !skipContentRedaction {
+			log.Content = common.PublicErrorText(log.Content)
+		}
 	}
 	log.Other = common.PublicErrorFieldsJSON(log.Other)
 }

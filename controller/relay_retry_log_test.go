@@ -560,6 +560,96 @@ func TestRelayRetryFailureCustomStatusAndMessagePreservedAcrossProtocols(t *test
 		assert.Equal(t, common.MessageWithRequestId(customMsg, "req-custom-task"), resp.Message)
 		waitForChannelRetryRefund(t, db)
 	})
+
+	t.Run("custom message matching networkDiagnostic regex is preserved verbatim in HTTP response and logs", func(t *testing.T) {
+		diagMsg := "Upstream connection failed (dial tcp timeout), please retry shortly."
+		for _, tc := range []struct {
+			name   string
+			path   string
+			body   string
+			format types.RelayFormat
+			isTask bool
+			reqID  string
+			okBody string
+			chBase int
+		}{
+			{
+				name:   "OpenAI",
+				path:   "/v1/chat/completions",
+				body:   channelRetryChatRequest,
+				format: types.RelayFormatOpenAI,
+				reqID:  "req-diag-openai",
+				okBody: channelRetryChatOK,
+				chBase: 181,
+			},
+			{
+				name:   "Claude",
+				path:   "/v1/messages",
+				body:   `{"model":"channel-retry-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`,
+				format: types.RelayFormatClaude,
+				reqID:  "req-diag-claude",
+				okBody: channelRetryChatOK,
+				chBase: 183,
+			},
+			{
+				name:   "RelayTask",
+				path:   "/v1/videos",
+				body:   channelRetryVideoRequest,
+				isTask: true,
+				reqID:  "req-diag-task",
+				okBody: channelRetryVideoOK,
+				chBase: 185,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				db := setupCrossChannelRetryLogEnv(t, 1, true)
+				restore := operation_setting.SetRetrySettingForTest(http.StatusBadGateway, diagMsg, nil)
+				t.Cleanup(restore)
+
+				first := newScriptedUpstream(t, channelRetryContentTypeJSON, tc.okBody, http.StatusBadGateway)
+				second := newScriptedUpstream(t, channelRetryContentTypeJSON, tc.okBody, http.StatusTooManyRequests)
+				ch1 := createChannelRetryTestChannelInGroup(t, db, tc.chBase, "default", first.server.URL)
+				_ = createChannelRetryTestChannelInGroup(t, db, tc.chBase+1, "default", second.server.URL)
+
+				c, recorder := newChannelRetryRelayContext(t, tc.path, ch1, tc.body)
+				if tc.isTask {
+					c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+				}
+				c.Set(common.RequestIdKey, tc.reqID)
+
+				if tc.isTask {
+					RelayTask(c)
+				} else {
+					Relay(c, tc.format)
+				}
+
+				require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+				wantRespMsg := diagMsg + " (request id: " + tc.reqID + ")"
+				assert.Contains(t, recorder.Body.String(), wantRespMsg)
+				assert.NotContains(t, recorder.Body.String(), "Network connection failed or server not responding")
+
+				wantLogContent := "status_code=502, " + diagMsg
+				adminErrs, errTotal, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 20, 0, "", tc.reqID, "")
+				require.NoError(t, err)
+				require.Equal(t, int64(1), errTotal)
+				require.Len(t, adminErrs, 1)
+				assert.Equal(t, wantLogContent, adminErrs[0].Content)
+
+				userLogs, userTotal, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", tc.reqID, "")
+				require.NoError(t, err)
+				require.Equal(t, int64(1), userTotal)
+				require.Len(t, userLogs, 1)
+				assert.Equal(t, wantLogContent, userLogs[0].Content)
+
+				tokenLogs, err := model.GetLogByTokenId(1)
+				require.NoError(t, err)
+				require.Len(t, tokenLogs, 1)
+				assert.Equal(t, wantLogContent, tokenLogs[0].Content)
+
+				waitForChannelRetryRefund(t, db)
+			})
+		}
+	})
 }
 
 func TestRelayRetryFailurePerGroupRealErrorPolicy(t *testing.T) {
@@ -588,12 +678,65 @@ func TestRelayRetryFailurePerGroupRealErrorPolicy(t *testing.T) {
 		assert.NotContains(t, recorder.Body.String(), "可用渠道不存在（retry）")
 		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
 
+		adminRetries, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-vip-exhausted", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), retryTotal, "last failed channel must not be duplicated in LogTypeRetry")
+		require.Len(t, adminRetries, 1)
+		assert.Equal(t, 91, adminRetries[0].ChannelId)
+
+		adminErrors, errTotal, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 20, 0, "", "req-vip-exhausted", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), errTotal)
+		require.Len(t, adminErrors, 1)
+		assert.Equal(t, 92, adminErrors[0].ChannelId)
+
 		userLogs, userTotal, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", "req-vip-exhausted", "")
 		require.NoError(t, err)
 		assert.Equal(t, int64(1), userTotal)
 		require.Len(t, userLogs, 1)
 		assert.Equal(t, model.LogTypeError, userLogs[0].Type)
 		assert.Equal(t, 92, userLogs[0].ChannelId)
+		assert.Contains(t, userLogs[0].Content, "status_code=502")
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("configured group task receives last channel real error without duplicate retry log on group exhaustion", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 3, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"vip"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryVideoOK, http.StatusTooManyRequests)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryVideoOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 191, "vip", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 192, "vip", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/videos", ch1, channelRetryVideoRequest)
+		c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "vip")
+		c.Set(common.RequestIdKey, "req-vip-task-exhausted")
+
+		RelayTask(c)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+
+		adminRetries, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-vip-task-exhausted", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), retryTotal, "last failed task channel must not be duplicated in LogTypeRetry")
+		require.Len(t, adminRetries, 1)
+		assert.Equal(t, 191, adminRetries[0].ChannelId)
+
+		userLogs, userTotal, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", "req-vip-task-exhausted", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), userTotal)
+		require.Len(t, userLogs, 1)
+		assert.Equal(t, model.LogTypeError, userLogs[0].Type)
+		assert.Equal(t, 192, userLogs[0].ChannelId)
 		assert.Contains(t, userLogs[0].Content, "status_code=502")
 		waitForChannelRetryRefund(t, db)
 	})

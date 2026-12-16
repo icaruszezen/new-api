@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	relaytypes "github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -79,5 +80,50 @@ func TestFormatUserLogsStripsLegacyPrivilegedFields(t *testing.T) {
 		"audit_info",
 	} {
 		assert.NotContains(t, parsed, key)
+	}
+}
+
+func TestFormatErrorLogPreservesAdminServiceUnavailableMessage(t *testing.T) {
+	const customContent = "status_code=502, Upstream unavailable (dial tcp timeout), please retry shortly."
+	serviceUnavailableOther := common.MapToJsonStr(map[string]interface{}{
+		"error_type":  string(relaytypes.ErrorTypeServiceUnavailable),
+		"error_code":  string(relaytypes.ErrorCodeServiceUnavailable),
+		"status_code": 502,
+		"admin_info": map[string]interface{}{
+			"real_error": "dial tcp 10.0.0.1:8080: i/o timeout",
+		},
+	})
+
+	adminLog := &Log{
+		Type:    LogTypeError,
+		Content: customContent,
+		Other:   serviceUnavailableOther,
+	}
+	formatLogErrorFields(adminLog)
+	assert.Equal(t, customContent, adminLog.Content, "admin-configured service_unavailable message must not be overwritten by PublicErrorText")
+
+	userLogs := []*Log{{
+		Type:    LogTypeError,
+		Content: customContent,
+		Other:   serviceUnavailableOther,
+	}}
+	formatUserLogs(userLogs, 0)
+	assert.Equal(t, customContent, userLogs[0].Content, "user view must preserve admin-configured service_unavailable message")
+	userOther, err := common.StrToMap(userLogs[0].Other)
+	require.NoError(t, err)
+	assert.NotContains(t, userOther, "admin_info", "admin_info must still be stripped for users")
+
+	// Ordinary upstream error logs and retry logs must still redact network diagnostics.
+	for _, logType := range []int{LogTypeError, LogTypeRetry} {
+		upstreamLog := &Log{
+			Type:    logType,
+			Content: "status_code=502, dial tcp 10.0.0.1:8080: i/o timeout",
+			Other: common.MapToJsonStr(map[string]interface{}{
+				"error_type": string(relaytypes.ErrorTypeUpstreamError),
+				"error_code": string(relaytypes.ErrorCodeBadResponseStatusCode),
+			}),
+		}
+		formatLogErrorFields(upstreamLog)
+		assert.Equal(t, "Network connection failed or server not responding", upstreamLog.Content)
 	}
 }

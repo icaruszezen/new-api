@@ -22,13 +22,12 @@ import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { useStatus } from '@/hooks/use-status'
-import { cn } from '@/lib/utils'
 
 const CHAT_COMPLETIONS_PATH = '/v1/chat/completions'
 
 const HEADLINE_LINES = [
-  { text: 'One API.', muted: false, riseDelay: 0 },
-  { text: 'Every model.', muted: true, riseDelay: 120 },
+  { text: 'One API.', riseDelay: 0 },
+  { text: 'Every model.', riseDelay: 120 },
 ] as const
 
 /**
@@ -55,8 +54,8 @@ export function Hero(props: { isAuthenticated: boolean }) {
   const endpoint = useChatCompletionsEndpoint()
 
   return (
-    <section className='pt-24 pb-16 md:pt-32 md:pb-24'>
-      <h1 className='text-[clamp(2.75rem,7vw,4.5rem)] leading-[0.98] font-medium tracking-[-0.035em]'>
+    <section className='pt-20 pb-14 md:pt-24 md:pb-16'>
+      <h1 className='text-foreground text-[clamp(2.75rem,7vw,4.5rem)] leading-[1.12] font-bold tracking-[-0.03em]'>
         {HEADLINE_LINES.map((line) => (
           <span
             key={line.text}
@@ -64,12 +63,8 @@ export function Hero(props: { isAuthenticated: boolean }) {
             style={{ animationDelay: `${line.riseDelay}ms` }}
           >
             <span
-              data-landing-motion={line.muted ? undefined : 'always'}
-              className={cn(
-                line.muted
-                  ? 'text-muted-foreground'
-                  : 'landing-headline-sheen'
-              )}
+              data-landing-motion='always'
+              className='landing-headline-sheen'
             >
               {t(line.text)}
             </span>
@@ -78,14 +73,14 @@ export function Hero(props: { isAuthenticated: boolean }) {
       </h1>
 
       <p
-        className='text-muted-foreground landing-animate-fade-up mt-7 max-w-md text-[15px] leading-relaxed'
+        className='text-muted-foreground landing-animate-fade-up mt-6 max-w-md text-[15px] leading-relaxed'
         style={{ animationDelay: '320ms' }}
       >
         {t('Access every major AI model through a single, unified API.')}
       </p>
 
       <div
-        className='landing-animate-fade-up mt-9 flex flex-wrap items-center gap-x-6 gap-y-3'
+        className='landing-animate-fade-up mt-8 flex flex-wrap items-center gap-x-6 gap-y-3'
         style={{ animationDelay: '420ms' }}
       >
         <Link
@@ -108,15 +103,15 @@ export function Hero(props: { isAuthenticated: boolean }) {
       </div>
 
       <div
-        className='border-border bg-muted/25 landing-animate-fade-up hover:bg-muted/45 mt-16 flex max-w-2xl items-center gap-3 rounded-xl border py-2.5 pr-2 pl-4 transition-colors duration-300'
+        className='border-border/80 bg-card/75 hover:border-border hover:bg-card/90 dark:bg-card/65 dark:hover:bg-card/80 landing-animate-fade-up mt-14 flex max-w-xl items-center gap-3 rounded-xl border py-3 pr-2.5 pl-3.5 shadow-[0_6px_24px_-4px_rgb(0_0_0/0.06)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-300 dark:shadow-[0_8px_28px_-4px_rgb(0_0_0/0.35)]'
         style={{ animationDelay: '520ms' }}
       >
-        <span className='text-muted-foreground shrink-0 font-mono text-[11px] font-semibold tracking-wider'>
+        <span className='bg-muted/85 text-muted-foreground border-border/60 shrink-0 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wider'>
           POST
         </span>
         <code
           aria-label={t('Chat completions endpoint')}
-          className='min-w-0 flex-1 truncate font-mono text-xs sm:text-[13px]'
+          className='text-foreground/90 min-w-0 flex-1 truncate font-mono text-xs sm:text-[13px]'
         >
           {endpoint}
         </code>

@@ -557,7 +557,7 @@ For commercial licensing, please contact support@quantumnous.com
 [data-skin='next'],
 [data-next-public],
 [data-next-console] {
-  --background: oklch(1 0 0);
+  --background: oklch(0.986 0.003 95);
   --foreground: oklch(0.09 0 0);
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.09 0 0);
@@ -565,14 +565,14 @@ For commercial licensing, please contact support@quantumnous.com
   --popover-foreground: oklch(0.09 0 0);
   --primary: oklch(0.09 0 0);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.965 0 0);
+  --secondary: oklch(0.955 0.003 95);
   --secondary-foreground: oklch(0.09 0 0);
-  --muted: oklch(0.965 0 0);
+  --muted: oklch(0.955 0.003 95);
   --muted-foreground: oklch(0.45 0 0);
-  --accent: oklch(0.965 0 0);
+  --accent: oklch(0.955 0.003 95);
   --accent-foreground: oklch(0.09 0 0);
-  --border: oklch(0.9 0 0);
-  --input: oklch(0.9 0 0);
+  --border: oklch(0.9 0.003 95);
+  --input: oklch(0.9 0.003 95);
   --ring: oklch(0.09 0 0 / 18%);
 }
 
@@ -600,24 +600,23 @@ For commercial licensing, please contact support@quantumnous.com
   --ring: oklch(0.97 0 0 / 22%);
 }
 
-/* Quiet wash behind the next landing page. Colours come from the raw theme
-   tokens so every preset and both colour schemes follow along. The mix stays
-   low enough that body text still sits on the page background for contrast. */
+/* Faint ambient wash beneath the next landing ink artwork. Kept deliberately
+   subtle so the canvas stays clean and the ink illustration leads. */
 .landing-atmosphere {
   background-image:
     radial-gradient(
-      ellipse 70% 55% at 8% -10%,
-      color-mix(in oklch, var(--primary) 26%, transparent) 0%,
+      ellipse 65% 50% at 8% -10%,
+      color-mix(in oklch, var(--primary) 5%, transparent) 0%,
       transparent 68%
     ),
     radial-gradient(
-      ellipse 55% 45% at 96% 4%,
-      color-mix(in oklch, var(--chart-2) 20%, transparent) 0%,
-      transparent 62%
+      ellipse 55% 48% at 92% 10%,
+      color-mix(in oklch, var(--chart-2) 9%, transparent) 0%,
+      transparent 65%
     ),
     radial-gradient(
-      ellipse 50% 40% at 70% 110%,
-      color-mix(in oklch, var(--chart-3) 16%, transparent) 0%,
+      ellipse 48% 38% at 72% 108%,
+      color-mix(in oklch, var(--chart-3) 6%, transparent) 0%,
       transparent 70%
     );
 }
@@ -625,20 +624,57 @@ For commercial licensing, please contact support@quantumnous.com
 .dark .landing-atmosphere {
   background-image:
     radial-gradient(
-      ellipse 70% 55% at 8% -10%,
-      color-mix(in oklch, var(--primary) 38%, transparent) 0%,
+      ellipse 65% 50% at 8% -10%,
+      color-mix(in oklch, var(--primary) 7%, transparent) 0%,
       transparent 68%
     ),
     radial-gradient(
-      ellipse 55% 45% at 96% 4%,
-      color-mix(in oklch, var(--chart-2) 28%, transparent) 0%,
-      transparent 62%
+      ellipse 55% 48% at 92% 10%,
+      color-mix(in oklch, var(--chart-2) 14%, transparent) 0%,
+      transparent 65%
     ),
     radial-gradient(
-      ellipse 50% 40% at 70% 110%,
-      color-mix(in oklch, var(--chart-3) 22%, transparent) 0%,
+      ellipse 48% 38% at 72% 108%,
+      color-mix(in oklch, var(--chart-3) 9%, transparent) 0%,
       transparent 70%
     );
+}
+
+@keyframes landing-ink-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(18px, -8px, 0) scale(1.02);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.landing-ink-enter {
+  animation: landing-ink-enter 0.9s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Soften the lower-left edge of the ink illustration on narrow screens so
+   headline text keeps high contrast while the top-right wash stays visible. */
+.landing-ink-mask {
+  -webkit-mask-image: radial-gradient(
+    ellipse 82% 82% at 88% 18%,
+    #000 45%,
+    transparent 96%
+  );
+  mask-image: radial-gradient(
+    ellipse 82% 82% at 88% 18%,
+    #000 45%,
+    transparent 96%
+  );
+}
+
+@media (min-width: 768px) {
+  .landing-ink-mask {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
 }
 
 /* The rise and the sheen live on one class because they share the `animation`
@@ -717,7 +753,8 @@ For commercial licensing, please contact support@quantumnous.com
   .landing-animate-fade-in:not([data-landing-motion='always'] *),
   .landing-animate-scale-in:not([data-landing-motion='always'] *),
   .landing-animate-fade-left:not([data-landing-motion='always'] *),
-  .landing-animate-fade-right:not([data-landing-motion='always'] *) {
+  .landing-animate-fade-right:not([data-landing-motion='always'] *),
+  .landing-ink-enter {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

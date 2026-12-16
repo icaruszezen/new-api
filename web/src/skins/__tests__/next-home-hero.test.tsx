@@ -75,8 +75,11 @@ describe('next landing hero', () => {
     ).toHaveTextContent(`${window.location.origin}/v1/chat/completions`)
   })
 
-  test('sweeps a metallic sheen across the headline without the rise-and-accent class', () => {
+  test('renders both headline lines in bold foreground with sheen and staggered fade-up', () => {
     render(<Hero isAuthenticated={false} />)
+
+    const heading = screen.getByRole('heading', { level: 1 })
+    expect(heading).toHaveClass('font-bold')
 
     const firstLine = screen.getByText('One API.')
     expect(firstLine).toHaveClass('landing-headline-sheen')
@@ -87,12 +90,24 @@ describe('next landing hero', () => {
     expect(firstLine.parentElement).toHaveStyle({ animationDelay: '0ms' })
 
     const secondLine = screen.getByText('Every model.')
-    expect(secondLine).toHaveClass('text-muted-foreground')
-    expect(secondLine).not.toHaveClass('landing-headline-sheen')
-    expect(secondLine).not.toHaveAttribute('data-landing-motion')
+    expect(secondLine).toHaveClass('landing-headline-sheen')
+    expect(secondLine).toHaveAttribute('data-landing-motion', 'always')
+    expect(secondLine).not.toHaveClass('text-muted-foreground')
     expect(secondLine).not.toHaveClass('landing-animate-fade-up')
     expect(secondLine.parentElement).toHaveClass('landing-animate-fade-up')
     expect(secondLine.parentElement).toHaveStyle({ animationDelay: '120ms' })
+  })
+
+  test('renders the endpoint copy bar as a frosted card with a POST badge', () => {
+    statusRef.current = { server_address: 'https://api.example.com' }
+
+    render(<Hero isAuthenticated={false} />)
+
+    const postBadge = screen.getByText('POST')
+    expect(postBadge).toHaveClass('rounded-md', 'border')
+
+    const card = postBadge.parentElement
+    expect(card).toHaveClass('backdrop-blur-md', 'max-w-xl')
   })
 
   test('sends signed-out visitors to sign-up and signed-in visitors to the dashboard', () => {

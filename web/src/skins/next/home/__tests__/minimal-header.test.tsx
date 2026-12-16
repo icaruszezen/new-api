@@ -42,9 +42,15 @@ vi.mock('@tanstack/react-router', () => ({
     to: string
     children: ReactNode
     className?: string
+    'aria-current'?: 'page'
     onClick?: (event: { preventDefault: () => void }) => void
   }) => (
-    <a href={props.to} className={props.className} onClick={props.onClick}>
+    <a
+      href={props.to}
+      className={props.className}
+      aria-current={props['aria-current']}
+      onClick={props.onClick}
+    >
       {props.children}
     </a>
   ),
@@ -195,56 +201,74 @@ describe('next public header', () => {
     ).toBeNull()
   })
 
-  test('underlines the current public route', () => {
+  test('marks the current public route with aria-current and a centered active dot', () => {
     routerStateRef.pathname = '/pricing'
     render(<MinimalHeader />)
 
     const modelSquare = screen.getByRole('link', { name: 'Model Square' })
-    expect(modelSquare).toHaveClass('underline')
+    expect(modelSquare).toHaveAttribute('aria-current', 'page')
     expect(modelSquare).toHaveClass('text-foreground')
+    expect(modelSquare).not.toHaveClass('underline')
+    const dot = modelSquare.querySelector('[data-nav-indicator="active"]')
+    expect(dot).not.toBeNull()
+    expect(dot).toHaveAttribute('aria-hidden', 'true')
+    expect(dot).toHaveClass('rounded-full')
 
-    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveClass(
-      'underline'
-    )
-    expect(screen.getByRole('link', { name: 'Console' })).not.toHaveClass(
-      'underline'
-    )
+    const home = screen.getByRole('link', { name: 'Home' })
+    expect(home).not.toHaveAttribute('aria-current')
+    expect(home.querySelector('[data-nav-indicator="active"]')).toBeNull()
+
+    const consoleLink = screen.getByRole('link', { name: 'Console' })
+    expect(consoleLink).not.toHaveAttribute('aria-current')
+    expect(
+      consoleLink.querySelector('[data-nav-indicator="active"]')
+    ).toBeNull()
   })
 
-  test('underlines Console after /dashboard redirects to the overview homepage', async () => {
+  test('marks Console active in bar and mobile sheet after /dashboard redirects to overview', async () => {
     const user = userEvent.setup()
     routerStateRef.pathname = '/dashboard/overview'
     render(<MinimalHeader />)
 
     const consoleLink = screen.getByRole('link', { name: 'Console' })
-    expect(consoleLink).toHaveClass('underline')
+    expect(consoleLink).toHaveAttribute('aria-current', 'page')
     expect(consoleLink).toHaveClass('text-foreground')
-    expect(consoleLink).toHaveClass('underline-offset-8')
+    expect(consoleLink).not.toHaveClass('underline')
+    expect(
+      consoleLink.querySelector('[data-nav-indicator="active"]')
+    ).toBeInTheDocument()
 
-    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveClass(
-      'underline'
+    expect(screen.getByRole('link', { name: 'Home' })).not.toHaveAttribute(
+      'aria-current'
     )
-    expect(screen.getByRole('link', { name: 'Model Square' })).not.toHaveClass(
-      'underline'
-    )
+    expect(
+      screen.getByRole('link', { name: 'Model Square' })
+    ).not.toHaveAttribute('aria-current')
 
     await user.click(screen.getByRole('button', { name: 'Open menu' }))
 
     const dialog = await screen.findByRole('dialog')
     const mobileConsole = within(dialog).getByRole('link', { name: 'Console' })
-    expect(mobileConsole).toHaveClass('underline')
-    expect(within(dialog).getByRole('link', { name: 'Home' })).not.toHaveClass(
-      'underline'
-    )
+    expect(mobileConsole).toHaveAttribute('aria-current', 'page')
+    expect(
+      mobileConsole.querySelector('[data-nav-indicator="active"]')
+    ).toBeInTheDocument()
+    expect(
+      within(dialog)
+        .getByRole('link', { name: 'Home' })
+        .querySelector('[data-nav-indicator="active"]')
+    ).toBeNull()
   })
 
-  test('does not underline Console on other dashboard analytics sections', () => {
+  test('does not mark Console active on other dashboard analytics sections', () => {
     routerStateRef.pathname = '/dashboard/models'
     render(<MinimalHeader />)
 
-    expect(screen.getByRole('link', { name: 'Console' })).not.toHaveClass(
-      'underline'
-    )
+    const consoleLink = screen.getByRole('link', { name: 'Console' })
+    expect(consoleLink).not.toHaveAttribute('aria-current')
+    expect(
+      consoleLink.querySelector('[data-nav-indicator="active"]')
+    ).toBeNull()
   })
 
   test('opens the same nav links from the mobile menu', async () => {

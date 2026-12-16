@@ -93,7 +93,12 @@ func CreateTicket(ctx context.Context, userId int, subject string, content strin
 	if err != nil {
 		return nil, err
 	}
-	return model.CreateTicket(userId, subject, content, attachments)
+	ticket, err := model.CreateTicket(userId, subject, content, attachments)
+	if err != nil {
+		return nil, err
+	}
+	DispatchQQBotNewTicketNotify(ticket, content, len(attachments))
+	return ticket, nil
 }
 
 // ReplyTicketAsUser 用户回复自己的工单。工单归属、关闭状态、单个工单上限和图片额度先做一次廉价检查，
@@ -123,7 +128,12 @@ func ReplyTicketAsUser(ctx context.Context, userId int, ticketId int, content st
 	if err != nil {
 		return nil, err
 	}
-	return model.AddUserTicketReply(userId, ticketId, content, attachments)
+	message, err := model.AddUserTicketReply(userId, ticketId, content, attachments)
+	if err != nil {
+		return nil, err
+	}
+	DispatchQQBotTicketReplyNotify(ticket, message, len(attachments))
+	return message, nil
 }
 
 // ReplyTicketAsAdmin 客服回复工单；status 为 0 表示按默认规则流转状态。

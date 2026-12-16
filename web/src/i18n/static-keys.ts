@@ -570,6 +570,15 @@ export const STATIC_I18N_KEYS = [
   'Replied to ticket #{{id}}',
   'Changed status of ticket #{{id}}',
 
+  // QQ Bot settings
+  'QQ Bot',
+  'Save QQ Bot Settings',
+  'Connected',
+  'Connecting',
+  'Reconnecting',
+  'Standby',
+  'Connection Error',
+
   // Misc
   'Cancel',
   'Status',

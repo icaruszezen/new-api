@@ -383,6 +383,103 @@ export type OperationsSettings = {
   'perf_metrics_setting.retention_days': number
   'debug_setting.error_capture_enabled': boolean
   'debug_setting.recent_capture_enabled': boolean
+  'qqbot_setting.enabled': boolean
+  'qqbot_setting.app_id': string
+  'qqbot_setting.sandbox': boolean
+  'qqbot_setting.api_base_url': string
+  'qqbot_setting.ws_gateway_url': string
+  'qqbot_setting.notify_new_ticket': boolean
+  'qqbot_setting.notify_user_reply': boolean
+  'qqbot_setting.include_ticket_url': boolean
+  'qqbot_setting.targets': string
+}
+
+export type QQBotTargetType = 'c2c' | 'group'
+
+export type QQBotTarget = {
+  type: QQBotTargetType
+  openid: string
+  remark: string
+  enabled: boolean
+}
+
+export type QQBotRecentContact = {
+  type: QQBotTargetType
+  openid: string
+  event_type: string
+  preview: string
+  last_seen_at: number
+}
+
+export type QQBotConnectionState =
+  | 'disabled'
+  | 'standby'
+  | 'connecting'
+  | 'connected'
+  | 'reconnecting'
+  | 'error'
+
+export type QQBotRuntimeStatus = {
+  state: QQBotConnectionState
+  connected: boolean
+  bot_id: string
+  bot_username: string
+  session_id: string
+  gateway_url: string
+  connected_at: number
+  last_heartbeat_at: number
+  last_error: string
+  last_error_at: number
+  updated_at: number
+}
+
+export type QQBotStatusResponse = {
+  success: boolean
+  message: string
+  data?: {
+    has_app_secret: boolean
+    status: QQBotRuntimeStatus
+    recent_contacts: QQBotRecentContact[]
+  }
+}
+
+export type SaveQQBotSettingsRequest = {
+  enabled: boolean
+  app_id: string
+  app_secret: string
+  clear_app_secret?: boolean
+  sandbox: boolean
+  api_base_url: string
+  ws_gateway_url: string
+  notify_new_ticket: boolean
+  notify_user_reply: boolean
+  include_ticket_url: boolean
+  targets: QQBotTarget[]
+}
+
+export type QQBotSaveResponse = {
+  success: boolean
+  message: string
+  data?: {
+    has_app_secret: boolean
+    status: QQBotRuntimeStatus
+  }
+}
+
+export type QQBotReconnectResponse = {
+  success: boolean
+  message: string
+  data?: {
+    status: QQBotRuntimeStatus
+  }
+}
+
+export type QQBotTestResponse = {
+  success: boolean
+  message: string
+  data?: {
+    sent_count: number
+  }
 }
 
 export type SecuritySettings = {

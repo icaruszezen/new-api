@@ -10,6 +10,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -23,6 +25,11 @@ func setupCrossChannelRetryLogEnv(t *testing.T, retryTimes int, errorLogEnabled 
 	prevRetryTimes := common.RetryTimes
 	prevErrorLogEnabled := constant.ErrorLogEnabled
 	prevLogConsumeEnabled := common.LogConsumeEnabled
+	restoreRetrySetting := operation_setting.SetRetrySettingForTest(
+		operation_setting.DefaultRetryFailureStatusCode,
+		operation_setting.DefaultRetryFailureErrorMessage,
+		nil,
+	)
 	common.RetryTimes = retryTimes
 	constant.ErrorLogEnabled = errorLogEnabled
 	common.LogConsumeEnabled = true
@@ -30,6 +37,7 @@ func setupCrossChannelRetryLogEnv(t *testing.T, retryTimes int, errorLogEnabled 
 		common.RetryTimes = prevRetryTimes
 		constant.ErrorLogEnabled = prevErrorLogEnabled
 		common.LogConsumeEnabled = prevLogConsumeEnabled
+		restoreRetrySetting()
 	})
 	return db
 }
@@ -91,11 +99,11 @@ func TestRelayCrossChannelRetrySucceedsHidesRetryErrorsFromUser(t *testing.T) {
 	assert.Equal(t, model.LogTypeConsume, tokenLogs[0].Type)
 }
 
-func TestRelayCrossChannelRetryExhaustsBudgetShowsOnlyLastFailureToUser(t *testing.T) {
+func TestRelayCrossChannelRetryExhaustsBudgetMasksErrorByDefault(t *testing.T) {
 	db := setupCrossChannelRetryLogEnv(t, 1, true)
 
 	first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
-	second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusServiceUnavailable)
+	second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests)
 	ch1 := createChannelRetryTestChannel(t, db, 31, constant.ChannelTypeOpenAI, first.server.URL, "", "")
 	ch2 := createChannelRetryTestChannel(t, db, 32, constant.ChannelTypeOpenAI, second.server.URL, "", "")
 	createCrossChannelAbility(t, db, ch1)
@@ -107,32 +115,53 @@ func TestRelayCrossChannelRetryExhaustsBudgetShowsOnlyLastFailureToUser(t *testi
 	Relay(c, types.RelayFormatOpenAI)
 
 	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+	var resp struct {
+		Error types.OpenAIError `json:"error"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &resp))
+	assert.Contains(t, resp.Error.Message, operation_setting.DefaultRetryFailureErrorMessage)
+	assert.Contains(t, resp.Error.Message, "req-budget-exhausted")
+	assert.NotContains(t, resp.Error.Message, "upstream failed")
+	assert.Equal(t, string(types.ErrorTypeServiceUnavailable), resp.Error.Type)
+	assert.Equal(t, string(types.ErrorCodeServiceUnavailable), resp.Error.Code)
+
 	assert.Len(t, first.requestBodies(), 1)
 	assert.Len(t, second.requestBodies(), 1)
 
 	adminAll, adminTotal, err := model.GetAllLogs(model.LogTypeUnknown, 0, 0, "", "", "", 0, 20, 0, "", "req-budget-exhausted", "")
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), adminTotal)
-	require.Len(t, adminAll, 2)
+	assert.Equal(t, int64(3), adminTotal)
+	require.Len(t, adminAll, 3)
 
 	adminErrors, errTotal, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 20, 0, "", "req-budget-exhausted", "")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), errTotal)
 	require.Len(t, adminErrors, 1)
-	assert.Equal(t, 32, adminErrors[0].ChannelId)
+	assert.Equal(t, 0, adminErrors[0].ChannelId)
+	assert.Equal(t, "status_code=503, "+operation_setting.DefaultRetryFailureErrorMessage, adminErrors[0].Content)
+	assert.Equal(t, []string{"31", "32"}, channelRetryAdminUseChannel(t, *adminErrors[0]))
+	otherMap, err := common.StrToMap(adminErrors[0].Other)
+	require.NoError(t, err)
+	adminInfo, ok := otherMap["admin_info"].(map[string]interface{})
+	require.True(t, ok)
+	assert.Equal(t, "retry_times_exhausted", adminInfo["retry_exhausted_reason"])
+	assert.Equal(t, float64(http.StatusTooManyRequests), adminInfo["real_status_code"])
 
 	adminRetries, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-budget-exhausted", "")
 	require.NoError(t, err)
-	assert.Equal(t, int64(1), retryTotal)
-	require.Len(t, adminRetries, 1)
-	assert.Equal(t, 31, adminRetries[0].ChannelId)
+	assert.Equal(t, int64(2), retryTotal)
+	require.Len(t, adminRetries, 2)
 
 	userLogs, userTotal, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", "req-budget-exhausted", "")
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), userTotal)
 	require.Len(t, userLogs, 1)
 	assert.Equal(t, model.LogTypeError, userLogs[0].Type)
-	assert.Equal(t, 32, userLogs[0].ChannelId)
+	assert.Equal(t, 0, userLogs[0].ChannelId)
+	assert.Equal(t, "status_code=503, "+operation_setting.DefaultRetryFailureErrorMessage, userLogs[0].Content)
+	userOther, err := common.StrToMap(userLogs[0].Other)
+	require.NoError(t, err)
+	assert.NotContains(t, userOther, "admin_info")
 
 	require.Eventually(t, func() bool {
 		userQuota, tokenQuota := channelRetryUserAndTokenQuota(t, db)
@@ -140,11 +169,11 @@ func TestRelayCrossChannelRetryExhaustsBudgetShowsOnlyLastFailureToUser(t *testi
 	}, 5*time.Second, 10*time.Millisecond)
 }
 
-func TestRelayCrossChannelRetryExhaustsAllGroupChannelsReturnsNoChannelError(t *testing.T) {
+func TestRelayCrossChannelRetryExhaustsAllGroupChannelsMasksErrorByDefault(t *testing.T) {
 	db := setupCrossChannelRetryLogEnv(t, 3, true)
 
 	first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway, http.StatusBadGateway)
-	second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+	second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests, http.StatusTooManyRequests)
 	ch1 := createChannelRetryTestChannel(t, db, 41, constant.ChannelTypeOpenAI, first.server.URL, "", "")
 	ch2 := createChannelRetryTestChannel(t, db, 42, constant.ChannelTypeOpenAI, second.server.URL, "", "")
 	createCrossChannelAbility(t, db, ch1)
@@ -155,8 +184,10 @@ func TestRelayCrossChannelRetryExhaustsAllGroupChannelsReturnsNoChannelError(t *
 
 	Relay(c, types.RelayFormatOpenAI)
 
-	require.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
-	assert.Contains(t, recorder.Body.String(), "可用渠道不存在（retry）")
+	require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+	assert.Contains(t, recorder.Body.String(), "req-group-exhausted")
+	assert.NotContains(t, recorder.Body.String(), "可用渠道不存在（retry）")
 	assert.Len(t, first.requestBodies(), 1, "each channel in the group is tried at most once")
 	assert.Len(t, second.requestBodies(), 1, "each channel in the group is tried at most once")
 	assert.Equal(t, []string{"41", "42"}, c.GetStringSlice("use_channel"))
@@ -172,7 +203,7 @@ func TestRelayCrossChannelRetryExhaustsAllGroupChannelsReturnsNoChannelError(t *
 	require.Len(t, userLogs, 1)
 	assert.Equal(t, model.LogTypeError, userLogs[0].Type)
 	assert.Equal(t, 0, userLogs[0].ChannelId)
-	assert.Contains(t, userLogs[0].Content, "可用渠道不存在（retry）")
+	assert.Equal(t, "status_code=503, "+operation_setting.DefaultRetryFailureErrorMessage, userLogs[0].Content)
 
 	adminFinal, finalTotal, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 20, 0, "", "req-group-exhausted", "")
 	require.NoError(t, err)
@@ -246,7 +277,7 @@ func TestRelayTaskCrossChannelRetryHidesRetryErrorsFromUser(t *testing.T) {
 		assert.Equal(t, 62, userLogs[0].ChannelId)
 	})
 
-	t.Run("exhausts all group channels records final error for user", func(t *testing.T) {
+	t.Run("exhausts all group channels records masked final error for user", func(t *testing.T) {
 		db := setupCrossChannelRetryLogEnv(t, 2, true)
 		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryVideoOK, http.StatusBadGateway)
 		ch1 := createChannelRetryTestChannel(t, db, 63, constant.ChannelTypeOpenAI, first.server.URL, "", "")
@@ -258,7 +289,10 @@ func TestRelayTaskCrossChannelRetryHidesRetryErrorsFromUser(t *testing.T) {
 
 		RelayTask(c)
 
-		require.Equal(t, http.StatusInternalServerError, recorder.Code, recorder.Body.String())
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), `"code":"service_unavailable"`)
+		assert.Contains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		assert.Contains(t, recorder.Body.String(), "req-task-exhausted")
 		assert.Len(t, first.requestBodies(), 1)
 
 		retryLogs, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-task-exhausted", "")
@@ -273,7 +307,7 @@ func TestRelayTaskCrossChannelRetryHidesRetryErrorsFromUser(t *testing.T) {
 		require.Len(t, userLogs, 1)
 		assert.Equal(t, model.LogTypeError, userLogs[0].Type)
 		assert.Equal(t, 0, userLogs[0].ChannelId)
-		assert.Contains(t, userLogs[0].Content, "可用渠道不存在（retry）")
+		assert.Equal(t, "status_code=503, "+operation_setting.DefaultRetryFailureErrorMessage, userLogs[0].Content)
 
 		require.Eventually(t, func() bool {
 			userQuota, tokenQuota := channelRetryUserAndTokenQuota(t, db)
@@ -416,4 +450,349 @@ func TestRelayTaskPreConsumeInsufficientQuotaDoesNotRetryOrRecordChannelRetryLog
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), total)
 	assert.Empty(t, adminLogs)
+}
+
+func waitForChannelRetryRefund(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	require.Eventually(t, func() bool {
+		userQuota, tokenQuota := channelRetryUserAndTokenQuota(t, db)
+		return userQuota == channelRetryTestQuota && tokenQuota == channelRetryTestQuota
+	}, 5*time.Second, 10*time.Millisecond)
+}
+
+func createChannelRetryTestChannelInGroup(t *testing.T, db *gorm.DB, id int, group string, baseURL string) *model.Channel {
+	t.Helper()
+	ch := createChannelRetryTestChannel(t, db, id, constant.ChannelTypeOpenAI, baseURL, "", "")
+	if group != ch.Group {
+		ch.Group = group
+		require.NoError(t, db.Model(ch).Update("group", group).Error)
+	}
+	createCrossChannelAbility(t, db, ch)
+	return ch
+}
+
+func TestRelayRetryFailureCustomStatusAndMessagePreservedAcrossProtocols(t *testing.T) {
+	customMsg := "Upstream connection refused temporarily, please retry later."
+
+	t.Run("OpenAI format custom 429 and message containing network phrase", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 1, true)
+		restore := operation_setting.SetRetrySettingForTest(http.StatusTooManyRequests, customMsg, nil)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusInternalServerError)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 81, "default", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 82, "default", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		c.Set(common.RequestIdKey, "req-custom-openai")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusTooManyRequests, recorder.Code, recorder.Body.String())
+		var resp struct {
+			Error types.OpenAIError `json:"error"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &resp))
+		assert.Equal(t, common.MessageWithRequestId(customMsg, "req-custom-openai"), resp.Error.Message)
+		assert.Equal(t, string(types.ErrorTypeServiceUnavailable), resp.Error.Type)
+		assert.Equal(t, string(types.ErrorCodeServiceUnavailable), resp.Error.Code)
+
+		userLogs, total, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", "req-custom-openai", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), total)
+		require.Len(t, userLogs, 1)
+		assert.Equal(t, "status_code=429, "+customMsg, userLogs[0].Content)
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("Claude format wraps service_unavailable error", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 1, true)
+		restore := operation_setting.SetRetrySettingForTest(http.StatusServiceUnavailable, customMsg, nil)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 83, "default", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 84, "default", second.server.URL)
+
+		claudeReq := `{"model":"channel-retry-model","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`
+		c, recorder := newChannelRetryRelayContext(t, "/v1/messages", ch1, claudeReq)
+		c.Set(common.RequestIdKey, "req-custom-claude")
+
+		Relay(c, types.RelayFormatClaude)
+
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+		var resp struct {
+			Type  string            `json:"type"`
+			Error types.ClaudeError `json:"error"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &resp))
+		assert.Equal(t, "error", resp.Type)
+		assert.Equal(t, string(types.ErrorTypeServiceUnavailable), resp.Error.Type)
+		assert.Equal(t, common.MessageWithRequestId(customMsg, "req-custom-claude"), resp.Error.Message)
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("RelayTask preserves custom 429 and custom message without Chinese saturation override", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 1, true)
+		restore := operation_setting.SetRetrySettingForTest(http.StatusTooManyRequests, customMsg, nil)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryVideoOK, http.StatusBadGateway)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryVideoOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 85, "default", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 86, "default", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/videos", ch1, channelRetryVideoRequest)
+		c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
+		c.Set(common.RequestIdKey, "req-custom-task")
+
+		RelayTask(c)
+
+		require.Equal(t, http.StatusTooManyRequests, recorder.Code, recorder.Body.String())
+		var resp struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &resp))
+		assert.Equal(t, string(types.ErrorCodeServiceUnavailable), resp.Code)
+		assert.Equal(t, common.MessageWithRequestId(customMsg, "req-custom-task"), resp.Message)
+		waitForChannelRetryRefund(t, db)
+	})
+}
+
+func TestRelayRetryFailurePerGroupRealErrorPolicy(t *testing.T) {
+	t.Run("configured group receives last channel real error on group exhaustion", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 3, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"vip"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 91, "vip", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 92, "vip", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "vip")
+		c.Set(common.RequestIdKey, "req-vip-exhausted")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), "可用渠道不存在（retry）")
+		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+
+		userLogs, userTotal, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", "req-vip-exhausted", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), userTotal)
+		require.Len(t, userLogs, 1)
+		assert.Equal(t, model.LogTypeError, userLogs[0].Type)
+		assert.Equal(t, 92, userLogs[0].ChannelId)
+		assert.Contains(t, userLogs[0].Content, "status_code=502")
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("configured group receives last channel real error on budget exhaustion", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 1, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"vip"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 93, "vip", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 94, "vip", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "vip")
+		c.Set(common.RequestIdKey, "req-vip-budget")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+
+		adminRetries, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-vip-budget", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), retryTotal)
+		require.Len(t, adminRetries, 1)
+		assert.Equal(t, 93, adminRetries[0].ChannelId)
+
+		userLogs, userTotal, err := model.GetUserLogs(1, model.LogTypeUnknown, 0, 0, "", "", 0, 20, "", "req-vip-budget", "")
+		require.NoError(t, err)
+		assert.Equal(t, int64(1), userTotal)
+		require.Len(t, userLogs, 1)
+		assert.Equal(t, 94, userLogs[0].ChannelId)
+		assert.Contains(t, userLogs[0].Content, "status_code=502")
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("unconfigured group stays masked while vip is configured", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 1, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"vip"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 95, "default", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 96, "default", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		c.Set(common.RequestIdKey, "req-default-masked")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		waitForChannelRetryRefund(t, db)
+	})
+}
+
+func TestRelayRetryFailureAutoGroupRealErrorMatching(t *testing.T) {
+	prevUsableGroups := setting.UserUsableGroups2JSONString()
+	require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(`{"default":"default","vip":"vip","svip":"svip","auto":"auto"}`))
+	t.Cleanup(func() {
+		require.NoError(t, setting.UpdateUserUsableGroupsByJSONString(prevUsableGroups))
+	})
+
+	t.Run("auto listed in real_error_groups returns last channel real error", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 2, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"auto"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 101, "vip", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 102, "svip", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "auto")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "auto")
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, 0)
+		common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "svip"})
+		common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, true)
+		c.Set(common.RequestIdKey, "req-auto-self")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		assert.Equal(t, []string{"101", "102"}, c.GetStringSlice("use_channel"))
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("final auto sub-group in real_error_groups returns real error", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 2, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"svip"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 103, "vip", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 104, "svip", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "auto")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "auto")
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, 0)
+		common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "svip"})
+		common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, true)
+		c.Set(common.RequestIdKey, "req-auto-subgroup-hit")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		assert.Equal(t, []string{"103", "104"}, c.GetStringSlice("use_channel"))
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("unmatched auto sub-group returns masked 503", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 2, true)
+		restore := operation_setting.SetRetrySettingForTest(
+			operation_setting.DefaultRetryFailureStatusCode,
+			operation_setting.DefaultRetryFailureErrorMessage,
+			[]string{"other"},
+		)
+		t.Cleanup(restore)
+
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusTooManyRequests)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 105, "vip", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 106, "svip", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		common.SetContextKey(c, constant.ContextKeyTokenGroup, "auto")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "auto")
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, "vip")
+		common.SetContextKey(c, constant.ContextKeyAutoGroupIndex, 0)
+		common.SetContextKey(c, constant.ContextKeyTokenAutoGroups, []string{"vip", "svip"})
+		common.SetContextKey(c, constant.ContextKeyTokenCrossGroupRetry, true)
+		c.Set(common.RequestIdKey, "req-auto-subgroup-miss")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusServiceUnavailable, recorder.Code, recorder.Body.String())
+		assert.Contains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		assert.Equal(t, []string{"105", "106"}, c.GetStringSlice("use_channel"))
+		waitForChannelRetryRefund(t, db)
+	})
+}
+
+func TestRelayNonRetryFailurePreservesRealErrorEvenWhenMaskedByDefault(t *testing.T) {
+	t.Run("first attempt 400 does not trigger cross-channel retry and preserves 400", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 2, true)
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadRequest)
+		second := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 111, "default", first.server.URL)
+		_ = createChannelRetryTestChannelInGroup(t, db, 112, "default", second.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		c.Set(common.RequestIdKey, "req-non-retry-400")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+		assert.Empty(t, second.requestBodies())
+		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("RetryTimes 0 does not mask single attempt upstream 502", func(t *testing.T) {
+		db := setupCrossChannelRetryLogEnv(t, 0, true)
+		first := newScriptedUpstream(t, channelRetryContentTypeJSON, channelRetryChatOK, http.StatusBadGateway)
+		ch1 := createChannelRetryTestChannelInGroup(t, db, 113, "default", first.server.URL)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, channelRetryChatRequest)
+		c.Set(common.RequestIdKey, "req-retry-zero")
+
+		Relay(c, types.RelayFormatOpenAI)
+
+		require.Equal(t, http.StatusBadGateway, recorder.Code, recorder.Body.String())
+		assert.NotContains(t, recorder.Body.String(), operation_setting.DefaultRetryFailureErrorMessage)
+		waitForChannelRetryRefund(t, db)
+	})
 }

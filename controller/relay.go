@@ -213,6 +213,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	crossChannelRetried := false
+	var lastFailure *channelAttemptFailureSnapshot
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
@@ -222,6 +224,23 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
+			if crossChannelRetried && lastFailure != nil {
+				tokenGroup, usingGroup := resolveEffectiveUsingGroup(c, relayInfo, lastFailure.usingGroup)
+				if operation_setting.ShouldReturnRealErrorOnRetryFailure(tokenGroup, usingGroup) {
+					restoreFailureChannelContext(c, relayInfo, lastFailure)
+					newAPIError = lastFailure.apiErr
+					recordRelayErrorLogWithAdminInfo(c, relayInfo, newAPIError, false, true, map[string]interface{}{
+						"retry_exhausted_reason": "no_available_channel",
+					})
+				} else {
+					statusCode, errMsg := operation_setting.GetRetryFailureErrorConfig()
+					maskedErr := types.NewServiceUnavailableError(errMsg, statusCode)
+					c.Set(common.UpstreamRequestIdKey, "")
+					recordRelayErrorLogWithAdminInfo(c, relayInfo, maskedErr, false, false, buildRetryFailureAdminInfo("no_available_channel", lastFailure))
+					newAPIError = maskedErr
+				}
+				break
+			}
 			newAPIError = channelErr
 			recordRelayErrorLog(c, relayInfo, newAPIError, false, false)
 			break
@@ -291,15 +310,47 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		isMultiKey := common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)
 		multiKeyIndex := common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex)
+		tokenGroup, usingGroup := resolveEffectiveUsingGroup(c, relayInfo, "")
+		lastFailure = &channelAttemptFailureSnapshot{
+			apiErr:        newAPIError,
+			channelId:     channel.Id,
+			channelName:   channel.Name,
+			channelType:   channel.Type,
+			usingGroup:    usingGroup,
+			isMultiKey:    isMultiKey,
+			multiKeyIndex: multiKeyIndex,
+			upstreamReqId: c.GetString(common.UpstreamRequestIdKey),
+		}
 		retryParam.RecordFailedChannel(channel.Id, isMultiKey, multiKeyIndex)
 
 		willRetry := retryParam.HasNextIteration(common.RetryTimes) &&
 			shouldRetry(c, relayFormat, newAPIError, common.RetryTimes-retryParam.GetRetry())
-		processChannelError(c, relayInfo, *types.NewChannelError(channel.Id, channel.Type, channel.Name, isMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError, willRetry)
+		channelErrInfo := *types.NewChannelError(channel.Id, channel.Type, channel.Name, isMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
+		if willRetry {
+			processChannelError(c, relayInfo, channelErrInfo, newAPIError, true)
+			crossChannelRetried = true
+			continue
+		}
 
-		if !willRetry {
+		if !crossChannelRetried ||
+			newAPIError.GetErrorCode() == types.ErrorCodeViolationFeeGrokCSAM ||
+			(relayInfo.FirstTokenErrorHandled && c.Writer != nil && c.Writer.Written()) ||
+			operation_setting.ShouldReturnRealErrorOnRetryFailure(tokenGroup, usingGroup) {
+			processChannelError(c, relayInfo, channelErrInfo, newAPIError, false)
 			break
 		}
+
+		processChannelError(c, relayInfo, channelErrInfo, newAPIError, true)
+		reason := "retry_stopped"
+		if !retryParam.HasNextIteration(common.RetryTimes) {
+			reason = "retry_times_exhausted"
+		}
+		statusCode, errMsg := operation_setting.GetRetryFailureErrorConfig()
+		maskedErr := types.NewServiceUnavailableError(errMsg, statusCode)
+		c.Set(common.UpstreamRequestIdKey, "")
+		recordRelayErrorLogWithAdminInfo(c, relayInfo, maskedErr, false, false, buildRetryFailureAdminInfo(reason, lastFailure))
+		newAPIError = maskedErr
+		break
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -472,7 +523,89 @@ func processChannelError(c *gin.Context, relayInfo *relaycommon.RelayInfo, chann
 	recordRelayErrorLog(c, relayInfo, err, isRetry, true)
 }
 
+type channelAttemptFailureSnapshot struct {
+	apiErr        *types.NewAPIError
+	taskErr       *taskdto.TaskError
+	channelId     int
+	channelName   string
+	channelType   int
+	usingGroup    string
+	isMultiKey    bool
+	multiKeyIndex int
+	upstreamReqId string
+}
+
+func resolveEffectiveUsingGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo, fallbackUsingGroup string) (string, string) {
+	tokenGroup := ""
+	usingGroup := ""
+	if relayInfo != nil {
+		tokenGroup = relayInfo.TokenGroup
+		usingGroup = relayInfo.UsingGroup
+	}
+	if usingGroup == "" && c != nil {
+		usingGroup = c.GetString("group")
+	}
+	if (usingGroup == "" || usingGroup == "auto") && c != nil {
+		if autoGroup := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); autoGroup != "" {
+			usingGroup = autoGroup
+		}
+	}
+	if (usingGroup == "" || usingGroup == "auto") && fallbackUsingGroup != "" {
+		usingGroup = fallbackUsingGroup
+	}
+	return tokenGroup, usingGroup
+}
+
+func restoreFailureChannelContext(c *gin.Context, relayInfo *relaycommon.RelayInfo, snap *channelAttemptFailureSnapshot) {
+	if c == nil || snap == nil {
+		return
+	}
+	c.Set("channel_id", snap.channelId)
+	c.Set("channel_name", snap.channelName)
+	c.Set("channel_type", snap.channelType)
+	c.Set(common.UpstreamRequestIdKey, snap.upstreamReqId)
+	common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, snap.isMultiKey)
+	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, snap.multiKeyIndex)
+	if relayInfo != nil && snap.usingGroup != "" {
+		relayInfo.UsingGroup = snap.usingGroup
+	}
+}
+
+func buildRetryFailureAdminInfo(reason string, snap *channelAttemptFailureSnapshot) map[string]interface{} {
+	info := map[string]interface{}{
+		"retry_exhausted_reason": reason,
+	}
+	if snap != nil {
+		if snap.channelId > 0 {
+			info["last_channel_id"] = snap.channelId
+		}
+		if snap.apiErr != nil {
+			info["real_status_code"] = snap.apiErr.StatusCode
+			info["real_error"] = snap.apiErr.MaskSensitiveError()
+		}
+	}
+	return info
+}
+
+func buildMaskedTaskRetryError(c *gin.Context, relayInfo *relaycommon.RelayInfo, reason string, snap *channelAttemptFailureSnapshot) *taskdto.TaskError {
+	statusCode, errMsg := operation_setting.GetRetryFailureErrorConfig()
+	maskedAPIErr := types.NewServiceUnavailableError(errMsg, statusCode)
+	c.Set(common.UpstreamRequestIdKey, "")
+	recordRelayErrorLogWithAdminInfo(c, relayInfo, maskedAPIErr, false, false, buildRetryFailureAdminInfo(reason, snap))
+	return &taskdto.TaskError{
+		Code:       string(types.ErrorCodeServiceUnavailable),
+		Message:    common.MessageWithRequestId(errMsg, c.GetString(common.RequestIdKey)),
+		StatusCode: statusCode,
+		LocalError: true,
+		Error:      errors.New(errMsg),
+	}
+}
+
 func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *types.NewAPIError, isRetry bool, includeChannel bool) {
+	recordRelayErrorLogWithAdminInfo(c, relayInfo, err, isRetry, includeChannel, nil)
+}
+
+func recordRelayErrorLogWithAdminInfo(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *types.NewAPIError, isRetry bool, includeChannel bool, extraAdminInfo map[string]interface{}) {
 	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
 		return
 	}
@@ -510,6 +643,9 @@ func recordRelayErrorLog(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *
 			adminInfo["is_multi_key"] = true
 			adminInfo["multi_key_index"] = common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex)
 		}
+	}
+	for k, v := range extraAdminInfo {
+		adminInfo[k] = v
 	}
 	service.AppendChannelAffinityAdminInfo(c, adminInfo)
 	other["admin_info"] = adminInfo
@@ -645,6 +781,9 @@ func RelayTask(c *gin.Context) {
 		RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 		Retry:       common.GetPointer(0),
 	}
+	crossChannelRetried := false
+	retryFailureMasked := false
+	var lastFailure *channelAttemptFailureSnapshot
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		var channel *model.Channel
@@ -656,6 +795,20 @@ func RelayTask(c *gin.Context) {
 			channel = lockedCh
 			if retryParam.GetRetry() > 0 {
 				if setupErr := middleware.SetupContextForSelectedChannel(c, channel, relayInfo.OriginModelName); setupErr != nil {
+					if crossChannelRetried && lastFailure != nil {
+						tokenGroup, usingGroup := resolveEffectiveUsingGroup(c, relayInfo, lastFailure.usingGroup)
+						if operation_setting.ShouldReturnRealErrorOnRetryFailure(tokenGroup, usingGroup) {
+							restoreFailureChannelContext(c, relayInfo, lastFailure)
+							taskErr = lastFailure.taskErr
+							recordRelayErrorLogWithAdminInfo(c, relayInfo, lastFailure.apiErr, false, true, map[string]interface{}{
+								"retry_exhausted_reason": "no_available_channel",
+							})
+						} else {
+							taskErr = buildMaskedTaskRetryError(c, relayInfo, "no_available_channel", lastFailure)
+							retryFailureMasked = true
+						}
+						break
+					}
 					taskErr = service.TaskErrorWrapperLocal(setupErr.Err, "setup_locked_channel_failed", http.StatusInternalServerError)
 					recordRelayErrorLog(c, relayInfo, setupErr, false, false)
 					break
@@ -666,6 +819,20 @@ func RelayTask(c *gin.Context) {
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
 				logger.LogError(c, channelErr.Error())
+				if crossChannelRetried && lastFailure != nil {
+					tokenGroup, usingGroup := resolveEffectiveUsingGroup(c, relayInfo, lastFailure.usingGroup)
+					if operation_setting.ShouldReturnRealErrorOnRetryFailure(tokenGroup, usingGroup) {
+						restoreFailureChannelContext(c, relayInfo, lastFailure)
+						taskErr = lastFailure.taskErr
+						recordRelayErrorLogWithAdminInfo(c, relayInfo, lastFailure.apiErr, false, true, map[string]interface{}{
+							"retry_exhausted_reason": "no_available_channel",
+						})
+					} else {
+						taskErr = buildMaskedTaskRetryError(c, relayInfo, "no_available_channel", lastFailure)
+						retryFailureMasked = true
+					}
+					break
+				}
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", http.StatusInternalServerError)
 				recordRelayErrorLog(c, relayInfo, channelErr, false, false)
 				break
@@ -716,25 +883,58 @@ func RelayTask(c *gin.Context) {
 		hadPreviousRetry := retryParam.HasFailedChannels()
 		isMultiKey := common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey)
 		multiKeyIndex := common.GetContextKeyInt(c, constant.ContextKeyChannelMultiKeyIndex)
+		tokenGroup, usingGroup := resolveEffectiveUsingGroup(c, relayInfo, "")
+		var taskAPIErr *types.NewAPIError
+		if !taskErr.LocalError {
+			taskAPIErr = types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode)
+			lastFailure = &channelAttemptFailureSnapshot{
+				apiErr:        taskAPIErr,
+				taskErr:       taskErr,
+				channelId:     channel.Id,
+				channelName:   channel.Name,
+				channelType:   channel.Type,
+				usingGroup:    usingGroup,
+				isMultiKey:    isMultiKey,
+				multiKeyIndex: multiKeyIndex,
+				upstreamReqId: c.GetString(common.UpstreamRequestIdKey),
+			}
+		}
 		retryParam.RecordFailedChannel(channel.Id, isMultiKey, multiKeyIndex)
 
 		willRetry := retryParam.HasNextIteration(common.RetryTimes) &&
 			shouldRetryTaskRelay(c, channel.Id, taskErr, common.RetryTimes-retryParam.GetRetry())
-		if !taskErr.LocalError {
-			processChannelError(c, relayInfo,
-				*types.NewChannelError(channel.Id, channel.Type, channel.Name, isMultiKey,
-					common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()),
-				types.NewOpenAIError(taskErr.Error, types.ErrorCodeBadResponseStatusCode, taskErr.StatusCode),
-				willRetry)
-		} else if !willRetry && hadPreviousRetry {
-			recordRelayErrorLog(c, relayInfo,
-				types.NewOpenAIError(taskErr.Error, types.ErrorCode(taskErr.Code), taskErr.StatusCode),
-				false, true)
+		channelErrInfo := *types.NewChannelError(channel.Id, channel.Type, channel.Name, isMultiKey,
+			common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan())
+		if willRetry {
+			if !taskErr.LocalError {
+				processChannelError(c, relayInfo, channelErrInfo, taskAPIErr, true)
+			}
+			crossChannelRetried = true
+			continue
 		}
 
-		if !willRetry {
+		if taskErr.LocalError {
+			if hadPreviousRetry {
+				recordRelayErrorLog(c, relayInfo,
+					types.NewOpenAIError(taskErr.Error, types.ErrorCode(taskErr.Code), taskErr.StatusCode),
+					false, true)
+			}
 			break
 		}
+
+		if !crossChannelRetried || operation_setting.ShouldReturnRealErrorOnRetryFailure(tokenGroup, usingGroup) {
+			processChannelError(c, relayInfo, channelErrInfo, taskAPIErr, false)
+			break
+		}
+
+		processChannelError(c, relayInfo, channelErrInfo, taskAPIErr, true)
+		reason := "retry_stopped"
+		if !retryParam.HasNextIteration(common.RetryTimes) {
+			reason = "retry_times_exhausted"
+		}
+		taskErr = buildMaskedTaskRetryError(c, relayInfo, reason, lastFailure)
+		retryFailureMasked = true
+		break
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -773,7 +973,11 @@ func RelayTask(c *gin.Context) {
 	}
 
 	if taskErr != nil {
-		respondTaskError(c, taskErr)
+		if retryFailureMasked {
+			c.JSON(taskErr.StatusCode, taskErr)
+		} else {
+			respondTaskError(c, taskErr)
+		}
 	}
 }
 

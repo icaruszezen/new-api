@@ -333,6 +333,10 @@ export function ModelMutateDrawer({
       AutomaticDisableStatusCodes: '401',
       AutomaticRetryStatusCodes:
         '100-199,300-399,401-407,409-499,500-503,505-523,525-599',
+      'retry_setting.failure_status_code': 503,
+      'retry_setting.failure_error_message':
+        'Service temporarily unavailable, please try again later.',
+      'retry_setting.real_error_groups': '[]',
       'monitor_setting.auto_test_channel_enabled': false,
       'monitor_setting.auto_test_channel_minutes': 10,
       'monitor_setting.channel_test_concurrency': 1,

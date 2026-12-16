@@ -31,8 +31,9 @@ const (
 	ErrorTypeClaudeError     ErrorType = "claude_error"
 	ErrorTypeMidjourneyError ErrorType = "midjourney_error"
 	ErrorTypeGeminiError     ErrorType = "gemini_error"
-	ErrorTypeRerankError     ErrorType = "rerank_error"
-	ErrorTypeUpstreamError   ErrorType = "upstream_error"
+	ErrorTypeRerankError        ErrorType = "rerank_error"
+	ErrorTypeUpstreamError      ErrorType = "upstream_error"
+	ErrorTypeServiceUnavailable ErrorType = "service_unavailable"
 )
 
 type ErrorCode string
@@ -50,6 +51,7 @@ const (
 	ErrorCodeDoRequestFailed    ErrorCode = "do_request_failed"
 	ErrorCodeGetChannelFailed   ErrorCode = "get_channel_failed"
 	ErrorCodeGenRelayInfoFailed ErrorCode = "gen_relay_info_failed"
+	ErrorCodeServiceUnavailable ErrorCode = "service_unavailable"
 
 	// channel error
 	ErrorCodeChannelNoAvailableKey        ErrorCode = "channel:no_available_key"
@@ -177,6 +179,9 @@ func (e *NewAPIError) MaskSensitiveError() string {
 }
 
 func (e *NewAPIError) publicMessage(message string) string {
+	if e.errorType == ErrorTypeServiceUnavailable {
+		return message
+	}
 	if kitutil.IsNetworkError(e.Err) || kitutil.PublicErrorText(message) != message {
 		return kitutil.NetworkErrorMessage
 	}
@@ -420,6 +425,21 @@ func NewErrorWithStatusCode(err error, errorCode ErrorCode, statusCode int, ops 
 		op(e)
 	}
 
+	return e
+}
+
+func NewServiceUnavailableError(message string, statusCode int, ops ...NewAPIErrorOptions) *NewAPIError {
+	e := &NewAPIError{
+		Err:        errors.New(message),
+		RelayError: nil,
+		skipRetry:  true,
+		errorType:  ErrorTypeServiceUnavailable,
+		errorCode:  ErrorCodeServiceUnavailable,
+		StatusCode: statusCode,
+	}
+	for _, op := range ops {
+		op(e)
+	}
 	return e
 }
 

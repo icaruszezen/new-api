@@ -105,3 +105,10 @@ export async function fetchUpstreamRatios(request: FetchUpstreamRatiosRequest) {
   )
   return res.data
 }
+
+export async function getSystemGroups(): Promise<string[]> {
+  const res = await api.get<{ success: boolean; data?: string[] }>(
+    '/api/group/'
+  )
+  return res.data.data ?? []
+}

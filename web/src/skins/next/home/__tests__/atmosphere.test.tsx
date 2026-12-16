@@ -60,12 +60,24 @@ describe('next landing atmosphere', () => {
     homePageContent.current = { content: '', isLoaded: true, isUrl: false }
   })
 
-  test('paints a decorative colour wash behind the default landing page', () => {
+  test('paints the subtle wash and theme-switched decorative ink artwork behind the default landing page', () => {
     render(<NextHome />)
 
     const atmosphere = screen.getByTestId('landing-atmosphere')
     expect(atmosphere).toBeInTheDocument()
-    expect(atmosphere).toHaveAttribute('aria-hidden')
+    expect(atmosphere).toHaveAttribute('aria-hidden', 'true')
+
+    const images = [...atmosphere.querySelectorAll('img')]
+    expect(images).toHaveLength(2)
+    expect(images[0]).toHaveAttribute('alt', '')
+    expect(images[0]).toHaveClass('dark:hidden')
+    expect(images[0].getAttribute('src')).toBeTruthy()
+    expect(images[1]).toHaveAttribute('alt', '')
+    expect(images[1]).toHaveClass('hidden', 'dark:block')
+    expect(images[1].getAttribute('src')).toBeTruthy()
+    expect(images[0].getAttribute('src')).not.toBe(
+      images[1].getAttribute('src')
+    )
   })
 
   test('omits the wash when the administrator configured a custom home page', () => {

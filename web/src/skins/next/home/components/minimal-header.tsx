@@ -48,21 +48,23 @@ import { isNextConsoleHomePath } from '../../../console-home-path'
 import { LANDING_MEASURE_CLASS } from '../layout'
 
 const NAV_LINK_CLASS =
-  'text-muted-foreground hover:text-foreground rounded-none px-2.5 py-1.5 text-sm transition-colors'
+  'text-muted-foreground hover:text-foreground relative rounded-none px-2.5 py-1.5 text-sm transition-colors'
 
-const ACTIVE_NAV_LINK_CLASS =
-  'text-foreground underline decoration-foreground underline-offset-8'
+const ACTIVE_NAV_LINK_CLASS = 'text-foreground font-medium'
 
 type HeaderNavLinksProps = {
   links: TopNavLink[]
   pathname: string
   onAuthLink: (href: string) => void
   onNavigate?: () => void
+  variant?: 'bar' | 'sheet'
   className?: string
   linkClassName?: string
 }
 
 function HeaderNavLinks(props: HeaderNavLinksProps) {
+  const isSheet = props.variant === 'sheet'
+
   return (
     <div className={props.className}>
       {props.links.map((link) => {
@@ -72,10 +74,23 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
             isNextConsoleHomePath(props.pathname))
         const className = cn(
           NAV_LINK_CLASS,
+          isSheet && 'inline-flex items-center gap-2',
           props.linkClassName,
           isActive && ACTIVE_NAV_LINK_CLASS,
           link.disabled && 'pointer-events-none opacity-50'
         )
+        const activeIndicator = isActive ? (
+          <span
+            aria-hidden='true'
+            data-nav-indicator='active'
+            className={cn(
+              'bg-foreground rounded-full',
+              isSheet
+                ? 'size-1.5 shrink-0'
+                : 'absolute bottom-0 left-1/2 size-1 -translate-x-1/2'
+            )}
+          />
+        ) : null
 
         if (link.external) {
           return (
@@ -84,12 +99,15 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
               href={link.href}
               target='_blank'
               rel='noopener noreferrer'
+              aria-current={isActive ? 'page' : undefined}
               aria-disabled={link.disabled}
               tabIndex={link.disabled ? -1 : undefined}
               className={className}
               onClick={props.onNavigate}
             >
+              {isSheet && activeIndicator}
               {link.title}
+              {!isSheet && activeIndicator}
             </a>
           )
         }
@@ -99,6 +117,7 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
             key={link.href}
             to={link.href}
             disabled={link.disabled}
+            aria-current={isActive ? 'page' : undefined}
             onClick={(event) => {
               if (link.requiresAuth) {
                 event.preventDefault()
@@ -108,7 +127,9 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
             }}
             className={className}
           >
+            {isSheet && activeIndicator}
             {link.title}
+            {!isSheet && activeIndicator}
           </Link>
         )
       })}
@@ -238,6 +259,7 @@ export function MinimalHeader() {
             pathname={pathname}
             onAuthLink={handleAuthLink}
             onNavigate={() => setMenuOpen(false)}
+            variant='sheet'
             className='flex flex-1 flex-col items-stretch gap-1 px-4'
             linkClassName='px-1 py-2.5 text-base'
           />

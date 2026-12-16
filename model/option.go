@@ -239,6 +239,12 @@ func validateOptionValue(key string, value string) error {
 	if key == model_iq_check_setting.URLOptionKey {
 		return model_iq_check_setting.ValidateURL(value)
 	}
+	if key == operation_setting.RetryFailureStatusCodeOptionKey {
+		return operation_setting.ValidateRetryFailureStatusCode(value)
+	}
+	if key == operation_setting.RetryRealErrorGroupsOptionKey {
+		return operation_setting.ValidateRetryRealErrorGroupsJSON(value)
+	}
 	return nil
 }
 
@@ -676,6 +682,9 @@ func handleConfigUpdate(key, value string) bool {
 	}
 
 	// 更新配置
+	if key == operation_setting.RetryRealErrorGroupsOptionKey && strings.TrimSpace(value) == "" {
+		value = "[]"
+	}
 	configMap := map[string]string{
 		configKey: value,
 	}
@@ -687,6 +696,8 @@ func handleConfigUpdate(key, value string) bool {
 	} else if configName == "billing_setting" {
 		InvalidatePricingCache()
 		ratio_setting.InvalidateExposedDataCache()
+	} else if configName == "retry_setting" {
+		operation_setting.RebuildRetrySettingSnapshot()
 	}
 
 	return true // 已处理

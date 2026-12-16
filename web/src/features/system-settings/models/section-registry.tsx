@@ -79,6 +79,13 @@ const MODELS_SECTIONS = [
           AutomaticDisableKeywords: settings.AutomaticDisableKeywords,
           AutomaticDisableStatusCodes: settings.AutomaticDisableStatusCodes,
           AutomaticRetryStatusCodes: settings.AutomaticRetryStatusCodes,
+          'retry_setting.failure_status_code':
+            settings['retry_setting.failure_status_code'] ?? 503,
+          'retry_setting.failure_error_message':
+            settings['retry_setting.failure_error_message'] ??
+            'Service temporarily unavailable, please try again later.',
+          'retry_setting.real_error_groups':
+            settings['retry_setting.real_error_groups'] ?? '[]',
           'monitor_setting.auto_test_channel_enabled':
             settings['monitor_setting.auto_test_channel_enabled'],
           'monitor_setting.auto_test_channel_minutes':

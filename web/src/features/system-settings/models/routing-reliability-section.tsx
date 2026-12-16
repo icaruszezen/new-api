@@ -17,12 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
+import { useQuery } from '@tanstack/react-query'
 import { useMemo, useRef } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 import * as z from 'zod'
 
+import { MultiSelect, type Option } from '@/components/multi-select'
 import {
   Form,
   FormControl,
@@ -46,6 +48,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { parseHttpStatusCodeRules } from '@/lib/http-status-code-rules'
 
+import { getSystemGroups } from '../api'
 import {
   SettingsForm,
   SettingsSwitchContent,
@@ -70,6 +73,36 @@ const channelTestModes = [
 ] as const
 type ChannelTestMode = (typeof channelTestModes)[number]
 const MAX_CHANNEL_TEST_CONCURRENCY = 32
+const DEFAULT_RETRY_FAILURE_STATUS_CODE = 503
+const MIN_RETRY_FAILURE_STATUS_CODE = 400
+const MAX_RETRY_FAILURE_STATUS_CODE = 599
+const DEFAULT_RETRY_FAILURE_ERROR_MESSAGE =
+  'Service temporarily unavailable, please try again later.'
+
+function normalizeRealErrorGroups(groups: string[]): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of groups) {
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function parseRealErrorGroups(raw?: string): string[] {
+  if (!raw || !raw.trim()) return []
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return normalizeRealErrorGroups(
+      parsed.filter((item): item is string => typeof item === 'string')
+    )
+  } catch {
+    return []
+  }
+}
 
 const createRoutingReliabilitySchema = (
   t: (key: string, options?: Record<string, unknown>) => string
@@ -83,6 +116,21 @@ const createRoutingReliabilitySchema = (
       AutomaticDisableKeywords: z.string(),
       AutomaticDisableStatusCodes: z.string(),
       AutomaticRetryStatusCodes: z.string(),
+      retry_setting: z.object({
+        failure_status_code: z.coerce
+          .number()
+          .int(t('Enter a positive integer'))
+          .min(
+            MIN_RETRY_FAILURE_STATUS_CODE,
+            t('Retry failure status code must be between 400 and 599')
+          )
+          .max(
+            MAX_RETRY_FAILURE_STATUS_CODE,
+            t('Retry failure status code must be between 400 and 599')
+          ),
+        failure_error_message: z.string(),
+        real_error_groups: z.array(z.string()),
+      }),
       monitor_setting: z.object({
         auto_test_channel_enabled: z.boolean(),
         auto_test_channel_minutes: z.coerce
@@ -143,6 +191,9 @@ type RoutingReliabilitySectionProps = {
     AutomaticDisableKeywords: string
     AutomaticDisableStatusCodes: string
     AutomaticRetryStatusCodes: string
+    'retry_setting.failure_status_code': number
+    'retry_setting.failure_error_message': string
+    'retry_setting.real_error_groups': string
     'monitor_setting.auto_test_channel_enabled': boolean
     'monitor_setting.auto_test_channel_minutes': number
     'monitor_setting.channel_test_concurrency': number
@@ -162,6 +213,9 @@ type NormalizedRoutingReliabilityValues = {
   AutomaticDisableKeywords: string
   AutomaticDisableStatusCodes: string
   AutomaticRetryStatusCodes: string
+  'retry_setting.failure_status_code': number
+  'retry_setting.failure_error_message': string
+  'retry_setting.real_error_groups': string
   'monitor_setting.auto_test_channel_enabled': boolean
   'monitor_setting.auto_test_channel_minutes': number
   'monitor_setting.channel_test_concurrency': number
@@ -187,6 +241,17 @@ const buildFormDefaults = (
   ),
   AutomaticDisableStatusCodes: defaults.AutomaticDisableStatusCodes ?? '',
   AutomaticRetryStatusCodes: defaults.AutomaticRetryStatusCodes ?? '',
+  retry_setting: {
+    failure_status_code:
+      defaults['retry_setting.failure_status_code'] ??
+      DEFAULT_RETRY_FAILURE_STATUS_CODE,
+    failure_error_message:
+      defaults['retry_setting.failure_error_message'] ??
+      DEFAULT_RETRY_FAILURE_ERROR_MESSAGE,
+    real_error_groups: parseRealErrorGroups(
+      defaults['retry_setting.real_error_groups']
+    ),
+  },
   monitor_setting: {
     auto_test_channel_enabled:
       defaults['monitor_setting.auto_test_channel_enabled'],
@@ -216,6 +281,15 @@ const normalizeDefaults = (
   AutomaticRetryStatusCodes: parseHttpStatusCodeRules(
     defaults.AutomaticRetryStatusCodes ?? ''
   ).normalized,
+  'retry_setting.failure_status_code':
+    defaults['retry_setting.failure_status_code'] ??
+    DEFAULT_RETRY_FAILURE_STATUS_CODE,
+  'retry_setting.failure_error_message':
+    (defaults['retry_setting.failure_error_message'] ?? '').trim() ||
+    DEFAULT_RETRY_FAILURE_ERROR_MESSAGE,
+  'retry_setting.real_error_groups': JSON.stringify(
+    parseRealErrorGroups(defaults['retry_setting.real_error_groups'])
+  ),
   'monitor_setting.auto_test_channel_enabled':
     defaults['monitor_setting.auto_test_channel_enabled'],
   'monitor_setting.auto_test_channel_minutes':
@@ -243,6 +317,13 @@ const normalizeFormValues = (
   AutomaticRetryStatusCodes: parseHttpStatusCodeRules(
     values.AutomaticRetryStatusCodes
   ).normalized,
+  'retry_setting.failure_status_code': values.retry_setting.failure_status_code,
+  'retry_setting.failure_error_message':
+    values.retry_setting.failure_error_message.trim() ||
+    DEFAULT_RETRY_FAILURE_ERROR_MESSAGE,
+  'retry_setting.real_error_groups': JSON.stringify(
+    normalizeRealErrorGroups(values.retry_setting.real_error_groups)
+  ),
   'monitor_setting.auto_test_channel_enabled':
     values.monitor_setting.auto_test_channel_enabled,
   'monitor_setting.auto_test_channel_minutes':
@@ -280,7 +361,29 @@ export function RoutingReliabilitySection({
 
   const autoDisableStatusCodes = form.watch('AutomaticDisableStatusCodes')
   const autoRetryStatusCodes = form.watch('AutomaticRetryStatusCodes')
+  const selectedRealErrorGroups = form.watch('retry_setting.real_error_groups')
   const channelTestMode = form.watch('monitor_setting.channel_test_mode')
+  const groupsQuery = useQuery({
+    queryKey: ['system-groups'],
+    queryFn: getSystemGroups,
+    staleTime: 5 * 60 * 1000,
+  })
+  const realErrorGroupOptions = useMemo<Option[]>(() => {
+    const dynamicGroups = new Set<string>()
+    for (const group of groupsQuery.data ?? []) {
+      const trimmed = group.trim()
+      if (trimmed && trimmed !== 'auto') dynamicGroups.add(trimmed)
+    }
+    for (const group of selectedRealErrorGroups ?? []) {
+      const trimmed = group.trim()
+      if (trimmed && trimmed !== 'auto') dynamicGroups.add(trimmed)
+    }
+    const sorted = [...dynamicGroups].sort((a, b) => a.localeCompare(b))
+    return [
+      { value: 'auto', label: 'auto' },
+      ...sorted.map((group) => ({ value: group, label: group })),
+    ]
+  }, [groupsQuery.data, selectedRealErrorGroups])
   let channelTestModeDescription: string
   switch (channelTestMode) {
     case 'auto_ban_only':
@@ -389,6 +492,78 @@ export function RoutingReliabilitySection({
                             {t('Normalized:')} {autoRetryParsed.normalized}
                           </span>
                         )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='retry_setting.failure_status_code'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Retry failure status code')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        type='number'
+                        min={MIN_RETRY_FAILURE_STATUS_CODE}
+                        max={MAX_RETRY_FAILURE_STATUS_CODE}
+                        {...safeNumberFieldProps(field)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'HTTP status code returned when all channel retries fail (400-599).'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='retry_setting.failure_error_message'
+                render={({ field }) => (
+                  <FormItem>
+                    <FormLabel>{t('Retry failure error message')}</FormLabel>
+                    <FormControl>
+                      <Input
+                        placeholder={DEFAULT_RETRY_FAILURE_ERROR_MESSAGE}
+                        value={field.value}
+                        onChange={(event) => field.onChange(event.target.value)}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        'Standard error message returned when all channel retries fail. Leave empty to use the default English message.'
+                      )}
+                    </FormDescription>
+                    <FormMessage />
+                  </FormItem>
+                )}
+              />
+
+              <FormField
+                control={form.control}
+                name='retry_setting.real_error_groups'
+                render={({ field }) => (
+                  <FormItem className='xl:col-span-2'>
+                    <FormLabel>{t('Groups returning real errors')}</FormLabel>
+                    <FormControl>
+                      <MultiSelect
+                        options={realErrorGroupOptions}
+                        selected={field.value}
+                        onChange={field.onChange}
+                        allowCreate
+                        placeholder={t('Select groups...')}
+                      />
+                    </FormControl>
+                    <FormDescription>
+                      {t(
+                        "Groups listed here receive the last tried channel's real upstream status code and error message instead of the unified retry failure response."
+                      )}
                     </FormDescription>
                     <FormMessage />
                   </FormItem>

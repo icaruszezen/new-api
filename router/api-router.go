@@ -217,6 +217,11 @@ func SetApiRouter(router *gin.Engine) {
 			optionRoute.POST("/waffo-pancake/save", controller.SaveWaffoPancake)
 			optionRoute.POST("/waffo-pancake/subscription-product", controller.CreateWaffoPancakeSubscriptionProduct)
 			optionRoute.GET("/waffo-pancake/subscription-product-options", controller.ListWaffoPancakeSubscriptionProductOptions)
+			optionRoute.GET("/qqbot/status", controller.GetQQBotStatus)
+			optionRoute.POST("/qqbot/save", controller.SaveQQBotSettings)
+			optionRoute.POST("/qqbot/reconnect", controller.ReconnectQQBot)
+			optionRoute.POST("/qqbot/test", controller.TestQQBotNotify)
+			optionRoute.DELETE("/qqbot/recent-contacts", controller.ClearQQBotRecentContacts)
 		}
 
 		// Custom OAuth provider management (root only)

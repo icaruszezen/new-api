@@ -245,6 +245,16 @@ func validateOptionValue(key string, value string) error {
 	if key == operation_setting.RetryRealErrorGroupsOptionKey {
 		return operation_setting.ValidateRetryRealErrorGroupsJSON(value)
 	}
+	if key == operation_setting.QQBotTargetsOptionKey {
+		_, err := operation_setting.ValidateQQBotTargetsJSON(value)
+		return err
+	}
+	if key == operation_setting.QQBotAPIBaseURLOptionKey {
+		return operation_setting.ValidateQQBotAPIBaseURL(value)
+	}
+	if key == operation_setting.QQBotWSGatewayURLOptionKey {
+		return operation_setting.ValidateQQBotWSGatewayURL(value)
+	}
 	return nil
 }
 
@@ -662,6 +672,9 @@ func updateOptionMap(key string, value string) (err error) {
 
 // handleConfigUpdate 处理分层配置更新，返回是否已处理
 func handleConfigUpdate(key, value string) bool {
+	if strings.HasPrefix(key, operation_setting.QQBotInternalPrefix) {
+		return true
+	}
 	if key == operation_setting.ToolPriceOptionKey {
 		operation_setting.LoadToolPricesFromJSONString(value)
 		return true
@@ -698,6 +711,9 @@ func handleConfigUpdate(key, value string) bool {
 		ratio_setting.InvalidateExposedDataCache()
 	} else if configName == "retry_setting" {
 		operation_setting.RebuildRetrySettingSnapshot()
+	} else if configName == "qqbot_setting" {
+		operation_setting.RebuildQQBotSettingSnapshot()
+		operation_setting.NotifyQQBotConfigChanged()
 	}
 
 	return true // 已处理

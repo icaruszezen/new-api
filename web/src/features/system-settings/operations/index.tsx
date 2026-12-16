@@ -63,6 +63,15 @@ const defaultOperationsSettings: OperationsSettings = {
   'perf_metrics_setting.retention_days': 0,
   'debug_setting.error_capture_enabled': false,
   'debug_setting.recent_capture_enabled': false,
+  'qqbot_setting.enabled': false,
+  'qqbot_setting.app_id': '',
+  'qqbot_setting.sandbox': false,
+  'qqbot_setting.api_base_url': '',
+  'qqbot_setting.ws_gateway_url': '',
+  'qqbot_setting.notify_new_ticket': true,
+  'qqbot_setting.notify_user_reply': false,
+  'qqbot_setting.include_ticket_url': false,
+  'qqbot_setting.targets': '[]',
 }
 
 export function OperationsSettings() {

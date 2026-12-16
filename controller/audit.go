@@ -28,7 +28,9 @@ var auditContentTemplates = map[string]string{
 	"user.passkey_register": "Registered a passkey",
 	"user.passkey_delete":   "Deleted a passkey",
 	"user.reset_passkey":    "Reset the user passkey",
-	"option.update":         "Updated system setting ${key}",
+	"option.update":          "Updated system setting ${key}",
+	"option.qqbot.save":      "Updated QQ Bot settings (enabled=${enabled}, targets=${targets_count})",
+	"option.qqbot.reconnect": "Triggered QQ Bot WebSocket reconnect",
 
 	"channel.create":             "Created channel ${name} (type ${type}, count ${count})",
 	"channel.update":             "Updated channel ${name} (ID: ${id})",

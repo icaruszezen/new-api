@@ -163,6 +163,7 @@ func main() {
 	// switch are enforced inside the runner and each handler's Enabled().
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
+	service.StartQQBotGatewayManager()
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true
@@ -238,6 +239,7 @@ func main() {
 	} else if err := controller.WaitForAccountEmails(ctx); err != nil {
 		common.SysError("Timed out waiting for account emails during shutdown")
 	}
+	service.StopQQBotGatewayManager()
 	// 内存中的看板数据保存入库，避免重启丢失未落库数据 (issue #5679)
 	if common.DataExportEnabled {
 		model.SaveQuotaDataCache()

@@ -83,7 +83,7 @@ func GetOptions(c *gin.Context) {
 	optionValues := make(map[string]string)
 	common.OptionMapRWMutex.Lock()
 	for k, v := range common.OptionMap {
-		if k == "theme.frontend" {
+		if k == "theme.frontend" || strings.HasPrefix(k, operation_setting.QQBotInternalPrefix) {
 			continue
 		}
 		value := common.Interface2String(v)
@@ -223,6 +223,14 @@ func UpdateOption(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
 				"message": "无法启用 Telegram OAuth，请先填入 Telegram Bot Token！",
+			})
+			return
+		}
+	case operation_setting.QQBotEnabledOptionKey:
+		if option.Value == "true" && !operation_setting.GetQQBotSettingSnapshot().HasCredentials() {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "无法启用 QQ Bot，请先配置 AppID 和 AppSecret！",
 			})
 			return
 		}

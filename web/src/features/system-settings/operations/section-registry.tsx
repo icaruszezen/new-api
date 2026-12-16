@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { SystemBehaviorSection } from '../general/system-behavior-section'
 import { EmailSettingsSection } from '../integrations/email-settings-section'
 import { MonitoringSettingsSection } from '../integrations/monitoring-settings-section'
+import { QQBotSettingsSection } from '../integrations/qqbot/qqbot-settings-section'
 import { WorkerSettingsSection } from '../integrations/worker-settings-section'
 import { DebugErrorCaptureSection } from '../maintenance/debug-error-capture-section'
 import { DebugRecentCaptureSection } from '../maintenance/debug-recent-capture-section'
@@ -76,6 +77,32 @@ const OPERATIONS_SECTIONS = [
           SMTPStartTLSEnabled: settings.SMTPStartTLSEnabled,
           SMTPInsecureSkipVerify: settings.SMTPInsecureSkipVerify,
           SMTPForceAuthLogin: settings.SMTPForceAuthLogin,
+        }}
+      />
+    ),
+  },
+  {
+    id: 'qq-bot',
+    titleKey: 'QQ Bot',
+    build: (settings: OperationsSettings) => (
+      <QQBotSettingsSection
+        defaultValues={{
+          'qqbot_setting.enabled': Boolean(settings['qqbot_setting.enabled']),
+          'qqbot_setting.app_id': settings['qqbot_setting.app_id'] ?? '',
+          'qqbot_setting.sandbox': Boolean(settings['qqbot_setting.sandbox']),
+          'qqbot_setting.api_base_url':
+            settings['qqbot_setting.api_base_url'] ?? '',
+          'qqbot_setting.ws_gateway_url':
+            settings['qqbot_setting.ws_gateway_url'] ?? '',
+          'qqbot_setting.notify_new_ticket':
+            settings['qqbot_setting.notify_new_ticket'] ?? true,
+          'qqbot_setting.notify_user_reply': Boolean(
+            settings['qqbot_setting.notify_user_reply']
+          ),
+          'qqbot_setting.include_ticket_url': Boolean(
+            settings['qqbot_setting.include_ticket_url']
+          ),
+          'qqbot_setting.targets': settings['qqbot_setting.targets'] ?? '[]',
         }}
       />
     ),

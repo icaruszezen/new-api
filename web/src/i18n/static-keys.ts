@@ -611,4 +611,11 @@ export const STATIC_I18N_KEYS = [
   'Friday',
   'Saturday',
   '{{count}} available groups',
+
+  // Next channel monitoring dynamic status and vendor labels
+  'Partial issues',
+  'All abnormal',
+  'Stable',
+  'Minor fluctuation',
+  'Zhipu GLM',
 ] as const

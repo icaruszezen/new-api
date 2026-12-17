@@ -149,20 +149,59 @@ func TestHotBeatRestoreMergesCountsWhenNewSamplesArrived(t *testing.T) {
 }
 
 func TestRecordRelaySampleSkipsIgnoredUserErrors(t *testing.T) {
-	t.Cleanup(clearHotBeats)
-	t.Cleanup(resetMonitorRegistry)
-	clearHotBeats()
-	resetMonitorRegistry()
-	enableMonitoredRelay(t)
-
-	info := &relaycommon.RelayInfo{
-		IsStream:        true,
-		UsingGroup:      "default",
-		OriginModelName: "gpt-5",
-		LastError:       types.NewError(errors.New("insufficient quota"), types.ErrorCodeInsufficientUserQuota),
+	cases := []struct {
+		name string
+		err  *types.NewAPIError
+	}{
+		{
+			name: "insufficient quota",
+			err:  types.NewError(errors.New("insufficient quota"), types.ErrorCodeInsufficientUserQuota),
+		},
+		{
+			name: "upstream 400",
+			err: types.NewErrorWithStatusCode(
+				errors.New("invalid argument"),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusBadRequest,
+			),
+		},
+		{
+			name: "upstream 522",
+			err: types.NewErrorWithStatusCode(
+				errors.New("connection timed out"),
+				types.ErrorCodeBadResponseStatusCode,
+				522,
+			),
+		},
+		{
+			name: "mapped upstream 522",
+			err: types.NewErrorWithStatusCode(
+				errors.New("connection timed out"),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusServiceUnavailable,
+				types.ErrOptionWithUpstreamStatusCode(522),
+			),
+		},
 	}
-	RecordRelaySample(info, false)
-	assert.Equal(t, 0, countFilledHotBeats("m1"))
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Cleanup(clearHotBeats)
+			t.Cleanup(resetMonitorRegistry)
+			clearHotBeats()
+			resetMonitorRegistry()
+			enableMonitoredRelay(t)
+
+			info := &relaycommon.RelayInfo{
+				IsStream:        true,
+				UsingGroup:      "default",
+				OriginModelName: "gpt-5",
+				LastError:       testCase.err,
+			}
+			RecordRelaySample(info, false)
+			assert.Equal(t, 0, countFilledHotBeats("m1"))
+		})
+	}
 }
 
 func TestRecordRelaySampleRecordsUpstreamFailures(t *testing.T) {

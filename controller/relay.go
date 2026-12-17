@@ -252,6 +252,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			writeRelayErrorLogRecord(c, pendingRetryLog, true)
 			pendingRetryLog = nil
 			newAPIError = channelErr
+			relayInfo.LastError = newAPIError
 			recordRelayErrorLog(c, relayInfo, newAPIError, false, false)
 			break
 		}
@@ -260,6 +261,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		addUsedChannel(c, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
+			relayInfo.LastError = newAPIError
 			if retryParam.HasFailedChannels() {
 				recordRelayErrorLog(c, relayInfo, newAPIError, false, true)
 			}
@@ -274,6 +276,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			} else {
 				newAPIError = types.NewErrorWithStatusCode(bodyErr, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			}
+			relayInfo.LastError = newAPIError
 			if retryParam.HasFailedChannels() {
 				recordRelayErrorLog(c, relayInfo, newAPIError, false, true)
 			}

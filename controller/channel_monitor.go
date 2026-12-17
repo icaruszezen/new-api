@@ -113,10 +113,12 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 
 		result := probeChannelMonitor(ctx, monitor, channel, probeUserID)
 		summary.Probed++
-		if !result.success {
-			summary.Failed++
+		if !result.ignored {
+			if !result.success {
+				summary.Failed++
+			}
+			channelmonitor.RecordProbeResult(monitor.Id, result.success, result.ttftMs, channel.Id)
 		}
-		channelmonitor.RecordProbeResult(monitor.Id, result.success, result.ttftMs, channel.Id)
 
 		if report != nil {
 			report(index+1, len(monitors))
@@ -131,6 +133,7 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 
 type channelMonitorProbeResult struct {
 	success bool
+	ignored bool
 	ttftMs  int
 }
 
@@ -141,6 +144,13 @@ func probeChannelMonitor(ctx context.Context, monitor channelmonitor.Monitor, ch
 		skipConsumeLog: true,
 		maxTokens:      common.GetPointer(uint(16)),
 	})
+	return channelMonitorProbeResultFromTest(result)
+}
+
+func channelMonitorProbeResultFromTest(result testResult) channelMonitorProbeResult {
+	if result.newAPIError != nil && channelmonitor.IsExcludedMonitorStatusError(result.newAPIError) {
+		return channelMonitorProbeResult{ignored: true}
+	}
 	if result.localErr != nil || result.newAPIError != nil {
 		return channelMonitorProbeResult{}
 	}

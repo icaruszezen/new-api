@@ -49,6 +49,13 @@ describe('next console shell', () => {
     const view = render(<NextConsoleShell previewOffset />)
 
     expect(document.body.hasAttribute('data-next-console')).toBe(true)
+    expect(screen.getByTestId('pricing-atmosphere')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    )
+    expect(screen.getByTestId('pricing-atmosphere')).toHaveClass(
+      'pricing-atmosphere'
+    )
     expect(screen.getByTestId('next-header')).toBeInTheDocument()
     expect(screen.getByRole('main')).toHaveAttribute('id', 'content')
     expect(screen.getByRole('main')).toHaveClass('max-w-7xl')

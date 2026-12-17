@@ -553,59 +553,90 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* Next console skin tokens (neutral warm-white / charcoal). Public pages use
-   the dedicated `[data-next-public]` palette below so the landing page,
-   pricing and channel monitoring share the cool-glass & teal system while
-   console pages keep their neutral charcoal palette. */
+/* Next skin surface tokens (shared by user console and public pages): crisp
+   cool ice-white in light mode, deep midnight slate-navy in dark mode. Placed
+   after theme presets so the Next palette stays cohesive across presets. */
 [data-skin='next'],
-[data-next-console] {
-  --background: oklch(0.986 0.003 95);
-  --foreground: oklch(0.09 0 0);
+[data-next-console],
+[data-next-public] {
+  --background: oklch(0.986 0.006 232);
+  --foreground: oklch(0.18 0.02 255);
   --card: oklch(1 0 0);
-  --card-foreground: oklch(0.09 0 0);
+  --card-foreground: oklch(0.18 0.02 255);
   --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.09 0 0);
-  --primary: oklch(0.09 0 0);
+  --popover-foreground: oklch(0.18 0.02 255);
+  --primary: oklch(0.18 0.02 255);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.955 0.003 95);
-  --secondary-foreground: oklch(0.09 0 0);
-  --muted: oklch(0.955 0.003 95);
-  --muted-foreground: oklch(0.45 0 0);
-  --accent: oklch(0.955 0.003 95);
-  --accent-foreground: oklch(0.09 0 0);
-  --border: oklch(0.9 0.003 95);
-  --input: oklch(0.9 0.003 95);
-  --ring: oklch(0.09 0 0 / 18%);
+  --secondary: oklch(0.955 0.009 235);
+  --secondary-foreground: oklch(0.24 0.022 252);
+  --muted: oklch(0.952 0.009 235);
+  --muted-foreground: oklch(0.5 0.022 252);
+  --accent: oklch(0.945 0.032 178);
+  --accent-foreground: oklch(0.2 0.025 250);
+  --border: oklch(0.905 0.012 238);
+  --input: oklch(0.905 0.012 238);
+  --ring: oklch(0.68 0.135 178 / 32%);
+  --table-row: var(--card);
+  --table-header: color-mix(in oklch, var(--foreground) 2.5%, var(--card));
+  --table-header-hover: color-mix(
+    in oklch,
+    var(--foreground) 4.5%,
+    var(--card)
+  );
+  --table-disabled: color-mix(in oklch, var(--foreground) 3%, var(--card));
+  --table-disabled-hover: color-mix(
+    in oklch,
+    var(--foreground) 4.5%,
+    var(--card)
+  );
+  --table-disabled-border: color-mix(
+    in oklch,
+    var(--foreground) 16%,
+    var(--card)
+  );
 }
 
 .dark [data-skin='next'],
-.dark [data-next-console] {
-  /* Charcoal canvas, not OLED black. Surfaces sit above the page so lists
-     and sheets keep hierarchy; muted text and borders stay readable. */
-  --background: oklch(0.2 0 0);
-  --foreground: oklch(0.97 0 0);
-  --card: oklch(0.245 0 0);
-  --card-foreground: oklch(0.97 0 0);
-  --popover: oklch(0.26 0 0);
-  --popover-foreground: oklch(0.97 0 0);
-  --primary: oklch(0.97 0 0);
-  --primary-foreground: oklch(0.2 0 0);
-  --secondary: oklch(0.28 0 0);
-  --secondary-foreground: oklch(0.97 0 0);
-  --muted: oklch(0.28 0 0);
-  --muted-foreground: oklch(0.82 0 0);
-  --accent: oklch(0.28 0 0);
-  --accent-foreground: oklch(0.97 0 0);
-  --border: oklch(0.4 0 0);
-  --input: oklch(0.4 0 0);
-  --ring: oklch(0.97 0 0 / 22%);
+.dark [data-next-console],
+.dark [data-next-public] {
+  --background: oklch(0.15 0.024 248);
+  --foreground: oklch(0.97 0.006 240);
+  --card: oklch(0.195 0.024 250);
+  --card-foreground: oklch(0.97 0.006 240);
+  --popover: oklch(0.21 0.024 250);
+  --popover-foreground: oklch(0.97 0.006 240);
+  --primary: oklch(0.97 0.006 240);
+  --primary-foreground: oklch(0.15 0.024 248);
+  --secondary: oklch(0.245 0.024 250);
+  --secondary-foreground: oklch(0.95 0.008 240);
+  --muted: oklch(0.235 0.022 250);
+  --muted-foreground: oklch(0.72 0.022 246);
+  --accent: oklch(0.26 0.036 225);
+  --accent-foreground: oklch(0.97 0.006 240);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.73 0.135 178 / 38%);
+  --skeleton-base: oklch(0.24 0.024 250);
+  --skeleton-highlight: oklch(0.3 0.026 248);
+  --table-row: var(--card);
+  --table-header: color-mix(in oklch, var(--foreground) 5%, var(--card));
+  --table-header-hover: color-mix(in oklch, var(--foreground) 8%, var(--card));
+  --table-disabled: color-mix(in oklch, var(--foreground) 6%, var(--card));
+  --table-disabled-hover: color-mix(
+    in oklch,
+    var(--foreground) 8.5%,
+    var(--card)
+  );
+  --table-disabled-border: color-mix(
+    in oklch,
+    var(--foreground) 20%,
+    var(--card)
+  );
 }
 
-/* Next public pages (landing, pricing, channel monitoring) and their portaled
-   menus/sheets: crisp cool ice-white in light mode, deep midnight slate-navy
-   in dark mode, paired with a fixed teal brand accent. Placed after
-   `[data-skin='next']` and theme presets so the public surface palette stays
-   cohesive across presets. */
+/* Next public pages (landing, pricing, channel monitoring) layer the editorial
+   typography stack and fixed teal brand primary on top of the shared Next
+   surface tokens. */
 [data-next-public],
 [data-skin='next'][data-next-public] {
   --next-font-sans:
@@ -620,44 +651,14 @@ For commercial licensing, please contact support@quantumnous.com
   font-family: var(--next-font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  --background: oklch(0.986 0.006 232);
-  --foreground: oklch(0.18 0.02 255);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.18 0.02 255);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.18 0.02 255);
   --primary: oklch(0.68 0.135 178);
   --primary-foreground: oklch(1 0 0);
-  --secondary: oklch(0.955 0.009 235);
-  --secondary-foreground: oklch(0.24 0.022 252);
-  --muted: oklch(0.952 0.009 235);
-  --muted-foreground: oklch(0.5 0.022 252);
-  --accent: oklch(0.945 0.032 178);
-  --accent-foreground: oklch(0.2 0.025 250);
-  --border: oklch(0.905 0.012 238);
-  --input: oklch(0.905 0.012 238);
-  --ring: oklch(0.68 0.135 178 / 32%);
 }
 
 .dark [data-next-public],
 .dark [data-skin='next'][data-next-public] {
-  --background: oklch(0.15 0.024 248);
-  --foreground: oklch(0.97 0.006 240);
-  --card: oklch(0.195 0.024 250);
-  --card-foreground: oklch(0.97 0.006 240);
-  --popover: oklch(0.21 0.024 250);
-  --popover-foreground: oklch(0.97 0.006 240);
   --primary: oklch(0.73 0.135 178);
   --primary-foreground: oklch(0.14 0.024 220);
-  --secondary: oklch(0.245 0.024 250);
-  --secondary-foreground: oklch(0.95 0.008 240);
-  --muted: oklch(0.235 0.022 250);
-  --muted-foreground: oklch(0.72 0.022 246);
-  --accent: oklch(0.26 0.036 225);
-  --accent-foreground: oklch(0.97 0.006 240);
-  --border: oklch(1 0 0 / 12%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.73 0.135 178 / 38%);
 }
 
 [data-next-public] :is(.font-mono, code, pre, kbd, samp) {

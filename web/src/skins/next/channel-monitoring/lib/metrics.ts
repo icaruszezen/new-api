@@ -20,20 +20,11 @@ import type { MonitorView } from '@/features/channel-monitoring/types'
 
 export type OnlineSummaryTone = 'healthy' | 'degraded' | 'down' | 'empty'
 
-export type SuccessRateSummaryTone =
-  | 'stable'
-  | 'fluctuating'
-  | 'abnormal'
-  | 'empty'
-
 export type ChannelMonitoringStats = {
   total: number
   online: number
   abnormal: number
-  avgSuccessRate: number | null
-  avgFirstTokenMs: number | null
   onlineTone: OnlineSummaryTone
-  successRateTone: SuccessRateSummaryTone
 }
 
 export function isAbnormalMonitor(monitor: MonitorView): boolean {
@@ -57,21 +48,6 @@ function resolveOnlineTone(
   return 'degraded'
 }
 
-function resolveSuccessRateTone(
-  avgSuccessRate: number | null
-): SuccessRateSummaryTone {
-  if (avgSuccessRate === null) {
-    return 'empty'
-  }
-  if (avgSuccessRate >= 95) {
-    return 'stable'
-  }
-  if (avgSuccessRate >= 85) {
-    return 'fluctuating'
-  }
-  return 'abnormal'
-}
-
 /**
  * Aggregates global channel monitoring KPIs across all configured monitors.
  * Online counts `up` monitors; abnormal counts `degraded` + `down` monitors;
@@ -82,10 +58,6 @@ export function computeChannelMonitoringStats(
 ): ChannelMonitoringStats {
   let online = 0
   let abnormal = 0
-  let uptimeSum = 0
-  let uptimeCount = 0
-  let ttftSum = 0
-  let ttftCount = 0
 
   for (const monitor of monitors) {
     if (monitor.status === 'up') {
@@ -93,29 +65,14 @@ export function computeChannelMonitoringStats(
     } else if (isAbnormalMonitor(monitor)) {
       abnormal += 1
     }
-
-    if (monitor.uptime !== null && !Number.isNaN(monitor.uptime)) {
-      uptimeSum += monitor.uptime
-      uptimeCount += 1
-    }
-
-    if (monitor.avg_ttft_ms > 0) {
-      ttftSum += monitor.avg_ttft_ms
-      ttftCount += 1
-    }
   }
 
   const total = monitors.length
-  const avgSuccessRate = uptimeCount > 0 ? uptimeSum / uptimeCount : null
-  const avgFirstTokenMs = ttftCount > 0 ? Math.round(ttftSum / ttftCount) : null
 
   return {
     total,
     online,
     abnormal,
-    avgSuccessRate,
-    avgFirstTokenMs,
     onlineTone: resolveOnlineTone(total, online, abnormal),
-    successRateTone: resolveSuccessRateTone(avgSuccessRate),
   }
 }

@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
-const KPI_KEYS = ['kpi-1', 'kpi-2', 'kpi-3', 'kpi-4']
+const KPI_KEYS = ['kpi-1', 'kpi-2']
 const CARD_KEYS = ['card-1', 'card-2', 'card-3', 'card-4', 'card-5', 'card-6']
 
 const GLASS_SURFACE_CLASS = cn(
@@ -39,7 +39,7 @@ export function NextChannelMonitoringSkeleton() {
         <Skeleton className='h-4 w-64 rounded-md' />
       </div>
 
-      <div className='grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-4'>
+      <div className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3.5'>
         {KPI_KEYS.map((key) => (
           <div key={key} className={GLASS_SURFACE_CLASS}>
             <div className='flex items-center justify-between gap-2'>

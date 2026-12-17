@@ -131,9 +131,18 @@ describe('NextChannelMonitoring page', () => {
     const statsSection = screen.getByRole('region', {
       name: 'Channel Monitoring',
     })
+    expect(
+      within(statsSection).getByText('Online channels')
+    ).toBeInTheDocument()
+    expect(within(statsSection).getByText('Anomalies')).toBeInTheDocument()
+    expect(
+      within(statsSection).queryByText('Global avg. success rate')
+    ).not.toBeInTheDocument()
+    expect(
+      within(statsSection).queryByText('Avg. first token latency')
+    ).not.toBeInTheDocument()
     expect(within(statsSection).getByText('1')).toBeInTheDocument()
     expect(within(statsSection).getByText('3')).toBeInTheDocument()
-    expect(within(statsSection).getByText('3,000')).toBeInTheDocument()
     expect(within(statsSection).getByText('2')).toBeInTheDocument()
 
     // Combine abnormal-only and Claude vendor filter

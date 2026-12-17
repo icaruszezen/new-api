@@ -263,18 +263,14 @@ export function MinimalHeader(props: MinimalHeaderProps) {
             loading={notifications.loading}
           />
 
-          {loading && (
-            <Skeleton className='size-10 rounded-md sm:h-8 sm:w-16' />
-          )}
-          {!loading && isAuthenticated && (
+          {isAuthenticated ? (
             <ProfileDropdown
               triggerClassName={cn(
                 'size-10 sm:size-6',
                 isFloating && 'rounded-full sm:size-7'
               )}
             />
-          )}
-          {!loading && !isAuthenticated && (
+          ) : (
             <Link
               to='/sign-in'
               className='px-1.5 text-sm font-medium transition-opacity hover:opacity-70'

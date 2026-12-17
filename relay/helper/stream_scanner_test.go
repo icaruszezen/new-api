@@ -1189,3 +1189,79 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
 }
+
+func TestStreamScannerHandler_WithDeferEventStreamHeaders(t *testing.T) {
+	t.Run("stopping before commit leaves writer and headers untouched even with ping enabled", func(t *testing.T) {
+		general := operation_setting.GetGeneralSetting()
+		prevPingEnabled := general.PingIntervalEnabled
+		prevPingSeconds := general.PingIntervalSeconds
+		general.PingIntervalEnabled = true
+		general.PingIntervalSeconds = 1
+		t.Cleanup(func() {
+			general.PingIntervalEnabled = prevPingEnabled
+			general.PingIntervalSeconds = prevPingSeconds
+		})
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		origWriter := c.Writer
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Reasoning-Included": []string{"true"},
+				"X-Codex-Turn-State":   []string{"turn-1"},
+			},
+			Body: io.NopCloser(strings.NewReader("data: {\"type\":\"error\"}\n\n")),
+		}
+		info := &relaycommon.RelayInfo{IsStream: true}
+
+		StreamScannerHandler(c, resp, info, func(_ string, sr *StreamResult) {
+			sr.Stop(fmt.Errorf("pre-commit error"))
+		}, WithDeferEventStreamHeaders())
+
+		assert.False(t, c.Writer.Written())
+		assert.Same(t, origWriter, c.Writer, "c.Writer must not be wrapped before commit")
+		_, headerKeyExists := c.Get("event_stream_headers_set")
+		assert.False(t, headerKeyExists)
+		assert.Empty(t, recorder.Header().Get("Content-Type"))
+		assert.Empty(t, recorder.Header().Get("Transfer-Encoding"))
+		assert.Empty(t, recorder.Header().Get("X-Accel-Buffering"))
+		assert.Empty(t, recorder.Header().Get("X-Reasoning-Included"))
+		assert.Empty(t, recorder.Header().Get("X-Codex-Turn-State"))
+		assert.Empty(t, recorder.Body.String())
+	})
+
+	t.Run("commit sets codex and SSE headers once and wraps writer", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Reasoning-Included": []string{"true"},
+				"X-Codex-Turn-State":   []string{"turn-2"},
+			},
+			Body: io.NopCloser(strings.NewReader("data: first\n\ndata: second\n\ndata: [DONE]\n\n")),
+		}
+		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
+
+		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+			sr.CommitHeaders()
+			sr.CommitHeaders() // idempotent
+			require.NoError(t, StringData(c, data))
+		}, WithDeferEventStreamHeaders())
+
+		assert.True(t, c.Writer.Written())
+		_, wrapped := c.Writer.(*streamResponseWriter)
+		assert.True(t, wrapped)
+		assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+		assert.Equal(t, "chunked", recorder.Header().Get("Transfer-Encoding"))
+		assert.Equal(t, "no", recorder.Header().Get("X-Accel-Buffering"))
+		assert.Equal(t, []string{"true"}, recorder.Header().Values("X-Reasoning-Included"))
+		assert.Equal(t, []string{"turn-2"}, recorder.Header().Values("X-Codex-Turn-State"))
+		assert.Equal(t, "data: first\n\ndata: second\n\n", recorder.Body.String())
+	})
+}

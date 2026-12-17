@@ -247,3 +247,104 @@ describe('channel form same-channel retry', () => {
     expect(result.success).toBe(true)
   })
 })
+
+describe('channel form responses stream pre-output retry', () => {
+  test('new channel starts disabled and omits responses pre-output retry fields', () => {
+    expect(
+      CHANNEL_FORM_DEFAULT_VALUES.responses_stream_pre_output_retry_enabled
+    ).toBe(false)
+    expect(
+      CHANNEL_FORM_DEFAULT_VALUES.responses_stream_pre_output_retry_keywords
+    ).toEqual([])
+
+    const saved = savedSetting(validForm())
+    expect(saved).not.toHaveProperty(
+      'responses_stream_pre_output_retry_enabled'
+    )
+    expect(saved).not.toHaveProperty(
+      'responses_stream_pre_output_retry_keywords'
+    )
+  })
+
+  test('disabled switch omits stored keywords', () => {
+    const saved = savedSetting(
+      validForm({
+        responses_stream_pre_output_retry_enabled: false,
+        responses_stream_pre_output_retry_keywords: ['rate_limit_exceeded'],
+      })
+    )
+
+    expect(saved).not.toHaveProperty(
+      'responses_stream_pre_output_retry_enabled'
+    )
+    expect(saved).not.toHaveProperty(
+      'responses_stream_pre_output_retry_keywords'
+    )
+  })
+
+  test('enabled switch preserves comma-containing keywords and normalizes duplicates on round-trip', () => {
+    const loaded = transformChannelToFormDefaults(
+      channelWithSetting(
+        JSON.stringify({
+          responses_stream_pre_output_retry_enabled: true,
+          responses_stream_pre_output_retry_keywords: [
+            '  Upstream rate limit exceeded, please retry later  ',
+            'rate_limit_exceeded',
+            'rate_limit_exceeded',
+            '   ',
+          ],
+        })
+      )
+    )
+
+    expect(loaded.responses_stream_pre_output_retry_enabled).toBe(true)
+    expect(loaded.responses_stream_pre_output_retry_keywords).toEqual([
+      'Upstream rate limit exceeded, please retry later',
+      'rate_limit_exceeded',
+    ])
+
+    const saved = savedSetting(loaded)
+    expect(saved.responses_stream_pre_output_retry_enabled).toBe(true)
+    expect(saved.responses_stream_pre_output_retry_keywords).toEqual([
+      'Upstream rate limit exceeded, please retry later',
+      'rate_limit_exceeded',
+    ])
+  })
+
+  test('enabled switch with empty keywords saves flag without keywords property', () => {
+    const saved = savedSetting(
+      validForm({
+        responses_stream_pre_output_retry_enabled: true,
+        responses_stream_pre_output_retry_keywords: [],
+      })
+    )
+
+    expect(saved.responses_stream_pre_output_retry_enabled).toBe(true)
+    expect(saved).not.toHaveProperty(
+      'responses_stream_pre_output_retry_keywords'
+    )
+  })
+
+  test('rejects more than 64 keywords or keywords exceeding 512 bytes when enabled', () => {
+    const tooMany = Array.from({ length: 65 }, (_, idx) => `err-${idx}`)
+    expect(
+      issuesAt(
+        validForm({
+          responses_stream_pre_output_retry_enabled: true,
+          responses_stream_pre_output_retry_keywords: tooMany,
+        }),
+        'responses_stream_pre_output_retry_keywords'
+      )
+    ).toEqual(['At most 64 error keywords are allowed'])
+
+    expect(
+      issuesAt(
+        validForm({
+          responses_stream_pre_output_retry_enabled: true,
+          responses_stream_pre_output_retry_keywords: ['a'.repeat(513)],
+        }),
+        'responses_stream_pre_output_retry_keywords'
+      )
+    ).toEqual(['Each error keyword must not exceed 512 bytes'])
+  })
+})

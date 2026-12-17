@@ -186,6 +186,7 @@ import {
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { ModelMappingEditor } from '../model-mapping-editor'
+import { ResponsesStreamRetryKeywordsInput } from '../responses-stream-retry-keywords-input'
 import {
   ChannelAdvancedSection,
   ChannelApiAccessSection,
@@ -293,6 +294,8 @@ const SENSITIVE_FORM_FIELDS = [
   'retry_times',
   'retry_status_codes',
   'retry_interval_ms',
+  'responses_stream_pre_output_retry_enabled',
+  'responses_stream_pre_output_retry_keywords',
   'pass_through_body_enabled',
   'client_disconnect_drain_enabled',
   'system_prompt',
@@ -358,6 +361,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     (values.http2_connection_shards != null &&
       values.http2_connection_shards > 1) ||
     (values.retry_times != null && values.retry_times > 0) ||
+    values.responses_stream_pre_output_retry_enabled ||
     values.claude_beta_query ||
     values.upstream_model_update_check_enabled ||
     values.upstream_model_update_auto_sync_enabled ||
@@ -4807,6 +4811,75 @@ export function ChannelMutateDrawer({
                                 />
                               </div>
                             )}
+
+                            <div className='divide-y rounded-lg border'>
+                              <FormField
+                                control={form.control}
+                                name='responses_stream_pre_output_retry_enabled'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
+                                    <div className='space-y-0.5'>
+                                      <FormLabel>
+                                        {t(
+                                          'Responses Stream Pre-Output Error Retry'
+                                        )}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'For native /v1/responses streams on this channel, buffer pre-output events before sending SSE headers. Automatically retries abnormal empty-stream EOFs and in-stream errors matching any keyword below using same-channel and cross-channel retry settings.'
+                                        )}
+                                      </FormDescription>
+                                    </div>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value === true}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              {form.watch(
+                                'responses_stream_pre_output_retry_enabled'
+                              ) && (
+                                <div className='space-y-3 px-4 py-3'>
+                                  {form.watch('stream_prelude_enabled') && (
+                                    <Alert>
+                                      <AlertCircle className='size-4' />
+                                      <AlertDescription>
+                                        {t(
+                                          'Stream Fake First Token is enabled on this channel, so pre-output buffering will automatically degrade to direct pass-through.'
+                                        )}
+                                      </AlertDescription>
+                                    </Alert>
+                                  )}
+                                  <FormField
+                                    control={form.control}
+                                    name='responses_stream_pre_output_retry_keywords'
+                                    render={({ field }) => (
+                                      <FormItem>
+                                        <FormLabel>
+                                          {t('Error Match Keywords')}
+                                        </FormLabel>
+                                        <FormControl>
+                                          <ResponsesStreamRetryKeywordsInput
+                                            value={field.value ?? []}
+                                            onChange={field.onChange}
+                                          />
+                                        </FormControl>
+                                        <FormDescription>
+                                          {t(
+                                            'Press Enter or click Add to add a substring, or paste multiple lines at once. Matches structured error message, code, type, or incomplete reason case-insensitively while preserving commas inside phrases.'
+                                          )}
+                                        </FormDescription>
+                                        <FormMessage />
+                                      </FormItem>
+                                    )}
+                                  />
+                                </div>
+                              )}
+                            </div>
 
                             <FormField
                               control={form.control}

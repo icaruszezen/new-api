@@ -92,6 +92,19 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	imageCommitted := false
 	var firstTokenScan responsesFirstTokenScan
 
+	bufferPreOutput := info != nil && info.ShouldBufferResponsesStreamPreOutput(c)
+	committed := !bufferPreOutput
+	var (
+		buffered      []bufferedResponsesEvent
+		bufferedBytes int
+		preCommitErr  *types.NewAPIError
+	)
+
+	var scannerOpts []helper.StreamScannerOption
+	if bufferPreOutput {
+		scannerOpts = append(scannerOpts, helper.WithDeferEventStreamHeaders())
+	}
+
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
@@ -102,6 +115,31 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		outboundData := data
+		if !committed {
+			if isResponsesPreOutputErrorEvent(&streamResponse) {
+				preCommitErr = buildResponsesPreOutputStreamError(data, &streamResponse, info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords)
+				sr.Stop(preCommitErr)
+				return
+			}
+			if isResponsesPreludeEvent(data, &streamResponse) &&
+				len(buffered) < maxResponsesPreOutputBufferedEvents &&
+				bufferedBytes+len(outboundData) <= maxResponsesPreOutputBufferedBytes {
+				observeResponsesFirstTokenEvent(&firstTokenScan, &streamResponse)
+				buffered = append(buffered, bufferedResponsesEvent{
+					resp: streamResponse,
+					data: outboundData,
+				})
+				bufferedBytes += len(outboundData)
+				return
+			}
+			committed = true
+			sr.CommitHeaders()
+			for _, item := range buffered {
+				_ = helper.ResponseChunkData(c, item.resp, item.data)
+			}
+			buffered = nil
+			bufferedBytes = 0
+		}
 		observeResponsesFirstTokenEvent(&firstTokenScan, &streamResponse)
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
@@ -177,7 +215,31 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		sr.Done()
-	})
+	}, scannerOpts...)
+
+	if !committed {
+		resetResponsesUsage(usage)
+		imageCounter.Reset()
+		if preCommitErr != nil {
+			return usage, preCommitErr
+		}
+		clientGone := (c != nil && c.Request != nil && c.Request.Context().Err() != nil) ||
+			(info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone)
+		if clientGone {
+			return usage, nil
+		}
+		if !firstTokenScan.sawTrueCompleted {
+			var (
+				endReason relaycommon.StreamEndReason
+				endErr    error
+			)
+			if info != nil && info.StreamStatus != nil {
+				endReason = info.StreamStatus.UpstreamEndReason()
+				endErr = info.StreamStatus.EndError
+			}
+			return usage, buildResponsesPreOutputEOFError(endReason, endErr)
+		}
+	}
 
 	upstreamCompletion := usage.CompletionTokens
 	estimatedCompletion := 0

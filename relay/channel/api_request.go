@@ -519,7 +519,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 
 	var stopPinger context.CancelFunc
 	var pingerDone <-chan struct{}
-	if info.IsStream && !info.ImageUpstreamStreamSynthesize {
+	if info.IsStream && !info.ImageUpstreamStreamSynthesize && !info.ShouldBufferResponsesStreamPreOutput(c) {
 		helper.SetEventStreamHeaders(c)
 		// 处理流式请求的 ping 保活
 		generalSettings := operation_setting.GetGeneralSetting()

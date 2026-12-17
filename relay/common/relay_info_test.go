@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -332,4 +333,157 @@ func TestDeleteJSONMemberRemovesEveryCopy(t *testing.T) {
 			assert.Equal(t, tt.want, string(out))
 		})
 	}
+}
+
+func TestRelayInfoShouldBufferResponsesStreamPreOutput(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newBaseInfo := func() *RelayInfo {
+		return &RelayInfo{
+			IsStream:        true,
+			RelayMode:       relayconstant.RelayModeResponses,
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "gpt-5.1",
+			ChannelMeta: &ChannelMeta{
+				ApiType: constant.APITypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled: true,
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name    string
+		setup   func(*RelayInfo, *gin.Context)
+		wantBuf bool
+	}{
+		{
+			name:    "native openai responses stream enabled",
+			setup:   func(*RelayInfo, *gin.Context) {},
+			wantBuf: true,
+		},
+		{
+			name: "disabled by default",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ChannelSetting.ResponsesStreamPreOutputRetryEnabled = false
+			},
+			wantBuf: false,
+		},
+		{
+			name: "non-stream disabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.IsStream = false
+			},
+			wantBuf: false,
+		},
+		{
+			name: "compact mode disabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.RelayMode = relayconstant.RelayModeResponsesCompact
+			},
+			wantBuf: false,
+		},
+		{
+			name: "converted upstream format disabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.FinalRequestRelayFormat = types.RelayFormatOpenAI
+			},
+			wantBuf: false,
+		},
+		{
+			name: "stream_prelude_enabled degrades to pass-through",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ChannelSetting.StreamPreludeEnabled = true
+			},
+			wantBuf: false,
+		},
+		{
+			name: "already written response degrades to pass-through",
+			setup: func(_ *RelayInfo, c *gin.Context) {
+				_, _ = c.Writer.WriteString("data: partial\n\n")
+			},
+			wantBuf: false,
+		},
+		{
+			name: "anthropic adaptor disabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeAnthropic
+			},
+			wantBuf: false,
+		},
+		{
+			name: "codex adaptor enabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeCodex
+			},
+			wantBuf: true,
+		},
+		{
+			name: "advanced custom native route enabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeAdvancedCustom
+				info.ChannelOtherSettings.AdvancedCustom = &dto.AdvancedCustomConfig{
+					Routes: []dto.AdvancedCustomRoute{
+						{IncomingPath: "/v1/responses", UpstreamPath: "/v1/responses", Converter: "none"},
+					},
+				}
+			},
+			wantBuf: true,
+		},
+		{
+			name: "advanced custom converted route disabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeAdvancedCustom
+				info.ChannelOtherSettings.AdvancedCustom = &dto.AdvancedCustomConfig{
+					Routes: []dto.AdvancedCustomRoute{
+						{IncomingPath: "/v1/responses", UpstreamPath: "/v1/chat/completions", Converter: "openai_responses_to_openai_chat_completions"},
+					},
+				}
+			},
+			wantBuf: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			info := newBaseInfo()
+			tt.setup(info, c)
+			assert.Equal(t, tt.wantBuf, info.ShouldBufferResponsesStreamPreOutput(c))
+		})
+	}
+}
+
+func TestRelayInfoRestoreAttemptStateResetsStreamAndToolTracking(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+
+	info := GenRelayInfoResponses(c, &dto.OpenAIResponsesRequest{
+		Model: "gpt-5.1",
+		Tools: json.RawMessage(`[{"type":"web_search_preview","search_context_size":"high"}]`),
+	})
+	state := info.SaveAttemptState()
+
+	info.SetFirstResponseTime()
+	info.ReceivedResponseCount = 3
+	info.SendResponseCount = 2
+	info.StreamStatus = NewStreamStatus()
+	info.StreamStatus.SetEndReason(StreamEndReasonEOF, nil)
+	info.FirstTokenErrorHandled = true
+	info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+	require.Equal(t, 1, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+
+	info.RestoreAttemptState(state)
+
+	assert.True(t, info.IsFirstResponsePending())
+	assert.Zero(t, info.ReceivedResponseCount)
+	assert.Zero(t, info.SendResponseCount)
+	assert.Nil(t, info.StreamStatus)
+	assert.False(t, info.FirstTokenErrorHandled)
+	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearchPreview)
+	assert.Zero(t, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+	assert.Equal(t, "high", info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].SearchContextSize)
 }

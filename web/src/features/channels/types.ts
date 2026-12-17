@@ -103,6 +103,8 @@ export interface ChannelSettings {
   retry_times?: number
   retry_status_codes?: string
   retry_interval_ms?: number
+  responses_stream_pre_output_retry_enabled?: boolean
+  responses_stream_pre_output_retry_keywords?: string[]
 }
 
 export interface ChannelOtherSettings {

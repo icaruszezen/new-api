@@ -85,6 +85,23 @@ export const MAX_CHANNEL_RETRY_TIMES = 10
 export const MAX_CHANNEL_RETRY_INTERVAL_MS = 60000
 export const DEFAULT_CHANNEL_RETRY_STATUS_CODES = '429,503'
 export const DEFAULT_CHANNEL_RETRY_INTERVAL_MS = 200
+export const MAX_RESPONSES_STREAM_RETRY_KEYWORDS = 64
+export const MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH = 512
+
+export function normalizeResponsesStreamRetryKeywords(
+  keywords: readonly string[] | undefined | null
+): string[] {
+  if (!keywords || keywords.length === 0) return []
+  const normalized: string[] = []
+  const seen = new Set<string>()
+  for (const item of keywords) {
+    const trimmed = item.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    normalized.push(trimmed)
+  }
+  return normalized
+}
 
 export function normalizeHttpProtocol(
   value: string | undefined | null
@@ -288,6 +305,8 @@ export const channelFormSchema = z
     retry_times: z.number().nullish(),
     retry_status_codes: z.string().optional(),
     retry_interval_ms: z.number().nullish(),
+    responses_stream_pre_output_retry_enabled: z.boolean().optional(),
+    responses_stream_pre_output_retry_keywords: z.array(z.string()).optional(),
     // Type-specific settings (stored in settings JSON)
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
     vertex_key_type: z.enum(['json', 'api_key']).optional(), // Vertex AI specific
@@ -540,6 +559,37 @@ export const channelFormSchema = z
       }
     }
 
+    if (data.responses_stream_pre_output_retry_enabled) {
+      const normalizedKeywords = normalizeResponsesStreamRetryKeywords(
+        data.responses_stream_pre_output_retry_keywords
+      )
+      if (normalizedKeywords.length > MAX_RESPONSES_STREAM_RETRY_KEYWORDS) {
+        addRequiredIssue(
+          ctx,
+          'responses_stream_pre_output_retry_keywords',
+          i18next.t('At most {{max}} error keywords are allowed', {
+            max: MAX_RESPONSES_STREAM_RETRY_KEYWORDS,
+          })
+        )
+      }
+      const encoder = new TextEncoder()
+      if (
+        normalizedKeywords.some(
+          (keyword) =>
+            encoder.encode(keyword).length >
+            MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH
+        )
+      ) {
+        addRequiredIssue(
+          ctx,
+          'responses_stream_pre_output_retry_keywords',
+          i18next.t('Each error keyword must not exceed {{max}} bytes', {
+            max: MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH,
+          })
+        )
+      }
+    }
+
     const protocol = normalizeHttpProtocol(data.http_protocol)
     const shards = data.http2_connection_shards ?? 1
     if (shards < 1 || shards > MAX_HTTP2_CONNECTION_SHARDS) {
@@ -613,6 +663,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   retry_times: undefined,
   retry_status_codes: DEFAULT_CHANNEL_RETRY_STATUS_CODES,
   retry_interval_ms: DEFAULT_CHANNEL_RETRY_INTERVAL_MS,
+  responses_stream_pre_output_retry_enabled: false,
+  responses_stream_pre_output_retry_keywords: [],
   // Type-specific settings
   is_enterprise_account: false,
   vertex_key_type: 'json',
@@ -667,6 +719,8 @@ export function transformChannelToFormDefaults(
     retry_times: undefined as number | undefined,
     retry_status_codes: DEFAULT_CHANNEL_RETRY_STATUS_CODES,
     retry_interval_ms: DEFAULT_CHANNEL_RETRY_INTERVAL_MS,
+    responses_stream_pre_output_retry_enabled: false,
+    responses_stream_pre_output_retry_keywords: [] as string[],
   }
 
   if (channel.setting) {
@@ -736,6 +790,17 @@ export function transformChannelToFormDefaults(
           typeof parsed.retry_interval_ms === 'number'
             ? parsed.retry_interval_ms
             : DEFAULT_CHANNEL_RETRY_INTERVAL_MS,
+        responses_stream_pre_output_retry_enabled:
+          parsed.responses_stream_pre_output_retry_enabled === true,
+        responses_stream_pre_output_retry_keywords: Array.isArray(
+          parsed.responses_stream_pre_output_retry_keywords
+        )
+          ? normalizeResponsesStreamRetryKeywords(
+              parsed.responses_stream_pre_output_retry_keywords.filter(
+                (item: unknown): item is string => typeof item === 'string'
+              )
+            )
+          : [],
       }
     } catch (error) {
       // eslint-disable-next-line no-console
@@ -849,6 +914,14 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   // Status codes and interval only matter while the channel retries; omitted
   // fields fall back to the backend defaults (429,503 and 200 ms).
   const retryEnabled = (formData.retry_times ?? 0) > 0
+  const responsesPreOutputRetryEnabled =
+    formData.responses_stream_pre_output_retry_enabled === true
+  const normalizedResponsesPreOutputRetryKeywords =
+    responsesPreOutputRetryEnabled
+      ? normalizeResponsesStreamRetryKeywords(
+          formData.responses_stream_pre_output_retry_keywords
+        )
+      : []
   const settingObj: Record<string, unknown> = {
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
@@ -895,6 +968,14 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     retry_interval_ms: retryEnabled
       ? (formData.retry_interval_ms ?? undefined)
       : undefined,
+    responses_stream_pre_output_retry_enabled: responsesPreOutputRetryEnabled
+      ? true
+      : undefined,
+    responses_stream_pre_output_retry_keywords:
+      responsesPreOutputRetryEnabled &&
+      normalizedResponsesPreOutputRetryKeywords.length > 0
+        ? normalizedResponsesPreOutputRetryKeywords
+        : undefined,
   }
 
   const protocol = normalizeHttpProtocol(formData.http_protocol)

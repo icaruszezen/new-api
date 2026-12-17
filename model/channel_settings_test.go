@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -61,6 +62,78 @@ func TestChannelValidateSettingsChannelRetry(t *testing.T) {
 		{name: "retry_interval_ms at the maximum", setting: dto.ChannelSettings{RetryTimes: 1, RetryIntervalMs: intPtr(60000)}},
 		{name: "retry_interval_ms above the maximum", setting: dto.ChannelSettings{RetryTimes: 1, RetryIntervalMs: intPtr(60001)}, wantErr: "retry_interval_ms must be between 0 and 60000"},
 		{name: "retry_interval_ms negative", setting: dto.ChannelSettings{RetryTimes: 1, RetryIntervalMs: intPtr(-1)}, wantErr: "retry_interval_ms must be between 0 and 60000"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			channel := &Channel{}
+			channel.SetSetting(tt.setting)
+			err := channel.ValidateSettings()
+			if tt.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tt.wantErr)
+		})
+	}
+}
+
+func TestChannelValidateSettingsResponsesStreamPreOutputRetry(t *testing.T) {
+	tooManyKeywords := make([]string, dto.MaxResponsesStreamRetryKeywords+1)
+	for i := range tooManyKeywords {
+		tooManyKeywords[i] = "err"
+	}
+
+	tests := []struct {
+		name    string
+		setting dto.ChannelSettings
+		wantErr string
+	}{
+		{
+			name:    "disabled by default",
+			setting: dto.ChannelSettings{},
+		},
+		{
+			name: "enabled with empty keywords allows empty EOF retry",
+			setting: dto.ChannelSettings{
+				ResponsesStreamPreOutputRetryEnabled: true,
+			},
+		},
+		{
+			name: "enabled with comma-containing error substrings",
+			setting: dto.ChannelSettings{
+				ResponsesStreamPreOutputRetryEnabled: true,
+				ResponsesStreamPreOutputRetryKeywords: []string{
+					"Upstream rate limit exceeded, please retry later",
+					"rate_limit_exceeded",
+				},
+			},
+		},
+		{
+			name: "more than 64 keywords rejected",
+			setting: dto.ChannelSettings{
+				ResponsesStreamPreOutputRetryEnabled:  true,
+				ResponsesStreamPreOutputRetryKeywords: tooManyKeywords,
+			},
+			wantErr: "responses_stream_pre_output_retry_keywords must not exceed 64 items",
+		},
+		{
+			name: "keyword exceeding 512 bytes rejected",
+			setting: dto.ChannelSettings{
+				ResponsesStreamPreOutputRetryEnabled:  true,
+				ResponsesStreamPreOutputRetryKeywords: []string{strings.Repeat("a", dto.MaxResponsesStreamRetryKeywordLength+1)},
+			},
+			wantErr: "responses_stream_pre_output_retry_keywords item exceeds 512 bytes",
+		},
+		{
+			name: "whitespace-only keyword rejected",
+			setting: dto.ChannelSettings{
+				ResponsesStreamPreOutputRetryEnabled:  true,
+				ResponsesStreamPreOutputRetryKeywords: []string{"rate limit", "   "},
+			},
+			wantErr: "responses_stream_pre_output_retry_keywords must not contain empty items",
+		},
 	}
 
 	for _, tt := range tests {

@@ -93,6 +93,7 @@ type NewAPIError struct {
 	Err            error
 	RelayError     any
 	skipRetry      bool
+	forceRetry     bool
 	recordErrorLog *bool
 	errorType      ErrorType
 	errorCode      ErrorCode
@@ -507,9 +508,28 @@ func IsSkipRetryError(err *NewAPIError) bool {
 	return err.skipRetry
 }
 
+// IsForceRetryError reports whether err was explicitly matched by a channel's
+// retry rule (such as pre-output stream error keyword / empty-EOF retry) and
+// should bypass HTTP status-code whitelist filtering.
+func IsForceRetryError(err *NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.forceRetry && !err.skipRetry
+}
+
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.skipRetry = true
+	}
+}
+
+// ErrOptionWithForceRetry marks an upstream error as eligible for same-channel
+// and cross-channel retry regardless of status-code whitelists, while still
+// honoring retry counts, writer state, client disconnect, and auto-ban.
+func ErrOptionWithForceRetry() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.forceRetry = true
 	}
 }
 

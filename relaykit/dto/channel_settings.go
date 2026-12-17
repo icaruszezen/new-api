@@ -53,6 +53,13 @@ type ChannelSettings struct {
 	// RetryIntervalMs is the wait before each same-channel retry. nil means
 	// 200ms; an explicit 0 retries immediately.
 	RetryIntervalMs *int `json:"retry_interval_ms,omitempty"`
+	// ResponsesStreamPreOutputRetryEnabled buffers pre-output SSE events on
+	// native /v1/responses streams so matched in-stream errors and abnormal
+	// pre-output EOFs can retry before writing to the client. Default false.
+	ResponsesStreamPreOutputRetryEnabled bool `json:"responses_stream_pre_output_retry_enabled,omitempty"`
+	// ResponsesStreamPreOutputRetryKeywords lists case-insensitive error
+	// substrings that trigger pre-output stream retry when enabled.
+	ResponsesStreamPreOutputRetryKeywords []string `json:"responses_stream_pre_output_retry_keywords,omitempty"`
 }
 
 const (
@@ -63,11 +70,59 @@ const (
 
 // Bounds and defaults of the same-channel retry settings.
 const (
-	MaxChannelRetryTimes           = 10
-	MaxChannelRetryIntervalMs      = 60000
-	DefaultChannelRetryStatusCodes = "429,503"
-	DefaultChannelRetryIntervalMs  = 200
+	MaxChannelRetryTimes                 = 10
+	MaxChannelRetryIntervalMs            = 60000
+	DefaultChannelRetryStatusCodes       = "429,503"
+	DefaultChannelRetryIntervalMs        = 200
+	MaxResponsesStreamRetryKeywords      = 64
+	MaxResponsesStreamRetryKeywordLength = 512
 )
+
+// NormalizeResponsesStreamPreOutputRetryKeywords trims whitespace, drops empty
+// entries, and deduplicates exact trimmed keywords while preserving order.
+func NormalizeResponsesStreamPreOutputRetryKeywords(keywords []string) []string {
+	if len(keywords) == 0 {
+		return nil
+	}
+	normalized := make([]string, 0, len(keywords))
+	seen := make(map[string]struct{}, len(keywords))
+	for _, keyword := range keywords {
+		trimmed := strings.TrimSpace(keyword)
+		if trimmed == "" {
+			continue
+		}
+		if _, exists := seen[trimmed]; exists {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		normalized = append(normalized, trimmed)
+	}
+	if len(normalized) == 0 {
+		return nil
+	}
+	return normalized
+}
+
+// ValidateResponsesStreamPreOutputRetry validates save-time keyword limits for
+// per-channel /v1/responses pre-output stream error retry settings.
+func (s *ChannelSettings) ValidateResponsesStreamPreOutputRetry() error {
+	if s == nil {
+		return nil
+	}
+	if len(s.ResponsesStreamPreOutputRetryKeywords) > MaxResponsesStreamRetryKeywords {
+		return fmt.Errorf("responses_stream_pre_output_retry_keywords must not exceed %d items", MaxResponsesStreamRetryKeywords)
+	}
+	for _, keyword := range s.ResponsesStreamPreOutputRetryKeywords {
+		trimmed := strings.TrimSpace(keyword)
+		if trimmed == "" {
+			return fmt.Errorf("responses_stream_pre_output_retry_keywords must not contain empty items")
+		}
+		if len(trimmed) > MaxResponsesStreamRetryKeywordLength {
+			return fmt.Errorf("responses_stream_pre_output_retry_keywords item exceeds %d bytes", MaxResponsesStreamRetryKeywordLength)
+		}
+	}
+	return nil
+}
 
 // DrainOnClientDisconnect reports whether this channel keeps reading the
 // upstream after the client disconnects, honoring the legacy Responses-only key.

@@ -105,10 +105,11 @@ describe('next model square card', () => {
     expect(screen.queryByText('Cached input')).toBeNull()
   })
 
-  test('shows peak/off-peak and tiered badges for dynamic time-based models', () => {
+  test('places peak/off-peak and tiered badges together in the footer so the model name stays unobstructed', () => {
     render(
       <ModelCard
         model={makeModel({
+          model_name: 'claude-opus-4-6',
           billing_mode: 'tiered_expr',
           billing_expr:
             '(len <= 200000 ? tier("standard", p * 3 + c * 15) : tier("long", p * 6 + c * 30)) * (hour("Asia/Shanghai") >= 21 || hour("Asia/Shanghai") < 6 ? 0.5 : 1)',
@@ -122,7 +123,16 @@ describe('next model square card', () => {
       />
     )
 
-    expect(screen.getByText('Peak/Off-peak')).toBeInTheDocument()
-    expect(screen.getByText('Tiered')).toBeInTheDocument()
+    const header = document.querySelector('[data-slot="model-card-header"]')
+    const footer = document.querySelector('[data-slot="model-card-footer"]')
+    const peakBadge = screen.getByText('Peak/Off-peak')
+    const tieredBadge = screen.getByText('Tiered')
+
+    expect(header).toBeTruthy()
+    expect(footer).toBeTruthy()
+    expect(header).not.toContainElement(peakBadge)
+    expect(header).not.toContainElement(tieredBadge)
+    expect(footer).toContainElement(peakBadge)
+    expect(footer).toContainElement(tieredBadge)
   })
 })

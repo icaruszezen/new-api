@@ -83,8 +83,6 @@ export function ModelCard(props: ModelCardProps) {
 
   const showPeakOffPeak = pricing.timePricing.hasTimePricing
   const showTiered = pricing.kind === 'token' && pricing.isMultiTier
-  const showHeaderTiered = showTiered && !showPeakOffPeak
-  const showFooterTiered = showTiered && showPeakOffPeak
 
   return (
     <article
@@ -105,7 +103,10 @@ export function ModelCard(props: ModelCardProps) {
         className='absolute inset-0 z-0 cursor-pointer rounded-[14px] focus-visible:ring-2 focus-visible:ring-teal-500/60 focus-visible:outline-none'
       />
 
-      <div className='pointer-events-none flex items-center justify-between gap-2'>
+      <div
+        data-slot='model-card-header'
+        className='pointer-events-none flex items-center justify-between gap-2'
+      >
         <div className='flex min-w-0 flex-1 items-center gap-2'>
           <span
             aria-hidden='true'
@@ -121,31 +122,12 @@ export function ModelCard(props: ModelCardProps) {
           </h2>
         </div>
 
-        <div className='flex shrink-0 items-center gap-1'>
-          {showPeakOffPeak ? (
-            <span
-              data-slot='peak-off-peak-badge'
-              className='inline-flex items-center gap-0.5 rounded-[6px] border border-amber-500/25 bg-amber-500/12 px-1.5 py-[3px] text-[10.5px] leading-none font-medium text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/15 dark:text-amber-300'
-            >
-              <Clock aria-hidden='true' className='size-2.5 shrink-0' />
-              <span>{t('Peak/Off-peak')}</span>
-            </span>
-          ) : null}
-          {showHeaderTiered ? (
-            <span
-              data-slot='tiered-badge'
-              className='inline-flex items-center rounded-[6px] border border-sky-500/25 bg-sky-500/12 px-1.5 py-[3px] text-[10.5px] leading-none font-medium text-sky-700 dark:border-sky-400/25 dark:bg-sky-400/15 dark:text-sky-300'
-            >
-              {t('Tiered')}
-            </span>
-          ) : null}
-          <span
-            data-slot='model-ratio-pill'
-            className='inline-flex shrink-0 items-center rounded-[6px] bg-teal-500/12 px-2 py-[3px] font-mono text-[11.5px] leading-tight font-semibold text-teal-700 tabular-nums dark:bg-teal-400/15 dark:text-teal-300'
-          >
-            {pricing.displayRatio}x
-          </span>
-        </div>
+        <span
+          data-slot='model-ratio-pill'
+          className='inline-flex shrink-0 items-center rounded-[6px] bg-teal-500/12 px-2 py-[3px] font-mono text-[11.5px] leading-tight font-semibold text-teal-700 tabular-nums dark:bg-teal-400/15 dark:text-teal-300'
+        >
+          {pricing.displayRatio}x
+        </span>
       </div>
 
       <div className='pointer-events-none mt-3.5'>
@@ -186,8 +168,11 @@ export function ModelCard(props: ModelCardProps) {
         ) : null}
       </div>
 
-      <div className='mt-3.5 flex items-center justify-between gap-2'>
-        <div className='flex items-center gap-1.5'>
+      <div
+        data-slot='model-card-footer'
+        className='mt-3.5 flex items-center justify-between gap-2'
+      >
+        <div className='flex min-w-0 flex-wrap items-center gap-1.5'>
           <button
             type='button'
             onClick={() => {
@@ -220,10 +205,20 @@ export function ModelCard(props: ModelCardProps) {
             )}
           </button>
 
-          {showFooterTiered ? (
+          {showPeakOffPeak ? (
+            <span
+              data-slot='peak-off-peak-badge'
+              className='pointer-events-none inline-flex h-6 items-center gap-1 rounded-[6px] border border-amber-500/25 bg-amber-500/10 px-2 text-[11px] leading-none font-medium text-amber-700 dark:border-amber-400/25 dark:bg-amber-400/15 dark:text-amber-300'
+            >
+              <Clock aria-hidden='true' className='size-3 shrink-0' />
+              <span>{t('Peak/Off-peak')}</span>
+            </span>
+          ) : null}
+
+          {showTiered ? (
             <span
               data-slot='tiered-badge'
-              className='pointer-events-none inline-flex items-center rounded-[6px] border border-sky-500/25 bg-sky-500/10 px-1.5 py-[3px] text-[10.5px] leading-none font-medium text-sky-700 dark:border-sky-400/25 dark:bg-sky-400/15 dark:text-sky-300'
+              className='pointer-events-none inline-flex h-6 items-center rounded-[6px] border border-sky-500/25 bg-sky-500/10 px-2 text-[11px] leading-none font-medium text-sky-700 dark:border-sky-400/25 dark:bg-sky-400/15 dark:text-sky-300'
             >
               {t('Tiered')}
             </span>
@@ -232,7 +227,7 @@ export function ModelCard(props: ModelCardProps) {
 
         <ArrowRight
           aria-hidden='true'
-          className='text-muted-foreground/70 pointer-events-none size-4 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-teal-600 dark:group-hover:text-teal-300'
+          className='text-muted-foreground/70 pointer-events-none size-4 shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:text-teal-600 dark:group-hover:text-teal-300'
         />
       </div>
     </article>

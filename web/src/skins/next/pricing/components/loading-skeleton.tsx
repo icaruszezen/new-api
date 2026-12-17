@@ -18,37 +18,44 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Skeleton } from '@/components/ui/skeleton'
 
-const VENDOR_BLOCKS = ['vendor-a', 'vendor-b'] as const
-const VENDOR_ROWS = ['row-a', 'row-b', 'row-c'] as const
+const TAB_PLACEHOLDERS = ['t-1', 't-2', 't-3', 't-4', 't-5', 't-6'] as const
+const CARD_PLACEHOLDERS = ['c-1', 'c-2', 'c-3', 'c-4', 'c-5', 'c-6'] as const
 
 export function NextPricingSkeleton() {
   return (
-    <div className='pt-16 pb-20'>
-      <div className='mx-auto mb-10 flex max-w-2xl flex-col items-center gap-6'>
-        <Skeleton className='h-12 w-56' />
-        <Skeleton className='h-11 w-full rounded-xl' />
+    <div className='pt-12 pb-20 sm:pt-14'>
+      <div className='mx-auto mb-10 flex max-w-[540px] flex-col items-center gap-6'>
+        <Skeleton className='h-10 w-44 rounded-lg' />
+        <Skeleton className='h-11 w-full rounded-full' />
       </div>
-      <div className='space-y-8'>
-        {VENDOR_BLOCKS.map((blockId) => (
-          <div key={blockId} className='space-y-3'>
-            <div className='flex items-center gap-2'>
-              <Skeleton className='size-5 rounded-full' />
-              <Skeleton className='h-4 w-24' />
+
+      <div className='mb-6 flex items-center gap-2.5 overflow-hidden'>
+        {TAB_PLACEHOLDERS.map((tabId) => (
+          <Skeleton key={tabId} className='h-10 w-28 shrink-0 rounded-[10px]' />
+        ))}
+      </div>
+
+      <div className='grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'>
+        {CARD_PLACEHOLDERS.map((cardId) => (
+          <div
+            key={cardId}
+            className='border-border/70 bg-card/70 space-y-3.5 rounded-[14px] border p-4'
+          >
+            <div className='flex items-center justify-between gap-2'>
+              <div className='flex items-center gap-2'>
+                <Skeleton className='size-5 rounded-full' />
+                <Skeleton className='h-4 w-28' />
+              </div>
+              <Skeleton className='h-5 w-12 rounded-[6px]' />
             </div>
-            <div className='overflow-hidden rounded-xl border'>
-              {VENDOR_ROWS.map((rowId) => (
-                <div
-                  key={`${blockId}-${rowId}`}
-                  className='flex items-center justify-between gap-4 border-b px-4 py-4 last:border-b-0'
-                >
-                  <Skeleton className='h-4 w-36' />
-                  <div className='flex gap-8'>
-                    <Skeleton className='h-4 w-14' />
-                    <Skeleton className='h-4 w-14' />
-                    <Skeleton className='h-4 w-14' />
-                  </div>
-                </div>
-              ))}
+            <div className='grid grid-cols-3 gap-2'>
+              <Skeleton className='h-[62px] rounded-[8px]' />
+              <Skeleton className='h-[62px] rounded-[8px]' />
+              <Skeleton className='h-[62px] rounded-[8px]' />
+            </div>
+            <div className='flex items-center justify-between'>
+              <Skeleton className='h-7 w-16 rounded-[7px]' />
+              <Skeleton className='size-4 rounded' />
             </div>
           </div>
         ))}

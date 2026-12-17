@@ -73,6 +73,8 @@ export interface PricingSidebarProps {
   models: PricingModel[]
   hasActiveFilters: boolean
   onClearFilters: () => void
+  hideVendor?: boolean
+  hideHeader?: boolean
   className?: string
 }
 
@@ -247,30 +249,36 @@ export function PricingSidebar(props: PricingSidebarProps) {
 
   return (
     <aside className={cn('rounded-xl border p-3', props.className)}>
-      <div className='mb-2.5 flex items-center justify-between gap-2'>
-        <div>
-          <h2 className='text-foreground text-sm font-bold'>{t('Filter')}</h2>
-          <p className='text-muted-foreground mt-1 text-xs'>
-            {t('Refine models by provider, group, type, and tags.')}
-          </p>
-        </div>
-        <Button
-          type='button'
-          variant='ghost'
-          size='sm'
-          onClick={props.onClearFilters}
-          disabled={!props.hasActiveFilters}
-          className='h-7 gap-1.5 px-2 text-xs'
-        >
-          <RotateCcw className='size-3.5' />
-          {t('Reset')}
-        </Button>
-      </div>
+      {!props.hideHeader && (
+        <>
+          <div className='mb-2.5 flex items-center justify-between gap-2'>
+            <div>
+              <h2 className='text-foreground text-sm font-bold'>
+                {t('Filter')}
+              </h2>
+              <p className='text-muted-foreground mt-1 text-xs'>
+                {t('Refine models by provider, group, type, and tags.')}
+              </p>
+            </div>
+            <Button
+              type='button'
+              variant='ghost'
+              size='sm'
+              onClick={props.onClearFilters}
+              disabled={!props.hasActiveFilters}
+              className='h-7 gap-1.5 px-2 text-xs'
+            >
+              <RotateCcw className='size-3.5' />
+              {t('Reset')}
+            </Button>
+          </div>
 
-      {props.hasActiveFilters && (
-        <Badge variant='secondary' className='mb-3'>
-          {t('Filters active')}
-        </Badge>
+          {props.hasActiveFilters && (
+            <Badge variant='secondary' className='mb-3'>
+              {t('Filters active')}
+            </Badge>
+          )}
+        </>
       )}
 
       <div className='space-y-1'>
@@ -280,12 +288,14 @@ export function PricingSidebar(props: PricingSidebarProps) {
           options={groupOptions}
           onChange={props.onGroupChange}
         />
-        <FilterSection
-          title={t('All Vendors')}
-          value={props.vendorFilter}
-          options={vendorOptions}
-          onChange={props.onVendorChange}
-        />
+        {!props.hideVendor && (
+          <FilterSection
+            title={t('All Vendors')}
+            value={props.vendorFilter}
+            options={vendorOptions}
+            onChange={props.onVendorChange}
+          />
+        )}
         <FilterSection
           title={t('Model Tags')}
           value={props.tagFilter}

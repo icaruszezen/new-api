@@ -42,7 +42,7 @@ describe('groupModelsByVendor', () => {
     expect(groupModelsByVendor([])).toEqual([])
   })
 
-  test('puts models without a vendor name into Other', () => {
+  test('puts models without a vendor name into Other at the end', () => {
     const groups = groupModelsByVendor([
       model('orphan-a'),
       model('orphan-b', { vendor_id: 9 }),
@@ -57,35 +57,39 @@ describe('groupModelsByVendor', () => {
     ])
   })
 
-  test('pins OpenAI, Anthropic, Gemini and Grok first and keeps auto-route vendors later', () => {
+  test('orders featured vendors first, remaining vendors by count descending, and Other last', () => {
     const groups = groupModelsByVendor([
       model('local-model'),
-      model('kimi', { vendor_name: 'Moonshot', vendor_icon: 'Moonshot' }),
-      model('grok-4.6', { vendor_name: 'Grok', vendor_icon: 'Grok' }),
-      model('gemini-3-pro', { vendor_name: 'Gemini', vendor_icon: 'Google' }),
+      model('kimi-1', { vendor_name: 'Moonshot', vendor_icon: 'Moonshot' }),
+      model('mistral-1', { vendor_name: 'Mistral' }),
+      model('mistral-2', { vendor_name: 'Mistral' }),
+      model('grok-4', { vendor_name: 'Grok', vendor_icon: 'Grok' }),
+      model('llama-4', { vendor_name: 'Meta', vendor_icon: 'Meta' }),
+      model('qwen-3', { vendor_name: 'Qwen', vendor_icon: 'Qwen' }),
+      model('deepseek-r1', {
+        vendor_name: 'DeepSeek',
+        vendor_icon: 'DeepSeek',
+      }),
+      model('gemini-3-pro', { vendor_name: 'Google', vendor_icon: 'Google' }),
       model('claude-sonnet-4', {
         vendor_name: 'Anthropic',
-        vendor_icon: 'Claude',
-      }),
-      model('g5.5', {
-        vendor_name: '自动路由（GPT）',
-        vendor_icon: 'OpenAI',
-      }),
-      model('claude-alias', {
-        vendor_name: '自动路由（Claude）',
         vendor_icon: 'Claude',
       }),
       model('gpt-4o', { vendor_name: 'OpenAI', vendor_icon: 'OpenAI' }),
     ])
 
-    const ids = groups.map((group) => group.id)
-    expect(ids.slice(0, 4)).toEqual(['OpenAI', 'Anthropic', 'Gemini', 'Grok'])
-    expect(ids.at(-1)).toBe(OTHER_VENDOR_GROUP_ID)
-    expect(ids.slice(4, -1)).toEqual(
-      ['Moonshot', '自动路由（Claude）', '自动路由（GPT）'].sort((a, b) =>
-        a.localeCompare(b)
-      )
-    )
+    expect(groups.map((group) => group.id)).toEqual([
+      'OpenAI',
+      'Anthropic',
+      'Google',
+      'DeepSeek',
+      'Qwen',
+      'Meta',
+      'Grok',
+      'Mistral',
+      'Moonshot',
+      OTHER_VENDOR_GROUP_ID,
+    ])
   })
 
   test('keeps input order inside a vendor and fills a missing icon later', () => {

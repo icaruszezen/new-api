@@ -43,20 +43,10 @@ function makeMonitor(overrides: Partial<MonitorView> = {}): MonitorView {
 describe('channel monitoring metrics', () => {
   test('counts up as online, degraded and down as abnormal, and unknown in total only', () => {
     const monitors = [
-      makeMonitor({ id: '1', status: 'up', uptime: 99.8, avg_ttft_ms: 1000 }),
-      makeMonitor({
-        id: '2',
-        status: 'degraded',
-        uptime: 95.0,
-        avg_ttft_ms: 3000,
-      }),
-      makeMonitor({ id: '3', status: 'down', uptime: 60.0, avg_ttft_ms: 0 }),
-      makeMonitor({
-        id: '4',
-        status: 'unknown',
-        uptime: null,
-        avg_ttft_ms: 0,
-      }),
+      makeMonitor({ id: '1', status: 'up' }),
+      makeMonitor({ id: '2', status: 'degraded' }),
+      makeMonitor({ id: '3', status: 'down' }),
+      makeMonitor({ id: '4', status: 'unknown' }),
     ]
 
     const stats = computeChannelMonitoringStats(monitors)
@@ -64,48 +54,29 @@ describe('channel monitoring metrics', () => {
     expect(stats.total).toBe(4)
     expect(stats.online).toBe(1)
     expect(stats.abnormal).toBe(2)
-    expect(stats.avgSuccessRate).toBeCloseTo((99.8 + 95.0 + 60.0) / 3, 4)
-    expect(stats.avgFirstTokenMs).toBe(2000)
     expect(stats.onlineTone).toBe('degraded')
-    expect(stats.successRateTone).toBe('abnormal')
   })
 
-  test('returns healthy and stable tones when all sampled monitors are up with high uptime', () => {
+  test('returns healthy tone when all sampled monitors are up', () => {
     const stats = computeChannelMonitoringStats([
-      makeMonitor({ id: '1', status: 'up', uptime: 99.2, avg_ttft_ms: 800 }),
-      makeMonitor({ id: '2', status: 'up', uptime: 98.8, avg_ttft_ms: 1200 }),
+      makeMonitor({ id: '1', status: 'up' }),
+      makeMonitor({ id: '2', status: 'up' }),
     ])
 
     expect(stats.online).toBe(2)
     expect(stats.abnormal).toBe(0)
     expect(stats.onlineTone).toBe('healthy')
-    expect(stats.successRateTone).toBe('stable')
-    expect(stats.avgFirstTokenMs).toBe(1000)
   })
 
   test('returns down tone when no monitor is up and at least one is abnormal', () => {
     const stats = computeChannelMonitoringStats([
-      makeMonitor({ id: '1', status: 'down', uptime: 0, avg_ttft_ms: 0 }),
-      makeMonitor({
-        id: '2',
-        status: 'degraded',
-        uptime: 92,
-        avg_ttft_ms: 900,
-      }),
+      makeMonitor({ id: '1', status: 'down' }),
+      makeMonitor({ id: '2', status: 'degraded' }),
     ])
 
     expect(stats.online).toBe(0)
     expect(stats.abnormal).toBe(2)
     expect(stats.onlineTone).toBe('down')
-    expect(stats.avgSuccessRate).toBeCloseTo(46, 4)
-  })
-
-  test('returns fluctuating tone when average uptime is between 85 and 95 percent', () => {
-    const stats = computeChannelMonitoringStats([
-      makeMonitor({ id: '1', status: 'up', uptime: 91.5 }),
-    ])
-
-    expect(stats.successRateTone).toBe('fluctuating')
   })
 
   test('returns empty defaults when there are no monitors or no measured samples', () => {
@@ -114,19 +85,13 @@ describe('channel monitoring metrics', () => {
       total: 0,
       online: 0,
       abnormal: 0,
-      avgSuccessRate: null,
-      avgFirstTokenMs: null,
       onlineTone: 'empty',
-      successRateTone: 'empty',
     })
 
     const unknownOnly = computeChannelMonitoringStats([
-      makeMonitor({ status: 'unknown', uptime: null, avg_ttft_ms: 0 }),
+      makeMonitor({ status: 'unknown' }),
     ])
     expect(unknownOnly.onlineTone).toBe('empty')
-    expect(unknownOnly.successRateTone).toBe('empty')
-    expect(unknownOnly.avgSuccessRate).toBeNull()
-    expect(unknownOnly.avgFirstTokenMs).toBeNull()
   })
 
   test('identifies degraded and down monitors as abnormal', () => {

@@ -16,16 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { AlertTriangle, Check, Percent, Timer } from 'lucide-react'
+import { AlertTriangle, Check } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
-import type {
-  ChannelMonitoringStats,
-  OnlineSummaryTone,
-  SuccessRateSummaryTone,
-} from '../lib/metrics'
+import type { ChannelMonitoringStats, OnlineSummaryTone } from '../lib/metrics'
 
 export type StatsOverviewProps = {
   stats: ChannelMonitoringStats
@@ -76,45 +72,9 @@ function onlineBadgeStyle(tone: OnlineSummaryTone): {
   }
 }
 
-function successRateBadgeStyle(tone: SuccessRateSummaryTone): {
-  pillClass: string
-  valueClass: string
-  labelKey: string
-} {
-  switch (tone) {
-    case 'stable':
-      return {
-        pillClass: NEUTRAL_PILL_CLASS,
-        valueClass: 'text-teal-600 dark:text-teal-400',
-        labelKey: 'Stable',
-      }
-    case 'fluctuating':
-      return {
-        pillClass:
-          'bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300',
-        valueClass: 'text-amber-600 dark:text-amber-400',
-        labelKey: 'Minor fluctuation',
-      }
-    case 'abnormal':
-      return {
-        pillClass:
-          'bg-red-500/12 text-red-700 dark:bg-red-400/15 dark:text-red-300',
-        valueClass: 'text-red-600 dark:text-rose-400',
-        labelKey: 'Abnormal',
-      }
-    default:
-      return {
-        pillClass: NEUTRAL_PILL_CLASS,
-        valueClass: 'text-muted-foreground',
-        labelKey: 'No data',
-      }
-  }
-}
-
 export function StatsOverview(props: StatsOverviewProps) {
   const { t } = useTranslation()
   const onlineBadge = onlineBadgeStyle(props.stats.onlineTone)
-  const successBadge = successRateBadgeStyle(props.stats.successRateTone)
   const hasAnomalies = props.stats.abnormal > 0
   const anomalyUnit = props.stats.abnormal === 1 ? t('issue') : t('issues')
 
@@ -122,7 +82,7 @@ export function StatsOverview(props: StatsOverviewProps) {
     <section
       aria-label={t('Channel Monitoring')}
       data-slot='monitoring-stats-overview'
-      className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3.5 lg:grid-cols-4'
+      className='grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-3.5'
     >
       <div className={KPI_CARD_CLASS} data-slot='kpi-online-channels'>
         <div className='flex items-center justify-between gap-2'>
@@ -165,78 +125,6 @@ export function StatsOverview(props: StatsOverviewProps) {
           <span className='text-muted-foreground/80 text-[20px] leading-none font-semibold'>
             {props.stats.total}
           </span>
-        </div>
-      </div>
-
-      <div className={KPI_CARD_CLASS} data-slot='kpi-success-rate'>
-        <div className='flex items-center justify-between gap-2'>
-          <div className='flex min-w-0 items-center gap-2'>
-            <span
-              aria-hidden='true'
-              className='flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-teal-500/12 text-teal-600 dark:bg-teal-400/15 dark:text-teal-300'
-            >
-              <Percent className='size-3.5' strokeWidth={2.25} />
-            </span>
-            <span className='text-muted-foreground truncate text-xs font-medium'>
-              {t('Global avg. success rate')}
-            </span>
-          </div>
-          <span
-            className={cn(
-              'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] leading-tight font-medium',
-              successBadge.pillClass
-            )}
-          >
-            {t(successBadge.labelKey)}
-          </span>
-        </div>
-        <div className='mt-3 tabular-nums'>
-          <span
-            className={cn(
-              'text-[26px] leading-none font-bold tracking-tight',
-              successBadge.valueClass
-            )}
-          >
-            {props.stats.avgSuccessRate === null
-              ? '--'
-              : `${props.stats.avgSuccessRate.toFixed(2)}%`}
-          </span>
-        </div>
-      </div>
-
-      <div className={KPI_CARD_CLASS} data-slot='kpi-first-token'>
-        <div className='flex items-center justify-between gap-2'>
-          <div className='flex min-w-0 items-center gap-2'>
-            <span
-              aria-hidden='true'
-              className='flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-slate-500/10 text-slate-600 dark:bg-white/[0.07] dark:text-slate-300'
-            >
-              <Timer className='size-3.5' strokeWidth={2.25} />
-            </span>
-            <span className='text-muted-foreground truncate text-xs font-medium'>
-              {t('Avg. first token latency')}
-            </span>
-          </div>
-          <span
-            className={cn(
-              'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-[11px] leading-tight font-medium',
-              NEUTRAL_PILL_CLASS
-            )}
-          >
-            {t('Network average')}
-          </span>
-        </div>
-        <div className='mt-3 flex items-baseline gap-1 tabular-nums'>
-          <span className='text-foreground text-[26px] leading-none font-bold tracking-tight'>
-            {props.stats.avgFirstTokenMs === null
-              ? '--'
-              : props.stats.avgFirstTokenMs.toLocaleString()}
-          </span>
-          {props.stats.avgFirstTokenMs !== null ? (
-            <span className='text-muted-foreground text-sm font-medium'>
-              ms
-            </span>
-          ) : null}
         </div>
       </div>
 

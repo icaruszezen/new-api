@@ -24,10 +24,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import {
-  beatBarColor,
-  beatWindowSuccessRate,
-} from '@/features/channel-monitoring/lib/monitor-colors'
+import { beatBarColor } from '@/features/channel-monitoring/lib/monitor-colors'
 import {
   BEAT_STATUS_DOWN,
   BEAT_STATUS_SLOW,
@@ -89,7 +86,6 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
 
           const beat = slot.beat
           const color = beatBarColor(beat)
-          const windowRate = beatWindowSuccessRate(beat)
           const timeLabel =
             beat.ts > 0 ? dayjs.unix(beat.ts).format('MM-DD HH:mm') : ''
 
@@ -122,15 +118,6 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
                   {beat.ttft_ms > 0 ? (
                     <span className='text-background/75 tabular-nums'>
                       {t('First token')} {beat.ttft_ms} ms
-                    </span>
-                  ) : null}
-                  {beat.request_total &&
-                  beat.request_total > 0 &&
-                  windowRate !== null ? (
-                    <span className='text-background/75 tabular-nums'>
-                      {t('Success rate')} {windowRate.toFixed(1)}% (
-                      {(beat.request_up ?? 0) + (beat.request_slow ?? 0)}/
-                      {beat.request_total})
                     </span>
                   ) : null}
                 </TooltipContent>

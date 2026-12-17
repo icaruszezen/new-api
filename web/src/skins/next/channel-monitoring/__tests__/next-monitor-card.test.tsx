@@ -16,7 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import dayjs from 'dayjs'
 import { describe, expect, test, vi } from 'vitest'
 
 import {
@@ -113,5 +115,51 @@ describe('NextMonitorCard', () => {
     )
     expect(screen.getByText('0.00%')).toBeInTheDocument()
     expect(screen.getByText('Abnormal')).toBeInTheDocument()
+  })
+
+  test('shows status, timestamp, and first token latency on beat hover without request counts', async () => {
+    const user = userEvent.setup()
+    const ts = 1_700_000_000
+    const expectedTime = dayjs.unix(ts).format('MM-DD HH:mm')
+
+    const { container } = render(
+      <NextMonitorCard
+        monitor={makeMonitor({
+          beats: [
+            {
+              ts,
+              status: BEAT_STATUS_UP,
+              ttft_ms: 800,
+              request_total: 20,
+              request_up: 18,
+              request_slow: 0,
+              request_down: 2,
+            },
+          ],
+        })}
+        slots={5}
+      />
+    )
+
+    const cell = container.querySelector('[data-slot="beat-cell"]')
+    expect(cell).toBeInstanceOf(HTMLElement)
+    if (!(cell instanceof HTMLElement)) {
+      throw new Error('Expected beat cell element to be rendered')
+    }
+    await user.hover(cell)
+
+    const tooltip = await screen.findByText(expectedTime)
+    const tooltipContent = tooltip.closest('[data-slot="tooltip-content"]')
+    expect(tooltipContent).toBeInstanceOf(HTMLElement)
+    if (!(tooltipContent instanceof HTMLElement)) {
+      throw new Error('Expected tooltip content element to be rendered')
+    }
+    expect(within(tooltipContent).getByText('Normal')).toBeInTheDocument()
+    expect(
+      within(tooltipContent).getByText('First token 800 ms')
+    ).toBeInTheDocument()
+    expect(
+      within(tooltipContent).queryByText(/Success rate|18\/20/)
+    ).not.toBeInTheDocument()
   })
 })

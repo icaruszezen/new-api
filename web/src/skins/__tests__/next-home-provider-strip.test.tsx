@@ -21,11 +21,16 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { ProviderStrip } from '../next/home/components/provider-strip'
 
+const requestedIcons: string[] = []
+
 // `@lobehub/icons` cannot be resolved under vitest: it pulls in
 // `@lobehub/fluent-emoji`, whose ESM entry uses an unsupported directory
 // import. Only the external icon boundary is stubbed; the strip itself is real.
 vi.mock('@/lib/lobe-icon', () => ({
-  getLobeIcon: () => null,
+  getLobeIcon: (iconName: string) => {
+    requestedIcons.push(iconName)
+    return null
+  },
 }))
 
 // jsdom has no IntersectionObserver, and the scroll-reveal wrapper needs one.
@@ -46,6 +51,7 @@ class IntersectionObserverStub {
 
 describe('next landing provider strip', () => {
   beforeEach(() => {
+    requestedIcons.length = 0
     vi.stubGlobal('IntersectionObserver', IntersectionObserverStub)
   })
 
@@ -53,7 +59,7 @@ describe('next landing provider strip', () => {
     vi.unstubAllGlobals()
   })
 
-  test('reveals every supported provider once the strip scrolls into view', () => {
+  test('reveals every supported provider as a pill with its brand icon once scrolled into view', () => {
     render(<ProviderStrip />)
 
     const strip = screen.getByRole('region', { name: 'Supported providers' })
@@ -70,7 +76,20 @@ describe('next landing provider strip', () => {
       expect(screen.getByText(name)).toBeInTheDocument()
     }
 
-    expect(screen.getAllByRole('listitem')).toHaveLength(6)
+    const items = screen.getAllByRole('listitem')
+    expect(items).toHaveLength(6)
+    for (const item of items) {
+      expect(item).toHaveClass('rounded-full', 'border')
+    }
+
+    expect(requestedIcons).toEqual([
+      'OpenAI',
+      'Claude.Color',
+      'Gemini.Color',
+      'Azure.Color',
+      'Aws.Color',
+      'DeepSeek.Color',
+    ])
   })
 
   test('drops the pre-animation hidden state so the row stays visible', () => {

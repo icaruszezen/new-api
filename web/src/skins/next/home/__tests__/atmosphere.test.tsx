@@ -70,9 +70,13 @@ describe('next landing atmosphere', () => {
     const images = [...atmosphere.querySelectorAll('img')]
     expect(images).toHaveLength(2)
     expect(images[0]).toHaveAttribute('alt', '')
+    expect(images[0]).toHaveAttribute('width', '1024')
+    expect(images[0]).toHaveAttribute('height', '652')
     expect(images[0]).toHaveClass('dark:hidden')
     expect(images[0].getAttribute('src')).toBeTruthy()
     expect(images[1]).toHaveAttribute('alt', '')
+    expect(images[1]).toHaveAttribute('width', '1024')
+    expect(images[1]).toHaveAttribute('height', '686')
     expect(images[1]).toHaveClass('hidden', 'dark:block')
     expect(images[1].getAttribute('src')).toBeTruthy()
     expect(images[0].getAttribute('src')).not.toBe(

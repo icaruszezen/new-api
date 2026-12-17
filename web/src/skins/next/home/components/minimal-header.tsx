@@ -47,10 +47,18 @@ import { useAuthStore } from '@/stores/auth-store'
 import { isNextConsoleHomePath } from '../../../console-home-path'
 import { LANDING_MEASURE_CLASS } from '../layout'
 
-const NAV_LINK_CLASS =
+const FLAT_NAV_LINK_CLASS =
   'text-muted-foreground hover:text-foreground relative rounded-none px-2.5 py-1.5 text-sm transition-colors'
 
-const ACTIVE_NAV_LINK_CLASS = 'text-foreground font-medium'
+const FLAT_ACTIVE_NAV_LINK_CLASS = 'text-foreground font-medium'
+
+const FLOATING_NAV_LINK_CLASS =
+  'text-muted-foreground hover:text-foreground relative rounded-full px-3.5 py-1.5 text-sm transition-colors'
+
+const FLOATING_ACTIVE_NAV_LINK_CLASS =
+  'bg-teal-500/12 text-teal-700 hover:text-teal-700 font-medium dark:bg-teal-400/15 dark:text-teal-300 dark:hover:text-teal-300'
+
+type MinimalHeaderVariant = 'flat' | 'floating'
 
 type HeaderNavLinksProps = {
   links: TopNavLink[]
@@ -58,12 +66,14 @@ type HeaderNavLinksProps = {
   onAuthLink: (href: string) => void
   onNavigate?: () => void
   variant?: 'bar' | 'sheet'
+  headerVariant?: MinimalHeaderVariant
   className?: string
   linkClassName?: string
 }
 
 function HeaderNavLinks(props: HeaderNavLinksProps) {
   const isSheet = props.variant === 'sheet'
+  const isFloating = props.headerVariant === 'floating'
 
   return (
     <div className={props.className}>
@@ -72,11 +82,15 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
           props.pathname === link.href ||
           (isNextConsoleHomePath(link.href) &&
             isNextConsoleHomePath(props.pathname))
+        const useFloatingBarStyle = isFloating && !isSheet
         const className = cn(
-          NAV_LINK_CLASS,
+          useFloatingBarStyle ? FLOATING_NAV_LINK_CLASS : FLAT_NAV_LINK_CLASS,
           isSheet && 'inline-flex items-center gap-2',
           props.linkClassName,
-          isActive && ACTIVE_NAV_LINK_CLASS,
+          isActive &&
+            (useFloatingBarStyle
+              ? FLOATING_ACTIVE_NAV_LINK_CLASS
+              : FLAT_ACTIVE_NAV_LINK_CLASS),
           link.disabled && 'pointer-events-none opacity-50'
         )
         const activeIndicator = isActive ? (
@@ -84,10 +98,15 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
             aria-hidden='true'
             data-nav-indicator='active'
             className={cn(
-              'bg-foreground rounded-full',
-              isSheet
-                ? 'size-1.5 shrink-0'
-                : 'absolute bottom-0 left-1/2 size-1 -translate-x-1/2'
+              'rounded-full',
+              isFloating ? 'bg-teal-500 dark:bg-teal-400' : 'bg-foreground',
+              isSheet && 'size-1.5 shrink-0',
+              !isSheet &&
+                !isFloating &&
+                'absolute bottom-0 left-1/2 size-1 -translate-x-1/2',
+              !isSheet &&
+                isFloating &&
+                'absolute -bottom-[11px] left-1/2 h-[2.5px] w-6 -translate-x-1/2 dark:shadow-[0_0_8px_rgb(45_212_191/0.75)]'
             )}
           />
         ) : null
@@ -137,14 +156,21 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
   )
 }
 
+type MinimalHeaderProps = {
+  variant?: MinimalHeaderVariant
+}
+
 /**
- * Flat header for the next public and console-home chrome. Logo sits left,
- * configured nav links sit in the center on wide viewports, and account
- * controls stay on the right. Narrow viewports drop language/theme from the
- * bar, keep notifications and account, and open nav plus those utilities in
- * a sheet.
+ * Header for the next public and console-home chrome. Console pages use the
+ * full-width flat variant; public pages use the floating frosted pill variant.
+ * Logo sits left, configured nav links sit in the center on wide viewports,
+ * and account controls stay on the right. Narrow viewports drop language/theme
+ * from the bar, keep notifications and account, and open nav plus those
+ * utilities in a sheet.
  */
-export function MinimalHeader() {
+export function MinimalHeader(props: MinimalHeaderProps) {
+  const headerVariant = props.variant ?? 'flat'
+  const isFloating = headerVariant === 'floating'
   const { t } = useTranslation()
   const navigate = useNavigate()
   const routerState = useRouterState()
@@ -165,12 +191,24 @@ export function MinimalHeader() {
   }
 
   return (
-    <header className='border-border bg-background/80 sticky top-0 z-50 border-b pt-[env(safe-area-inset-top)] backdrop-blur-md'>
+    <header
+      data-header-variant={headerVariant}
+      className={cn(
+        'sticky top-0 z-50',
+        isFloating
+          ? 'pointer-events-none px-4 pt-[calc(env(safe-area-inset-top)+0.75rem)] sm:px-6 sm:pt-[calc(env(safe-area-inset-top)+1rem)]'
+          : 'border-border bg-background/80 border-b pt-[env(safe-area-inset-top)] backdrop-blur-md'
+      )}
+    >
       <nav
         className={cn(
-          LANDING_MEASURE_CLASS,
-          'flex h-14 touch-manipulation items-center justify-between gap-3',
-          'sm:grid sm:h-16 sm:grid-cols-[1fr_auto_1fr] sm:gap-4'
+          isFloating
+            ? 'pointer-events-auto mx-auto flex h-13 w-full max-w-7xl touch-manipulation items-center justify-between gap-3 rounded-full border border-white/85 bg-white/78 px-4 shadow-[0_10px_32px_-8px_rgb(15_23_42/0.1),0_2px_8px_-2px_rgb(15_23_42/0.05)] ring-1 ring-slate-900/[0.04] backdrop-blur-xl sm:grid sm:h-14 sm:grid-cols-[1fr_auto_1fr] sm:gap-4 sm:px-6 dark:border-white/[0.11] dark:bg-[#0f1724]/72 dark:shadow-[0_12px_36px_-10px_rgb(0_0_0/0.6),inset_0_1px_0_rgb(255_255_255/0.06)] dark:ring-white/[0.03]'
+            : [
+                LANDING_MEASURE_CLASS,
+                'flex h-14 touch-manipulation items-center justify-between gap-3',
+                'sm:grid sm:h-16 sm:grid-cols-[1fr_auto_1fr] sm:gap-4',
+              ]
         )}
       >
         <Link
@@ -189,7 +227,7 @@ export function MinimalHeader() {
               />
             )}
           </div>
-          <span className='max-w-[40vw] min-w-0 truncate text-sm font-medium tracking-tight sm:max-w-[16rem]'>
+          <span className='max-w-[40vw] min-w-0 truncate text-sm font-semibold tracking-tight sm:max-w-[16rem]'>
             {loading ? <Skeleton className='h-4 w-16' /> : systemName}
           </span>
         </Link>
@@ -198,7 +236,11 @@ export function MinimalHeader() {
           links={links}
           pathname={pathname}
           onAuthLink={handleAuthLink}
-          className='hidden items-center justify-center gap-0.5 sm:flex'
+          headerVariant={headerVariant}
+          className={cn(
+            'hidden items-center justify-center sm:flex',
+            isFloating ? 'gap-1' : 'gap-0.5'
+          )}
         />
 
         <div className='flex shrink-0 items-center justify-end gap-2'>
@@ -222,7 +264,12 @@ export function MinimalHeader() {
             <Skeleton className='size-10 rounded-md sm:h-8 sm:w-16' />
           )}
           {!loading && isAuthenticated && (
-            <ProfileDropdown triggerClassName='size-10 sm:size-6' />
+            <ProfileDropdown
+              triggerClassName={cn(
+                'size-10 sm:size-6',
+                isFloating && 'rounded-full sm:size-7'
+              )}
+            />
           )}
           {!loading && !isAuthenticated && (
             <Link
@@ -260,6 +307,7 @@ export function MinimalHeader() {
             onAuthLink={handleAuthLink}
             onNavigate={() => setMenuOpen(false)}
             variant='sheet'
+            headerVariant={headerVariant}
             className='flex flex-1 flex-col items-stretch gap-1 px-4'
             linkClassName='px-1 py-2.5 text-base'
           />

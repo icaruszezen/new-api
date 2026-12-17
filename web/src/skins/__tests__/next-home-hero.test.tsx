@@ -98,16 +98,24 @@ describe('next landing hero', () => {
     expect(secondLine.parentElement).toHaveStyle({ animationDelay: '120ms' })
   })
 
-  test('renders the endpoint copy bar as a frosted card with a POST badge', () => {
+  test('renders the pricing CTA as an outlined pill button and the endpoint bar as a frosted card', () => {
     statusRef.current = { server_address: 'https://api.example.com' }
 
     render(<Hero isAuthenticated={false} />)
 
+    const pricingLink = screen.getByRole('link', { name: 'View Pricing' })
+    expect(pricingLink).toHaveAttribute('href', '/pricing')
+    expect(pricingLink).toHaveClass(
+      'rounded-full',
+      'border',
+      'backdrop-blur-md'
+    )
+
     const postBadge = screen.getByText('POST')
-    expect(postBadge).toHaveClass('rounded-md', 'border')
+    expect(postBadge).toHaveClass('rounded-[6px]', 'border')
 
     const card = postBadge.parentElement
-    expect(card).toHaveClass('backdrop-blur-md', 'max-w-xl')
+    expect(card).toHaveClass('backdrop-blur-md', 'max-w-xl', 'rounded-[14px]')
   })
 
   test('sends signed-out visitors to sign-up and signed-in visitors to the dashboard', () => {

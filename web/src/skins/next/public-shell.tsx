@@ -51,11 +51,12 @@ export function NextPublicShell(props: NextPublicShellProps) {
   return (
     <div
       data-skin='next'
+      data-next-public=''
       data-landing-motion={props.alwaysLandingMotion ? 'always' : undefined}
       className='bg-background text-foreground relative isolate flex min-h-svh flex-col'
     >
       {props.atmosphere}
-      <MinimalHeader />
+      <MinimalHeader variant='floating' />
       <main className={`${LANDING_MEASURE_CLASS} flex-1`}>
         {props.children}
       </main>

@@ -290,4 +290,32 @@ describe('next public header', () => {
       '/docs'
     )
   })
+
+  test('renders a floating frosted pill navigation bar with teal active state in floating variant', async () => {
+    const user = userEvent.setup()
+    routerStateRef.pathname = '/'
+    render(<MinimalHeader variant='floating' />)
+
+    const header = screen.getByRole('banner')
+    expect(header).toHaveAttribute('data-header-variant', 'floating')
+    expect(header).toHaveClass('sticky', 'top-0')
+
+    const nav = screen.getByRole('navigation')
+    expect(nav).toHaveClass('rounded-full', 'backdrop-blur-xl', 'max-w-7xl')
+
+    const home = screen.getByRole('link', { name: 'Home' })
+    expect(home).toHaveAttribute('aria-current', 'page')
+    expect(home).toHaveClass('rounded-full', 'font-medium')
+    const indicator = home.querySelector('[data-nav-indicator="active"]')
+    expect(indicator).toBeInTheDocument()
+    expect(indicator).toHaveAttribute('aria-hidden', 'true')
+
+    await user.click(screen.getByRole('button', { name: 'Open menu' }))
+    const dialog = await screen.findByRole('dialog')
+    const mobileHome = within(dialog).getByRole('link', { name: 'Home' })
+    expect(mobileHome).toHaveAttribute('aria-current', 'page')
+    expect(
+      mobileHome.querySelector('[data-nav-indicator="active"]')
+    ).toBeInTheDocument()
+  })
 })

@@ -54,8 +54,8 @@ export function Hero(props: { isAuthenticated: boolean }) {
   const endpoint = useChatCompletionsEndpoint()
 
   return (
-    <section className='pt-20 pb-14 md:pt-24 md:pb-16'>
-      <h1 className='text-foreground text-[clamp(2.75rem,7vw,4.5rem)] leading-[1.12] font-bold tracking-[-0.03em]'>
+    <section className='pt-12 pb-10 sm:pt-14 md:pt-16 md:pb-12'>
+      <h1 className='text-foreground text-[clamp(2.75rem,6.5vw,4.5rem)] leading-[1.12] font-bold tracking-[-0.03em]'>
         {HEADLINE_LINES.map((line) => (
           <span
             key={line.text}
@@ -73,26 +73,26 @@ export function Hero(props: { isAuthenticated: boolean }) {
       </h1>
 
       <p
-        className='text-muted-foreground landing-animate-fade-up mt-6 max-w-md text-[15px] leading-relaxed'
+        className='text-muted-foreground landing-animate-fade-up mt-5 max-w-md text-[15px] leading-relaxed'
         style={{ animationDelay: '320ms' }}
       >
         {t('Access every major AI model through a single, unified API.')}
       </p>
 
       <div
-        className='landing-animate-fade-up mt-8 flex flex-wrap items-center gap-x-6 gap-y-3'
+        className='landing-animate-fade-up mt-7 flex flex-wrap items-center gap-3.5'
         style={{ animationDelay: '420ms' }}
       >
         <Link
           to={props.isAuthenticated ? '/dashboard' : '/sign-up'}
-          className='bg-foreground text-background inline-flex h-10 items-center rounded-full px-5 text-sm font-medium transition-[opacity,transform] duration-200 hover:opacity-85 active:scale-[0.98]'
+          className='inline-flex h-10 items-center rounded-full bg-gradient-to-b from-teal-500 to-teal-600 px-5.5 text-sm font-medium text-white shadow-[0_8px_22px_-4px_rgb(13_148_136/0.48)] transition-[filter,box-shadow,transform] duration-200 hover:shadow-[0_10px_26px_-4px_rgb(13_148_136/0.6)] hover:brightness-105 active:scale-[0.98] dark:from-teal-500 dark:to-teal-600 dark:text-white dark:shadow-[0_0_28px_-2px_rgb(45_212_191/0.62),0_6px_18px_-4px_rgb(13_148_136/0.55)] dark:hover:shadow-[0_0_34px_-2px_rgb(45_212_191/0.78)]'
         >
           {props.isAuthenticated ? t('Go to Dashboard') : t('Get Started')}
         </Link>
 
         <Link
           to='/pricing'
-          className='text-muted-foreground hover:text-foreground group inline-flex items-center gap-1.5 text-sm transition-colors'
+          className='text-foreground/85 hover:text-foreground group inline-flex h-10 items-center gap-1.5 rounded-full border border-slate-200/90 bg-white/75 px-5 text-sm font-medium shadow-[0_2px_10px_-3px_rgb(15_23_42/0.08)] backdrop-blur-md transition-[background-color,border-color,color,box-shadow] duration-200 hover:border-slate-300 hover:bg-white/95 dark:border-white/15 dark:bg-white/[0.05] dark:text-slate-200 dark:shadow-none dark:hover:border-white/25 dark:hover:bg-white/[0.1] dark:hover:text-white'
         >
           {t('View Pricing')}
           <ArrowRight
@@ -103,10 +103,10 @@ export function Hero(props: { isAuthenticated: boolean }) {
       </div>
 
       <div
-        className='border-border/80 bg-card/75 hover:border-border hover:bg-card/90 dark:bg-card/65 dark:hover:bg-card/80 landing-animate-fade-up mt-14 flex max-w-xl items-center gap-3 rounded-xl border py-3 pr-2.5 pl-3.5 shadow-[0_6px_24px_-4px_rgb(0_0_0/0.06)] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-300 dark:shadow-[0_8px_28px_-4px_rgb(0_0_0/0.35)]'
+        className='landing-animate-fade-up mt-11 flex max-w-xl items-center gap-3 rounded-[14px] border border-white/90 bg-white/68 py-2.5 pr-2.5 pl-3.5 shadow-[0_12px_36px_-8px_rgb(15_23_42/0.11),0_3px_10px_-3px_rgb(15_23_42/0.05)] ring-1 ring-slate-900/[0.05] backdrop-blur-md transition-[background-color,border-color,box-shadow] duration-300 hover:bg-white/84 dark:border-white/[0.13] dark:bg-[#111c2b]/62 dark:shadow-[0_14px_38px_-10px_rgb(0_0_0/0.62),inset_0_1px_0_rgb(255_255_255/0.07)] dark:ring-white/[0.04] dark:hover:border-white/22 dark:hover:bg-[#142234]/74'
         style={{ animationDelay: '520ms' }}
       >
-        <span className='bg-muted/85 text-muted-foreground border-border/60 shrink-0 rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wider'>
+        <span className='shrink-0 rounded-[6px] border border-teal-500/20 bg-teal-500/12 px-2 py-0.5 font-mono text-[11px] font-semibold tracking-wider text-teal-700 dark:border-teal-300/35 dark:bg-teal-300 dark:text-slate-950'>
           POST
         </span>
         <code
@@ -118,7 +118,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
         <CopyButton
           value={endpoint}
           size='icon'
-          className='text-muted-foreground hover:text-foreground size-8'
+          className='text-muted-foreground hover:text-foreground size-8 rounded-[8px] border border-slate-200/90 bg-white/65 hover:border-slate-300 hover:bg-white dark:border-white/14 dark:bg-white/[0.05] dark:hover:border-white/24 dark:hover:bg-white/[0.1] dark:hover:text-white'
           iconClassName='size-3.5'
         />
       </div>

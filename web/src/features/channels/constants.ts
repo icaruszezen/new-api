@@ -396,6 +396,28 @@ export const OPENAI_COMPATIBLE_IMAGE_STREAM_CHANNEL_TYPES = new Set([
   1, 3, 20, 45, 47, 48,
 ])
 
+export const RESPONSES_STREAM_PRE_OUTPUT_RETRY_CHANNEL_TYPES = new Set([
+  1, // OpenAI
+  3, // Azure
+  7, // OhMyGPT
+  8, // Custom
+  17, // Ali
+  19, // 360
+  20, // OpenRouter
+  23, // Tencent (TokenHub)
+  27, // Perplexity
+  31, // LingYiWanWu
+  39, // Cloudflare
+  43, // DeepSeek
+  45, // VolcEngine
+  47, // Xinference
+  48, // xAI
+  57, // Codex
+  58, // Advanced Custom
+  59, // Sub2API
+  CHANNEL_TYPE_NEW_API, // New API
+])
+
 export const FIELD_PASSTHROUGH_TYPES = new Set([
   1,
   14,

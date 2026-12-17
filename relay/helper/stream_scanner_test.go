@@ -1189,3 +1189,191 @@ func TestStreamScannerHandler_WithFirstResponsePredicate(t *testing.T) {
 		assert.Equal(t, 2, info.ReceivedResponseCount)
 	})
 }
+
+func TestStreamScannerHandler_WithDeferEventStreamHeaders(t *testing.T) {
+	t.Run("stopping before commit leaves writer and headers untouched even with ping enabled", func(t *testing.T) {
+		general := operation_setting.GetGeneralSetting()
+		prevPingEnabled := general.PingIntervalEnabled
+		prevPingSeconds := general.PingIntervalSeconds
+		general.PingIntervalEnabled = true
+		general.PingIntervalSeconds = 1
+		t.Cleanup(func() {
+			general.PingIntervalEnabled = prevPingEnabled
+			general.PingIntervalSeconds = prevPingSeconds
+		})
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		origWriter := c.Writer
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Reasoning-Included": []string{"true"},
+				"X-Codex-Turn-State":   []string{"turn-1"},
+			},
+			Body: io.NopCloser(strings.NewReader("data: {\"type\":\"error\"}\n\n")),
+		}
+		info := &relaycommon.RelayInfo{IsStream: true}
+
+		StreamScannerHandler(c, resp, info, func(_ string, sr *StreamResult) {
+			sr.Stop(fmt.Errorf("pre-commit error"))
+		}, WithDeferEventStreamHeaders())
+
+		assert.False(t, c.Writer.Written())
+		assert.Same(t, origWriter, c.Writer, "c.Writer must not be wrapped before commit")
+		_, headerKeyExists := c.Get("event_stream_headers_set")
+		assert.False(t, headerKeyExists)
+		assert.Empty(t, recorder.Header().Get("Content-Type"))
+		assert.Empty(t, recorder.Header().Get("Transfer-Encoding"))
+		assert.Empty(t, recorder.Header().Get("X-Accel-Buffering"))
+		assert.Empty(t, recorder.Header().Get("X-Reasoning-Included"))
+		assert.Empty(t, recorder.Header().Get("X-Codex-Turn-State"))
+		assert.Empty(t, recorder.Body.String())
+	})
+
+	t.Run("commit sets codex and SSE headers once and wraps writer", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header: http.Header{
+				"X-Reasoning-Included": []string{"true"},
+				"X-Codex-Turn-State":   []string{"turn-2"},
+			},
+			Body: io.NopCloser(strings.NewReader("data: first\n\ndata: second\n\ndata: [DONE]\n\n")),
+		}
+		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
+
+		StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+			sr.CommitHeaders()
+			sr.CommitHeaders() // idempotent
+			require.NoError(t, StringData(c, data))
+		}, WithDeferEventStreamHeaders())
+
+		assert.True(t, c.Writer.Written())
+		_, wrapped := c.Writer.(*streamResponseWriter)
+		assert.True(t, wrapped)
+		assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+		assert.Equal(t, "chunked", recorder.Header().Get("Transfer-Encoding"))
+		assert.Equal(t, "no", recorder.Header().Get("X-Accel-Buffering"))
+		assert.Equal(t, []string{"true"}, recorder.Header().Values("X-Reasoning-Included"))
+		assert.Equal(t, []string{"turn-2"}, recorder.Header().Values("X-Codex-Turn-State"))
+		assert.Equal(t, "data: first\n\ndata: second\n\n", recorder.Body.String())
+	})
+
+	t.Run("ping commit callback flushes buffered events before writing keepalive ping", func(t *testing.T) {
+		general := operation_setting.GetGeneralSetting()
+		prevPingEnabled := general.PingIntervalEnabled
+		prevPingSeconds := general.PingIntervalSeconds
+		general.PingIntervalEnabled = true
+		general.PingIntervalSeconds = 1
+		t.Cleanup(func() {
+			general.PingIntervalEnabled = prevPingEnabled
+			general.PingIntervalSeconds = prevPingSeconds
+		})
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+
+		var bodyMu sync.Mutex
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		pingSeen := make(chan struct{}, 1)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+		info := &relaycommon.RelayInfo{IsStream: true}
+
+		var (
+			buffered  []string
+			committed bool
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+				if !committed {
+					buffered = append(buffered, data)
+					return
+				}
+				bodyMu.Lock()
+				err := StringData(c, data)
+				bodyMu.Unlock()
+				require.NoError(t, err)
+			}, WithDeferEventStreamHeaders(), WithDeferredPingCommit(func(commitHeaders func()) bool {
+				if committed {
+					return true
+				}
+				committed = true
+				bodyMu.Lock()
+				commitHeaders()
+				for _, item := range buffered {
+					_ = StringData(c, item)
+				}
+				bodyMu.Unlock()
+				buffered = nil
+				select {
+				case pingSeen <- struct{}{}:
+				default:
+				}
+				return true
+			}))
+		}()
+
+		_, err := io.WriteString(pw, "data: prelude\n\n")
+		require.NoError(t, err)
+		select {
+		case <-pingSeen:
+		case <-time.After(4 * time.Second):
+			t.Fatal("deferred ping commit callback did not fire")
+		}
+		_, err = io.WriteString(pw, "data: after-ping\n\ndata: [DONE]\n\n")
+		require.NoError(t, err)
+		require.NoError(t, pw.Close())
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("scanner did not exit")
+		}
+
+		body := recorder.Body.String()
+		preludeIdx := strings.Index(body, "data: prelude")
+		pingIdx := strings.Index(body, ": PING")
+		afterIdx := strings.Index(body, "data: after-ping")
+		require.GreaterOrEqual(t, preludeIdx, 0)
+		assert.Greater(t, pingIdx, preludeIdx, "prelude must flush before keepalive ping")
+		assert.Greater(t, afterIdx, pingIdx, "post-ping frames must stream after ping")
+		assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+	})
+
+	t.Run("non-data line observer captures raw non-SSE lines", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader("{\n\"error\":{\"message\":\"bad\"}\n}\n")),
+		}
+		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
+
+		var observed []string
+		StreamScannerHandler(c, resp, info, func(string, *StreamResult) {
+			t.Fatal("raw JSON lines must not invoke SSE dataHandler")
+		}, WithDeferEventStreamHeaders(), WithNonDataLineObserver(func(line string) {
+			observed = append(observed, line)
+		}))
+
+		assert.Equal(t, []string{"{", `"error":{"message":"bad"}`, "}"}, observed)
+	})
+}

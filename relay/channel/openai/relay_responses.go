@@ -92,6 +92,72 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	imageCommitted := false
 	var firstTokenScan responsesFirstTokenScan
 
+	bufferPreOutput := info != nil && info.ShouldBufferResponsesStreamPreOutput(c)
+	committed := !bufferPreOutput
+	var (
+		buffered            []bufferedResponsesEvent
+		bufferedBytes       int
+		preCommitErr        *types.NewAPIError
+		rawNonDataBuilder   strings.Builder
+		rawNonDataCapturing bool
+		rawNonDataAborted   bool
+	)
+
+	flushBuffered := func(commitHeaders func()) {
+		committed = true
+		commitHeaders()
+		for _, item := range buffered {
+			_ = helper.ResponseChunkData(c, item.resp, item.data)
+		}
+		buffered = nil
+		bufferedBytes = 0
+	}
+
+	var scannerOpts []helper.StreamScannerOption
+	if bufferPreOutput {
+		isJSONContentType := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json")
+		scannerOpts = append(scannerOpts,
+			helper.WithDeferEventStreamHeaders(),
+			helper.WithDeferredPingCommit(func(commitHeaders func()) bool {
+				if committed || preCommitErr != nil {
+					return committed
+				}
+				flushBuffered(commitHeaders)
+				return true
+			}),
+			helper.WithNonDataLineObserver(func(line string) {
+				if info.ReceivedResponseCount > 0 || rawNonDataAborted {
+					return
+				}
+				trimmed := strings.TrimSpace(line)
+				if !rawNonDataCapturing {
+					if trimmed == "" {
+						return
+					}
+					if !isJSONContentType && !strings.HasPrefix(trimmed, "{") {
+						if !strings.HasPrefix(trimmed, ":") &&
+							!strings.HasPrefix(trimmed, "event:") &&
+							!strings.HasPrefix(trimmed, "id:") &&
+							!strings.HasPrefix(trimmed, "retry:") {
+							rawNonDataAborted = true
+						}
+						return
+					}
+					rawNonDataCapturing = true
+				}
+				if rawNonDataBuilder.Len()+len(line)+1 > maxResponsesPreOutputBufferedBytes {
+					rawNonDataAborted = true
+					rawNonDataBuilder.Reset()
+					return
+				}
+				if rawNonDataBuilder.Len() > 0 {
+					rawNonDataBuilder.WriteByte('\n')
+				}
+				rawNonDataBuilder.WriteString(line)
+			}),
+		)
+	}
+
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		// 检查当前数据是否包含 completed 状态和 usage 信息
@@ -102,6 +168,32 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		outboundData := data
+		if !committed {
+			if isResponsesPreOutputErrorEvent(&streamResponse) {
+				preCommitErr = buildResponsesPreOutputStreamError(data, &streamResponse, info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords)
+				sr.Stop(preCommitErr)
+				return
+			}
+			if isResponsesIncompleteEvent(&streamResponse) {
+				if candidateErr := buildResponsesPreOutputStreamError(data, &streamResponse, info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords); types.IsForceRetryError(candidateErr) {
+					preCommitErr = candidateErr
+					sr.Stop(preCommitErr)
+					return
+				}
+			}
+			if isResponsesPreludeEvent(data, &streamResponse) &&
+				len(buffered) < maxResponsesPreOutputBufferedEvents &&
+				bufferedBytes+len(outboundData) <= maxResponsesPreOutputBufferedBytes {
+				observeResponsesFirstTokenEvent(&firstTokenScan, &streamResponse)
+				buffered = append(buffered, bufferedResponsesEvent{
+					resp: streamResponse,
+					data: outboundData,
+				})
+				bufferedBytes += len(outboundData)
+				return
+			}
+			flushBuffered(sr.CommitHeaders)
+		}
 		observeResponsesFirstTokenEvent(&firstTokenScan, &streamResponse)
 		switch streamResponse.Type {
 		case "response.completed", "response.done":
@@ -177,7 +269,38 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		sr.Done()
-	})
+	}, scannerOpts...)
+
+	if !committed {
+		resetResponsesUsage(usage)
+		imageCounter.Reset()
+		if preCommitErr != nil {
+			return usage, preCommitErr
+		}
+		clientGone := (c != nil && c.Request != nil && c.Request.Context().Err() != nil) ||
+			(info != nil && info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone)
+		if clientGone {
+			return usage, nil
+		}
+		if !firstTokenScan.sawTrueCompleted {
+			if !rawNonDataAborted && info.ReceivedResponseCount == 0 {
+				if rawJSON := strings.TrimSpace(rawNonDataBuilder.String()); rawJSON != "" {
+					if rawErr := buildResponsesPreOutputRawJSONError(rawJSON, info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords); rawErr != nil {
+						return usage, rawErr
+					}
+				}
+			}
+			var (
+				endReason relaycommon.StreamEndReason
+				endErr    error
+			)
+			if info != nil && info.StreamStatus != nil {
+				endReason = info.StreamStatus.UpstreamEndReason()
+				endErr = info.StreamStatus.EndError
+			}
+			return usage, buildResponsesPreOutputEOFError(endReason, endErr)
+		}
+	}
 
 	upstreamCompletion := usage.CompletionTokens
 	estimatedCompletion := 0

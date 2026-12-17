@@ -973,10 +973,79 @@ func (info *RelayInfo) resetResponseTracking() {
 	info.firstResponseSet.Store(false)
 	info.ReceivedResponseCount = 0
 	info.SendResponseCount = 0
+	info.StreamStatus = nil
+	info.FirstTokenErrorHandled = false
+	if info.ResponsesUsageInfo != nil && info.ResponsesUsageInfo.BuiltInTools != nil {
+		for _, tool := range info.ResponsesUsageInfo.BuiltInTools {
+			if tool != nil {
+				tool.CallCount = 0
+			}
+		}
+	}
 	if !info.StartTime.IsZero() {
 		info.FirstResponseTime = info.StartTime.Add(-time.Second)
 	} else {
 		info.FirstResponseTime = time.Time{}
+	}
+}
+
+// ShouldBufferResponsesStreamPreOutput reports whether this attempt should
+// defer SSE headers/ping and buffer pre-output /v1/responses events so matched
+// in-stream errors and abnormal empty EOFs can retry before committing bytes.
+func (info *RelayInfo) ShouldBufferResponsesStreamPreOutput(c *gin.Context) bool {
+	if info == nil || !info.IsStream || info.RelayMode != relayconstant.RelayModeResponses {
+		return false
+	}
+	if finalFmt := info.GetFinalRequestRelayFormat(); finalFmt != "" && finalFmt != types.RelayFormatOpenAIResponses {
+		return false
+	}
+	if info.ChannelMeta == nil || !info.ChannelSetting.ResponsesStreamPreOutputRetryEnabled {
+		return false
+	}
+	if c != nil && c.Writer != nil && c.Writer.Written() {
+		return false
+	}
+	switch info.ApiType {
+	case constant.APITypeOpenAI,
+		constant.APITypeOpenRouter,
+		constant.APITypeXinference,
+		constant.APITypeCodex,
+		constant.APITypeXai,
+		constant.APITypeCloudflare,
+		constant.APITypeVolcEngine,
+		constant.APITypeAli,
+		constant.APITypeDeepSeek,
+		constant.APITypePerplexity,
+		constant.APITypeNewAPI,
+		constant.APITypeSub2API:
+		return true
+	case constant.APITypeTencent:
+		// Single-token TokenHub keys dispatch to openai.Adaptor; pipe-delimited
+		// TC3 credentials use the native Tencent adaptor which does not support Responses.
+		return !strings.Contains(info.ApiKey, "|")
+	case constant.APITypeAdvancedCustom:
+		cfg := info.ChannelOtherSettings.AdvancedCustom
+		if cfg == nil {
+			return false
+		}
+		path := ""
+		if c != nil && c.Request != nil && c.Request.URL != nil && c.Request.URL.Path != "" {
+			path = common.NormalizeRelayPath(c.Request.URL.Path)
+		} else if info.RequestURLPath != "" {
+			rawPath, _, _ := strings.Cut(info.RequestURLPath, "?")
+			path = common.NormalizeRelayPath(rawPath)
+		}
+		if path == "" {
+			path = "/v1/responses"
+		}
+		route, ok := cfg.MatchPathForModel(path, info.OriginModelName)
+		if !ok {
+			return false
+		}
+		conv := strings.TrimSpace(route.Converter)
+		return conv == "" || conv == "none"
+	default:
+		return false
 	}
 }
 

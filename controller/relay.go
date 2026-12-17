@@ -118,6 +118,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
+				if !c.Writer.Written() {
+					headers := c.Writer.Header()
+					headers.Del("Transfer-Encoding")
+					headers.Del("X-Accel-Buffering")
+					headers.Del("Cache-Control")
+					headers.Del("Connection")
+					headers.Del("X-Reasoning-Included")
+					headers.Del("X-Codex-Turn-State")
+				}
 				c.Header("Content-Type", "application/json; charset=utf-8")
 			}
 			switch relayFormat {
@@ -318,6 +327,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				break
 			}
 			c.Request.Body = io.NopCloser(bodyStorage)
+			c.Set(common.UpstreamRequestIdKey, "")
 			relayInfo.RestoreAttemptState(attemptState)
 			addUsedChannel(c, channel.Id)
 		}
@@ -485,6 +495,9 @@ func shouldRetry(c *gin.Context, relayFormat types.RelayFormat, openaiErr *types
 	if _, ok := c.Get("specific_channel_id"); ok {
 		return false
 	}
+	if types.IsForceRetryError(openaiErr) {
+		return true
+	}
 	code := openaiErr.StatusCode
 	if code >= 200 && code < 300 {
 		return false
@@ -509,7 +522,7 @@ func shouldRetrySameChannel(c *gin.Context, relayFormat types.RelayFormat, polic
 	if types.IsSkipRetryError(err) || types.IsChannelError(err) {
 		return false
 	}
-	if !policy.RetriesUpstreamStatus(err.UpstreamStatusCode()) {
+	if !types.IsForceRetryError(err) && !policy.RetriesUpstreamStatus(err.UpstreamStatusCode()) {
 		return false
 	}
 	// A channel that is about to be disabled is not worth another attempt.

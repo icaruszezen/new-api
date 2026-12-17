@@ -93,6 +93,8 @@ type NewAPIError struct {
 	Err            error
 	RelayError     any
 	skipRetry      bool
+	forceRetry     bool
+	allowAutoBan   bool
 	recordErrorLog *bool
 	errorType      ErrorType
 	errorCode      ErrorCode
@@ -507,9 +509,45 @@ func IsSkipRetryError(err *NewAPIError) bool {
 	return err.skipRetry
 }
 
+// IsForceRetryError reports whether err was explicitly matched by a channel's
+// retry rule (such as pre-output stream error keyword / empty-EOF retry) and
+// should bypass HTTP status-code whitelist filtering.
+func IsForceRetryError(err *NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.forceRetry && !err.skipRetry
+}
+
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.skipRetry = true
+	}
+}
+
+// AllowAutoBanOnSkipRetry reports whether a skip-retry error is still eligible
+// for automatic channel disable evaluation.
+func AllowAutoBanOnSkipRetry(err *NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.allowAutoBan
+}
+
+// ErrOptionWithAllowAutoBan allows channel auto-disable rules to evaluate an
+// upstream error even when ErrOptionWithSkipRetry suppresses retries.
+func ErrOptionWithAllowAutoBan() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.allowAutoBan = true
+	}
+}
+
+// ErrOptionWithForceRetry marks an upstream error as eligible for same-channel
+// and cross-channel retry regardless of status-code whitelists, while still
+// honoring retry counts, writer state, client disconnect, and auto-ban.
+func ErrOptionWithForceRetry() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.forceRetry = true
 	}
 }
 

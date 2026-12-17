@@ -1082,6 +1082,9 @@ func (channel *Channel) ValidateSettings() error {
 	if interval := channelParams.RetryIntervalMs; interval != nil && (*interval < 0 || *interval > dto.MaxChannelRetryIntervalMs) {
 		return fmt.Errorf("retry_interval_ms must be between 0 and %d", dto.MaxChannelRetryIntervalMs)
 	}
+	if err := channelParams.ValidateResponsesStreamPreOutputRetry(); err != nil {
+		return err
+	}
 	channelOtherSettings := &dto.ChannelOtherSettings{}
 	if channel.OtherSettings != "" {
 		err := common.UnmarshalJsonStr(channel.OtherSettings, channelOtherSettings)

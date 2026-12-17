@@ -45,6 +45,8 @@ const ADVANCED_SETTINGS_FIELDS = new Set<FieldPath<ChannelFormValues>>([
   'retry_times',
   'retry_status_codes',
   'retry_interval_ms',
+  'responses_stream_pre_output_retry_enabled',
+  'responses_stream_pre_output_retry_keywords',
   'system_prompt',
   'system_prompt_override',
   'cache_billing_ratio_enabled',

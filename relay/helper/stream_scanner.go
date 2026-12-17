@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -139,7 +140,10 @@ func (w *streamResponseWriter) Unwrap() http.ResponseWriter {
 type StreamScannerOption func(*streamScannerConfig)
 
 type streamScannerConfig struct {
-	isFirstResponse func(data string) bool
+	isFirstResponse         func(data string) bool
+	deferEventStreamHeaders bool
+	onDeferredPing          func(commitHeaders func()) bool
+	onNonDataLine           func(line string)
 }
 
 // WithFirstResponsePredicate delays info.SetFirstResponseTime until a
@@ -148,6 +152,34 @@ type streamScannerConfig struct {
 func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption {
 	return func(cfg *streamScannerConfig) {
 		cfg.isFirstResponse = pred
+	}
+}
+
+// WithDeferEventStreamHeaders delays copyCodexSSEHeaders, SetEventStreamHeaders,
+// and SSE ping writes until the dataHandler explicitly calls sr.CommitHeaders().
+// Stopping before CommitHeaders leaves c.Writer completely unmodified so retry
+// paths can switch channels or return JSON errors cleanly.
+func WithDeferEventStreamHeaders() StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.deferEventStreamHeaders = true
+	}
+}
+
+// WithDeferredPingCommit runs fn under the stream write lock when a ping tick
+// fires while SSE headers are still deferred. Returning true after invoking
+// commitHeaders flushes buffered prelude events and allows the ping to write;
+// returning false skips the ping.
+func WithDeferredPingCommit(fn func(commitHeaders func()) bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.onDeferredPing = fn
+	}
+}
+
+// WithNonDataLineObserver observes raw lines that are neither SSE `data:`
+// frames nor `[DONE]` markers. Invoked only from the scanner goroutine.
+func WithNonDataLineObserver(fn func(line string)) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.onNonDataLine = fn
 	}
 }
 
@@ -246,8 +278,20 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 	defer cleanup()
 
 	scanner.Split(bufio.ScanLines)
-	copyCodexSSEHeaders(c, resp)
-	SetEventStreamHeaders(c)
+	var (
+		headersCommitted atomic.Bool
+		commitOnce       sync.Once
+	)
+	commitStreamHeaders := func() {
+		commitOnce.Do(func() {
+			copyCodexSSEHeaders(c, resp)
+			SetEventStreamHeaders(c)
+			headersCommitted.Store(true)
+		})
+	}
+	if !cfg.deferEventStreamHeaders {
+		commitStreamHeaders()
+	}
 
 	ctx = context.WithValue(ctx, "stop_chan", stopChan)
 
@@ -274,11 +318,21 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 				select {
 				case <-pingTicker.C:
 					var err error
+					sent := false
 					func() {
 						writeMutex.Lock()
 						defer writeMutex.Unlock()
+						if !headersCommitted.Load() {
+							if cfg.onDeferredPing == nil || !cfg.onDeferredPing(commitStreamHeaders) || !headersCommitted.Load() {
+								return
+							}
+						}
+						sent = true
 						err = PingData(c)
 					}()
+					if !sent {
+						continue
+					}
 					if err != nil {
 						// A ping that fails because the client left must not claim
 						// the first-wins end reason: the main loop records the
@@ -319,6 +373,7 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 			wg.Done()
 		}()
 		sr := newStreamResult(info.StreamStatus)
+		sr.commitHeaders = commitStreamHeaders
 		for data := range dataChan {
 			sr.reset()
 			func() {
@@ -372,6 +427,10 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 				data = strings.TrimSpace(line[len("data:"):])
 			case strings.TrimSpace(line) == "[DONE]":
 				data = "[DONE]"
+			default:
+				if cfg.onNonDataLine != nil {
+					cfg.onNonDataLine(line)
+				}
 			}
 			if data == "" {
 				continue

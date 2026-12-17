@@ -10,8 +10,9 @@ import (
 // to record soft errors, signal fatal stops, or mark normal completion.
 // StreamScannerHandler checks IsStopped() after each callback invocation.
 type StreamResult struct {
-	status  *relaycommon.StreamStatus
-	stopped bool
+	status        *relaycommon.StreamStatus
+	commitHeaders func()
+	stopped       bool
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {
@@ -43,6 +44,16 @@ func (r *StreamResult) Stop(err error) {
 func (r *StreamResult) Done() {
 	r.status.SetEndReason(relaycommon.StreamEndReasonDone, nil)
 	r.stopped = true
+}
+
+// CommitHeaders applies deferred SSE response headers once. Callers using
+// WithDeferEventStreamHeaders invoke this right before writing the first
+// downstream SSE chunk.
+func (r *StreamResult) CommitHeaders() {
+	if r == nil || r.commitHeaders == nil {
+		return
+	}
+	r.commitHeaders()
 }
 
 // IsStopped returns whether Stop() or Done() was called during this chunk.

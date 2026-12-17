@@ -96,8 +96,10 @@ export function normalizeResponsesStreamRetryKeywords(
   const seen = new Set<string>()
   for (const item of keywords) {
     const trimmed = item.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
+    if (!trimmed) continue
+    const dedupKey = trimmed.toLowerCase()
+    if (seen.has(dedupKey)) continue
+    seen.add(dedupKey)
     normalized.push(trimmed)
   }
   return normalized
@@ -559,35 +561,33 @@ export const channelFormSchema = z
       }
     }
 
-    if (data.responses_stream_pre_output_retry_enabled) {
-      const normalizedKeywords = normalizeResponsesStreamRetryKeywords(
-        data.responses_stream_pre_output_retry_keywords
+    const normalizedKeywords = normalizeResponsesStreamRetryKeywords(
+      data.responses_stream_pre_output_retry_keywords
+    )
+    if (normalizedKeywords.length > MAX_RESPONSES_STREAM_RETRY_KEYWORDS) {
+      addRequiredIssue(
+        ctx,
+        'responses_stream_pre_output_retry_keywords',
+        i18next.t('At most {{max}} error keywords are allowed', {
+          max: MAX_RESPONSES_STREAM_RETRY_KEYWORDS,
+        })
       )
-      if (normalizedKeywords.length > MAX_RESPONSES_STREAM_RETRY_KEYWORDS) {
-        addRequiredIssue(
-          ctx,
-          'responses_stream_pre_output_retry_keywords',
-          i18next.t('At most {{max}} error keywords are allowed', {
-            max: MAX_RESPONSES_STREAM_RETRY_KEYWORDS,
-          })
-        )
-      }
-      const encoder = new TextEncoder()
-      if (
-        normalizedKeywords.some(
-          (keyword) =>
-            encoder.encode(keyword).length >
-            MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH
-        )
-      ) {
-        addRequiredIssue(
-          ctx,
-          'responses_stream_pre_output_retry_keywords',
-          i18next.t('Each error keyword must not exceed {{max}} bytes', {
-            max: MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH,
-          })
-        )
-      }
+    }
+    const encoder = new TextEncoder()
+    if (
+      normalizedKeywords.some(
+        (keyword) =>
+          encoder.encode(keyword).length >
+          MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH
+      )
+    ) {
+      addRequiredIssue(
+        ctx,
+        'responses_stream_pre_output_retry_keywords',
+        i18next.t('Each error keyword must not exceed {{max}} bytes', {
+          max: MAX_RESPONSES_STREAM_RETRY_KEYWORD_LENGTH,
+        })
+      )
     }
 
     const protocol = normalizeHttpProtocol(data.http_protocol)
@@ -917,11 +917,9 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   const responsesPreOutputRetryEnabled =
     formData.responses_stream_pre_output_retry_enabled === true
   const normalizedResponsesPreOutputRetryKeywords =
-    responsesPreOutputRetryEnabled
-      ? normalizeResponsesStreamRetryKeywords(
-          formData.responses_stream_pre_output_retry_keywords
-        )
-      : []
+    normalizeResponsesStreamRetryKeywords(
+      formData.responses_stream_pre_output_retry_keywords
+    )
   const settingObj: Record<string, unknown> = {
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
@@ -972,7 +970,6 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
       ? true
       : undefined,
     responses_stream_pre_output_retry_keywords:
-      responsesPreOutputRetryEnabled &&
       normalizedResponsesPreOutputRetryKeywords.length > 0
         ? normalizedResponsesPreOutputRetryKeywords
         : undefined,

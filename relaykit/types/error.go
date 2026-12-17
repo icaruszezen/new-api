@@ -94,6 +94,7 @@ type NewAPIError struct {
 	RelayError     any
 	skipRetry      bool
 	forceRetry     bool
+	allowAutoBan   bool
 	recordErrorLog *bool
 	errorType      ErrorType
 	errorCode      ErrorCode
@@ -521,6 +522,23 @@ func IsForceRetryError(err *NewAPIError) bool {
 func ErrOptionWithSkipRetry() NewAPIErrorOptions {
 	return func(e *NewAPIError) {
 		e.skipRetry = true
+	}
+}
+
+// AllowAutoBanOnSkipRetry reports whether a skip-retry error is still eligible
+// for automatic channel disable evaluation.
+func AllowAutoBanOnSkipRetry(err *NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	return err.allowAutoBan
+}
+
+// ErrOptionWithAllowAutoBan allows channel auto-disable rules to evaluate an
+// upstream error even when ErrOptionWithSkipRetry suppresses retries.
+func ErrOptionWithAllowAutoBan() NewAPIErrorOptions {
+	return func(e *NewAPIError) {
+		e.allowAutoBan = true
 	}
 }
 

@@ -95,14 +95,67 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	bufferPreOutput := info != nil && info.ShouldBufferResponsesStreamPreOutput(c)
 	committed := !bufferPreOutput
 	var (
-		buffered      []bufferedResponsesEvent
-		bufferedBytes int
-		preCommitErr  *types.NewAPIError
+		buffered            []bufferedResponsesEvent
+		bufferedBytes       int
+		preCommitErr        *types.NewAPIError
+		rawNonDataBuilder   strings.Builder
+		rawNonDataCapturing bool
+		rawNonDataAborted   bool
 	)
+
+	flushBuffered := func(commitHeaders func()) {
+		committed = true
+		commitHeaders()
+		for _, item := range buffered {
+			_ = helper.ResponseChunkData(c, item.resp, item.data)
+		}
+		buffered = nil
+		bufferedBytes = 0
+	}
 
 	var scannerOpts []helper.StreamScannerOption
 	if bufferPreOutput {
-		scannerOpts = append(scannerOpts, helper.WithDeferEventStreamHeaders())
+		isJSONContentType := strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json")
+		scannerOpts = append(scannerOpts,
+			helper.WithDeferEventStreamHeaders(),
+			helper.WithDeferredPingCommit(func(commitHeaders func()) bool {
+				if committed || preCommitErr != nil {
+					return committed
+				}
+				flushBuffered(commitHeaders)
+				return true
+			}),
+			helper.WithNonDataLineObserver(func(line string) {
+				if info.ReceivedResponseCount > 0 || rawNonDataAborted {
+					return
+				}
+				trimmed := strings.TrimSpace(line)
+				if !rawNonDataCapturing {
+					if trimmed == "" {
+						return
+					}
+					if !isJSONContentType && !strings.HasPrefix(trimmed, "{") {
+						if !strings.HasPrefix(trimmed, ":") &&
+							!strings.HasPrefix(trimmed, "event:") &&
+							!strings.HasPrefix(trimmed, "id:") &&
+							!strings.HasPrefix(trimmed, "retry:") {
+							rawNonDataAborted = true
+						}
+						return
+					}
+					rawNonDataCapturing = true
+				}
+				if rawNonDataBuilder.Len()+len(line)+1 > maxResponsesPreOutputBufferedBytes {
+					rawNonDataAborted = true
+					rawNonDataBuilder.Reset()
+					return
+				}
+				if rawNonDataBuilder.Len() > 0 {
+					rawNonDataBuilder.WriteByte('\n')
+				}
+				rawNonDataBuilder.WriteString(line)
+			}),
+		)
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -121,6 +174,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				sr.Stop(preCommitErr)
 				return
 			}
+			if isResponsesIncompleteEvent(&streamResponse) {
+				if candidateErr := buildResponsesPreOutputStreamError(data, &streamResponse, info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords); types.IsForceRetryError(candidateErr) {
+					preCommitErr = candidateErr
+					sr.Stop(preCommitErr)
+					return
+				}
+			}
 			if isResponsesPreludeEvent(data, &streamResponse) &&
 				len(buffered) < maxResponsesPreOutputBufferedEvents &&
 				bufferedBytes+len(outboundData) <= maxResponsesPreOutputBufferedBytes {
@@ -132,13 +192,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				bufferedBytes += len(outboundData)
 				return
 			}
-			committed = true
-			sr.CommitHeaders()
-			for _, item := range buffered {
-				_ = helper.ResponseChunkData(c, item.resp, item.data)
-			}
-			buffered = nil
-			bufferedBytes = 0
+			flushBuffered(sr.CommitHeaders)
 		}
 		observeResponsesFirstTokenEvent(&firstTokenScan, &streamResponse)
 		switch streamResponse.Type {
@@ -229,6 +283,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return usage, nil
 		}
 		if !firstTokenScan.sawTrueCompleted {
+			if !rawNonDataAborted && info.ReceivedResponseCount == 0 {
+				if rawJSON := strings.TrimSpace(rawNonDataBuilder.String()); rawJSON != "" {
+					if rawErr := buildResponsesPreOutputRawJSONError(rawJSON, info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords); rawErr != nil {
+						return usage, rawErr
+					}
+				}
+			}
 			var (
 				endReason relaycommon.StreamEndReason
 				endErr    error

@@ -88,7 +88,7 @@ func ShouldDisableChannel(err *types.NewAPIError) bool {
 	case "local":
 		return false
 	}
-	if types.IsSkipRetryError(err) {
+	if types.IsSkipRetryError(err) && !types.AllowAutoBanOnSkipRetry(err) {
 		return false
 	}
 	if operation_setting.ShouldDisableByStatusCode(err.StatusCode) {

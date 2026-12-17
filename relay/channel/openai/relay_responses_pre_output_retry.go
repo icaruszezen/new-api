@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -28,13 +29,45 @@ func isResponsesPreOutputErrorEvent(ev *dto.ResponsesStreamResponse) bool {
 		return false
 	}
 	switch ev.Type {
-	case "error", "response.error", "response.failed", "response.incomplete":
+	case "error", "response.error", "response.failed":
 		return true
 	}
-	if ev.Response != nil && relaycommon.IsFailedOrIncompleteResponsesStatus(ev.Response.Status) {
+	if ev.Response != nil && relaycommon.IsFailedResponsesStatus(ev.Response.Status) {
+		return true
+	}
+	return hasExplicitResponsesError(ev)
+}
+
+func isResponsesIncompleteEvent(ev *dto.ResponsesStreamResponse) bool {
+	if ev == nil {
+		return false
+	}
+	if ev.Type == "response.incomplete" {
+		return true
+	}
+	return ev.Response != nil && relaycommon.IsIncompleteResponsesStatus(ev.Response.Status)
+}
+
+func hasExplicitResponsesError(ev *dto.ResponsesStreamResponse) bool {
+	if ev == nil {
+		return false
+	}
+	if ev.Response != nil && isNonEmptyOpenAIError(ev.Response.GetOpenAIError()) {
+		return true
+	}
+	if isNonEmptyOpenAIError(dto.GetOpenAIError(ev.Error)) {
 		return true
 	}
 	return extractResponsesStreamErrorMessage(ev) != ""
+}
+
+func isNonEmptyOpenAIError(oaiErr *types.OpenAIError) bool {
+	if oaiErr == nil {
+		return false
+	}
+	return strings.TrimSpace(oaiErr.Message) != "" ||
+		strings.TrimSpace(oaiErr.Type) != "" ||
+		formatErrorCode(oaiErr.Code) != ""
 }
 
 func isResponsesPreludeEvent(rawData string, ev *dto.ResponsesStreamResponse) bool {
@@ -109,9 +142,18 @@ func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamR
 		eventErr = dto.GetOpenAIError(ev.Error)
 	}
 
+	var rawEventCode any
+	if ev != nil {
+		rawEventCode = ev.Code
+	}
+	errCode := firstNonEmptyErrorCode(rawEventCode, eventErr, responseErr)
+
 	msg := extractResponsesStreamErrorMessage(ev)
 	if msg == "" && incompleteReason != "" {
 		msg = incompleteReason
+	}
+	if msg == "" && errCode != "" {
+		msg = errCode
 	}
 	if msg == "" {
 		if ev != nil && ev.Type != "" {
@@ -131,24 +173,11 @@ func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamR
 		errType = "upstream_error"
 	}
 
-	var rawEventCode any
-	if ev != nil {
-		rawEventCode = ev.Code
-	}
-	errCode := firstNonEmptyErrorCode(rawEventCode, eventErr, responseErr)
-
 	errParam := ""
 	if responseErr != nil && strings.TrimSpace(responseErr.Param) != "" {
 		errParam = strings.TrimSpace(responseErr.Param)
 	} else if eventErr != nil && strings.TrimSpace(eventErr.Param) != "" {
 		errParam = strings.TrimSpace(eventErr.Param)
-	}
-
-	var errMetadata []byte
-	if responseErr != nil && len(responseErr.Metadata) > 0 {
-		errMetadata = responseErr.Metadata
-	} else if eventErr != nil && len(eventErr.Metadata) > 0 {
-		errMetadata = eventErr.Metadata
 	}
 
 	matchFields := collectResponsesStreamErrorMatchFields(ev, responseErr, eventErr, incompleteReason, msg)
@@ -161,11 +190,10 @@ func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamR
 		codeField = types.ErrorCodeBadResponse
 	}
 	oaiErr := types.OpenAIError{
-		Message:  msg,
-		Type:     errType,
-		Param:    errParam,
-		Code:     codeField,
-		Metadata: errMetadata,
+		Message: msg,
+		Type:    errType,
+		Param:   errParam,
+		Code:    codeField,
 	}
 
 	opts := []types.NewAPIErrorOptions{types.ErrOptionWithUpstreamStatusCode(statusCode)}
@@ -173,8 +201,37 @@ func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamR
 		opts = append(opts, types.ErrOptionWithForceRetry())
 	} else {
 		opts = append(opts, types.ErrOptionWithSkipRetry())
+		if statusCode != http.StatusBadRequest {
+			opts = append(opts, types.ErrOptionWithAllowAutoBan())
+		}
 	}
 	return types.WithOpenAIError(oaiErr, statusCode, opts...)
+}
+
+func buildResponsesPreOutputRawJSONError(rawJSON string, keywords []string) *types.NewAPIError {
+	var streamResp dto.ResponsesStreamResponse
+	if err := common.UnmarshalJsonStr(rawJSON, &streamResp); err == nil {
+		if isResponsesPreOutputErrorEvent(&streamResp) {
+			return buildResponsesPreOutputStreamError(rawJSON, &streamResp, keywords)
+		}
+	}
+	var generalErr dto.GeneralErrorResponse
+	if err := common.UnmarshalJsonStr(rawJSON, &generalErr); err != nil {
+		return nil
+	}
+	if oaiErr := generalErr.TryToOpenAIError(); isNonEmptyOpenAIError(oaiErr) {
+		return buildResponsesPreOutputStreamError(rawJSON, &dto.ResponsesStreamResponse{
+			Type:  "error",
+			Error: *oaiErr,
+		}, keywords)
+	}
+	if msg := strings.TrimSpace(generalErr.ToMessage()); msg != "" {
+		return buildResponsesPreOutputStreamError(rawJSON, &dto.ResponsesStreamResponse{
+			Type:    "error",
+			Message: msg,
+		}, keywords)
+	}
+	return nil
 }
 
 func collectResponsesStreamErrorMatchFields(
@@ -255,7 +312,7 @@ func classifyResponsesPreOutputStreamStatus(
 	if numericStatus == http.StatusTooManyRequests ||
 		containsAnySubstring(lowerCode, "rate_limit", "too_many_requests", "tokens_per_min", "requests_per_min") ||
 		containsAnySubstring(lowerType, "rate_limit", "too_many_requests") ||
-		containsAnySubstring(lowerMsg, "rate limit", "rate_limit", "too many requests", "429", "quota exceeded", "concurrency limit") {
+		containsAnySubstring(lowerMsg, "rate limit", "rate_limit", "too many requests", "quota exceeded", "concurrency limit") {
 		return http.StatusTooManyRequests
 	}
 
@@ -289,11 +346,26 @@ func classifyResponsesPreOutputStreamStatus(
 			"content_policy_violation",
 			"content_filter",
 		) ||
-		containsAnySubstring(lowerReason, "content_filter")) {
+		containsAnySubstring(lowerReason, "content_filter", "max_output_tokens")) {
 		return http.StatusBadRequest
 	}
 
-	// 4. Overloaded / unavailable / upstream server_error -> 503.
+	// 4. Standalone "429" token in upstream error text (checked after client 400
+	// validation so numeric values like "42900 tokens" or "invalid value: 429"
+	// are never misclassified as rate limits).
+	if containsStandaloneNumberToken(lowerMsg, "429") {
+		return http.StatusTooManyRequests
+	}
+
+	// 5. Upstream timeout -> 504.
+	if numericStatus == http.StatusGatewayTimeout ||
+		numericStatus == 524 ||
+		containsAnySubstring(lowerCode, "timeout", "timed_out") ||
+		containsAnySubstring(lowerType, "timeout") {
+		return http.StatusGatewayTimeout
+	}
+
+	// 6. Overloaded / unavailable / upstream server_error -> 503.
 	if numericStatus == http.StatusServiceUnavailable ||
 		numericStatus == 529 ||
 		containsAnySubstring(lowerCode, "server_error", "overloaded", "service_unavailable", "model_overloaded", "slow_down") ||
@@ -302,8 +374,29 @@ func classifyResponsesPreOutputStreamStatus(
 		return http.StatusServiceUnavailable
 	}
 
-	// 5. Fallback -> 502 Bad Gateway (never default 500).
+	// 7. Fallback -> 502 Bad Gateway (never default 500).
 	return http.StatusBadGateway
+}
+
+func containsStandaloneNumberToken(s string, token string) bool {
+	if s == "" || token == "" {
+		return false
+	}
+	for offset := 0; offset < len(s); {
+		idx := strings.Index(s[offset:], token)
+		if idx < 0 {
+			return false
+		}
+		start := offset + idx
+		end := start + len(token)
+		prevIsDigit := start > 0 && s[start-1] >= '0' && s[start-1] <= '9'
+		nextIsDigit := end < len(s) && s[end] >= '0' && s[end] <= '9'
+		if !prevIsDigit && !nextIsDigit {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
 }
 
 func extractResponsesStreamHTTPStatus(

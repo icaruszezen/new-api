@@ -392,11 +392,11 @@ func TestRelayInfoShouldBufferResponsesStreamPreOutput(t *testing.T) {
 			wantBuf: false,
 		},
 		{
-			name: "stream_prelude_enabled degrades to pass-through",
+			name: "stream_prelude_enabled still allows pre-output buffering",
 			setup: func(info *RelayInfo, _ *gin.Context) {
 				info.ChannelSetting.StreamPreludeEnabled = true
 			},
-			wantBuf: false,
+			wantBuf: true,
 		},
 		{
 			name: "already written response degrades to pass-through",
@@ -416,6 +416,50 @@ func TestRelayInfoShouldBufferResponsesStreamPreOutput(t *testing.T) {
 			name: "codex adaptor enabled",
 			setup: func(info *RelayInfo, _ *gin.Context) {
 				info.ApiType = constant.APITypeCodex
+			},
+			wantBuf: true,
+		},
+		{
+			name: "deepseek adaptor enabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeDeepSeek
+			},
+			wantBuf: true,
+		},
+		{
+			name: "perplexity adaptor enabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypePerplexity
+			},
+			wantBuf: true,
+		},
+		{
+			name: "tencent tokenhub single key enabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeTencent
+				info.ApiKey = "sk-tokenhub-key"
+			},
+			wantBuf: true,
+		},
+		{
+			name: "tencent tc3 pipe key disabled",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeTencent
+				info.ApiKey = "app|secretId|secretKey"
+			},
+			wantBuf: false,
+		},
+		{
+			name: "advanced custom native route falls back to RequestURLPath",
+			setup: func(info *RelayInfo, c *gin.Context) {
+				info.ApiType = constant.APITypeAdvancedCustom
+				info.RequestURLPath = "/v1/responses?foo=bar"
+				c.Request = nil
+				info.ChannelOtherSettings.AdvancedCustom = &dto.AdvancedCustomConfig{
+					Routes: []dto.AdvancedCustomRoute{
+						{IncomingPath: "/v1/responses", UpstreamPath: "/v1/responses", Converter: "none"},
+					},
+				}
 			},
 			wantBuf: true,
 		},

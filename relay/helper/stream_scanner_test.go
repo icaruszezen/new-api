@@ -1264,4 +1264,116 @@ func TestStreamScannerHandler_WithDeferEventStreamHeaders(t *testing.T) {
 		assert.Equal(t, []string{"turn-2"}, recorder.Header().Values("X-Codex-Turn-State"))
 		assert.Equal(t, "data: first\n\ndata: second\n\n", recorder.Body.String())
 	})
+
+	t.Run("ping commit callback flushes buffered events before writing keepalive ping", func(t *testing.T) {
+		general := operation_setting.GetGeneralSetting()
+		prevPingEnabled := general.PingIntervalEnabled
+		prevPingSeconds := general.PingIntervalSeconds
+		general.PingIntervalEnabled = true
+		general.PingIntervalSeconds = 1
+		t.Cleanup(func() {
+			general.PingIntervalEnabled = prevPingEnabled
+			general.PingIntervalSeconds = prevPingSeconds
+		})
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+
+		var bodyMu sync.Mutex
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		pingSeen := make(chan struct{}, 1)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+		info := &relaycommon.RelayInfo{IsStream: true}
+
+		var (
+			buffered  []string
+			committed bool
+		)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			StreamScannerHandler(c, resp, info, func(data string, sr *StreamResult) {
+				if !committed {
+					buffered = append(buffered, data)
+					return
+				}
+				bodyMu.Lock()
+				err := StringData(c, data)
+				bodyMu.Unlock()
+				require.NoError(t, err)
+			}, WithDeferEventStreamHeaders(), WithDeferredPingCommit(func(commitHeaders func()) bool {
+				if committed {
+					return true
+				}
+				committed = true
+				bodyMu.Lock()
+				commitHeaders()
+				for _, item := range buffered {
+					_ = StringData(c, item)
+				}
+				bodyMu.Unlock()
+				buffered = nil
+				select {
+				case pingSeen <- struct{}{}:
+				default:
+				}
+				return true
+			}))
+		}()
+
+		_, err := io.WriteString(pw, "data: prelude\n\n")
+		require.NoError(t, err)
+		select {
+		case <-pingSeen:
+		case <-time.After(4 * time.Second):
+			t.Fatal("deferred ping commit callback did not fire")
+		}
+		_, err = io.WriteString(pw, "data: after-ping\n\ndata: [DONE]\n\n")
+		require.NoError(t, err)
+		require.NoError(t, pw.Close())
+
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("scanner did not exit")
+		}
+
+		body := recorder.Body.String()
+		preludeIdx := strings.Index(body, "data: prelude")
+		pingIdx := strings.Index(body, ": PING")
+		afterIdx := strings.Index(body, "data: after-ping")
+		require.GreaterOrEqual(t, preludeIdx, 0)
+		assert.Greater(t, pingIdx, preludeIdx, "prelude must flush before keepalive ping")
+		assert.Greater(t, afterIdx, pingIdx, "post-ping frames must stream after ping")
+		assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
+	})
+
+	t.Run("non-data line observer captures raw non-SSE lines", func(t *testing.T) {
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"application/json"}},
+			Body:       io.NopCloser(strings.NewReader("{\n\"error\":{\"message\":\"bad\"}\n}\n")),
+		}
+		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
+
+		var observed []string
+		StreamScannerHandler(c, resp, info, func(string, *StreamResult) {
+			t.Fatal("raw JSON lines must not invoke SSE dataHandler")
+		}, WithDeferEventStreamHeaders(), WithNonDataLineObserver(func(line string) {
+			observed = append(observed, line)
+		}))
+
+		assert.Equal(t, []string{"{", `"error":{"message":"bad"}`, "}"}, observed)
+	})
 }

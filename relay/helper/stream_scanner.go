@@ -142,6 +142,8 @@ type StreamScannerOption func(*streamScannerConfig)
 type streamScannerConfig struct {
 	isFirstResponse         func(data string) bool
 	deferEventStreamHeaders bool
+	onDeferredPing          func(commitHeaders func()) bool
+	onNonDataLine           func(line string)
 }
 
 // WithFirstResponsePredicate delays info.SetFirstResponseTime until a
@@ -160,6 +162,24 @@ func WithFirstResponsePredicate(pred func(data string) bool) StreamScannerOption
 func WithDeferEventStreamHeaders() StreamScannerOption {
 	return func(cfg *streamScannerConfig) {
 		cfg.deferEventStreamHeaders = true
+	}
+}
+
+// WithDeferredPingCommit runs fn under the stream write lock when a ping tick
+// fires while SSE headers are still deferred. Returning true after invoking
+// commitHeaders flushes buffered prelude events and allows the ping to write;
+// returning false skips the ping.
+func WithDeferredPingCommit(fn func(commitHeaders func()) bool) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.onDeferredPing = fn
+	}
+}
+
+// WithNonDataLineObserver observes raw lines that are neither SSE `data:`
+// frames nor `[DONE]` markers. Invoked only from the scanner goroutine.
+func WithNonDataLineObserver(fn func(line string)) StreamScannerOption {
+	return func(cfg *streamScannerConfig) {
+		cfg.onNonDataLine = fn
 	}
 }
 
@@ -303,7 +323,9 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 						writeMutex.Lock()
 						defer writeMutex.Unlock()
 						if !headersCommitted.Load() {
-							return
+							if cfg.onDeferredPing == nil || !cfg.onDeferredPing(commitStreamHeaders) || !headersCommitted.Load() {
+								return
+							}
 						}
 						sent = true
 						err = PingData(c)
@@ -405,6 +427,10 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 				data = strings.TrimSpace(line[len("data:"):])
 			case strings.TrimSpace(line) == "[DONE]":
 				data = "[DONE]"
+			default:
+				if cfg.onNonDataLine != nil {
+					cfg.onNonDataLine(line)
+				}
 			}
 			if data == "" {
 				continue

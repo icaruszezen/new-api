@@ -1002,9 +1002,6 @@ func (info *RelayInfo) ShouldBufferResponsesStreamPreOutput(c *gin.Context) bool
 	if info.ChannelMeta == nil || !info.ChannelSetting.ResponsesStreamPreOutputRetryEnabled {
 		return false
 	}
-	if info.ChannelSetting.StreamPreludeEnabled {
-		return false
-	}
 	if c != nil && c.Writer != nil && c.Writer.Written() {
 		return false
 	}
@@ -1017,17 +1014,29 @@ func (info *RelayInfo) ShouldBufferResponsesStreamPreOutput(c *gin.Context) bool
 		constant.APITypeCloudflare,
 		constant.APITypeVolcEngine,
 		constant.APITypeAli,
+		constant.APITypeDeepSeek,
+		constant.APITypePerplexity,
 		constant.APITypeNewAPI,
 		constant.APITypeSub2API:
 		return true
+	case constant.APITypeTencent:
+		// Single-token TokenHub keys dispatch to openai.Adaptor; pipe-delimited
+		// TC3 credentials use the native Tencent adaptor which does not support Responses.
+		return !strings.Contains(info.ApiKey, "|")
 	case constant.APITypeAdvancedCustom:
 		cfg := info.ChannelOtherSettings.AdvancedCustom
 		if cfg == nil {
 			return false
 		}
-		path := "/v1/responses"
+		path := ""
 		if c != nil && c.Request != nil && c.Request.URL != nil && c.Request.URL.Path != "" {
 			path = common.NormalizeRelayPath(c.Request.URL.Path)
+		} else if info.RequestURLPath != "" {
+			rawPath, _, _ := strings.Cut(info.RequestURLPath, "?")
+			path = common.NormalizeRelayPath(rawPath)
+		}
+		if path == "" {
+			path = "/v1/responses"
 		}
 		route, ok := cfg.MatchPathForModel(path, info.OriginModelName)
 		if !ok {

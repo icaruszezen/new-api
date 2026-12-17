@@ -274,3 +274,73 @@ func TestRelayResponsesPreOutputRetryDisabledChannelDoesNotRetry(t *testing.T) {
 	assert.Contains(t, recorder.Body.String(), `"type":"response.failed"`)
 	assert.Empty(t, channelRetryConsumeLogs(t, db))
 }
+
+func TestRelayResponsesPreOutputRetryCleansStaleSSEHeadersOnCrossChannelJSONError(t *testing.T) {
+	db := setupCrossChannelRetryLogEnv(t, 1, true)
+	restoreRetry := operation_setting.SetRetrySettingForTest(
+		operation_setting.DefaultRetryFailureStatusCode,
+		operation_setting.DefaultRetryFailureErrorMessage,
+		[]string{"default"},
+	)
+	t.Cleanup(restoreRetry)
+
+	// Channel 1 does not enable pre-output buffering so doRequest sets SSE headers,
+	// then returns HTTP 429 before writing any bytes.
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error":{"type":"rate_limit_error","message":"busy"}}`)
+	}))
+	t.Cleanup(first.Close)
+
+	// Channel 2 enables pre-output buffering and returns an unmatched 400 JSON error.
+	second := newScriptedResponsesSSEUpstream(t, responsesStreamInvalidReqSSE)
+
+	ch1 := createChannelRetryTestChannel(t, db, 112, constant.ChannelTypeOpenAI, first.URL, "", "")
+	ch2Setting := `{"responses_stream_pre_output_retry_enabled":true,"responses_stream_pre_output_retry_keywords":["rate limit"]}`
+	ch2 := createChannelRetryTestChannel(t, db, 113, constant.ChannelTypeOpenAI, second.server.URL, ch2Setting, "")
+	createCrossChannelAbility(t, db, ch1)
+	createCrossChannelAbility(t, db, ch2)
+
+	c, recorder := newChannelRetryRelayContext(t, "/v1/responses", ch1, responsesPreOutputStreamReq)
+	Relay(c, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusBadRequest, recorder.Code, recorder.Body.String())
+	assert.Equal(t, "application/json; charset=utf-8", recorder.Header().Get("Content-Type"))
+	assert.Empty(t, recorder.Header().Get("Transfer-Encoding"))
+	assert.Empty(t, recorder.Header().Get("X-Accel-Buffering"))
+	assert.Empty(t, recorder.Header().Get("Cache-Control"))
+	assert.Empty(t, recorder.Header().Get("Connection"))
+	assert.Contains(t, recorder.Body.String(), "prompt too long")
+	assert.Equal(t, []string{"112", "113"}, c.GetStringSlice("use_channel"))
+}
+
+func TestRelayResponsesPreOutputRetryUnmatched401TriggersAutoBanWithoutRetrying(t *testing.T) {
+	db := setupCrossChannelRetryLogEnv(t, 1, true)
+	prevAutoDisable := common.AutomaticDisableChannelEnabled
+	common.AutomaticDisableChannelEnabled = true
+	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = prevAutoDisable })
+
+	first := newScriptedResponsesSSEUpstream(t, `data: {"type":"error","error":{"type":"authentication_error","code":"invalid_api_key","message":"incorrect api key"}}`+"\n\n")
+	second := newScriptedResponsesSSEUpstream(t, responsesStreamOKSSE)
+
+	setting := `{"retry_times":2,"retry_interval_ms":0,"responses_stream_pre_output_retry_enabled":true,"responses_stream_pre_output_retry_keywords":["rate limit"]}`
+	ch1 := createChannelRetryTestChannel(t, db, 114, constant.ChannelTypeOpenAI, first.server.URL, setting, "")
+	ch2 := createChannelRetryTestChannel(t, db, 115, constant.ChannelTypeOpenAI, second.server.URL, "", "")
+	createCrossChannelAbility(t, db, ch1)
+	createCrossChannelAbility(t, db, ch2)
+
+	c, recorder := newChannelRetryRelayContext(t, "/v1/responses", ch1, responsesPreOutputStreamReq)
+	Relay(c, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusUnauthorized, recorder.Code, recorder.Body.String())
+	assert.Equal(t, 1, first.attemptCount(), "unmatched 401 must not retry same channel")
+	assert.Equal(t, 0, second.attemptCount(), "unmatched 401 must not switch channel")
+	require.Eventually(t, func() bool {
+		var updated model.Channel
+		if err := db.First(&updated, ch1.Id).Error; err != nil {
+			return false
+		}
+		return updated.Status == common.ChannelStatusAutoDisabled
+	}, 5*time.Second, 20*time.Millisecond, "unmatched 401 must still trigger auto-ban when enabled")
+}

@@ -209,6 +209,16 @@ func IsCompletedResponsesStatus(status []byte) bool {
 	return parseResponsesStatus(status) == "completed"
 }
 
+// IsFailedResponsesStatus reports a terminal Responses status of failed.
+func IsFailedResponsesStatus(status []byte) bool {
+	return parseResponsesStatus(status) == "failed"
+}
+
+// IsIncompleteResponsesStatus reports a terminal Responses status of incomplete.
+func IsIncompleteResponsesStatus(status []byte) bool {
+	return parseResponsesStatus(status) == "incomplete"
+}
+
 // IsFailedOrIncompleteResponsesStatus is the first-token-error status signal
 // (failed / incomplete). Cancelled is intentionally excluded.
 func IsFailedOrIncompleteResponsesStatus(status []byte) bool {

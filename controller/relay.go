@@ -118,6 +118,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
+				if !c.Writer.Written() {
+					headers := c.Writer.Header()
+					headers.Del("Transfer-Encoding")
+					headers.Del("X-Accel-Buffering")
+					headers.Del("Cache-Control")
+					headers.Del("Connection")
+					headers.Del("X-Reasoning-Included")
+					headers.Del("X-Codex-Turn-State")
+				}
 				c.Header("Content-Type", "application/json; charset=utf-8")
 			}
 			switch relayFormat {

@@ -78,31 +78,6 @@ const (
 	MaxResponsesStreamRetryKeywordLength = 512
 )
 
-// NormalizeResponsesStreamPreOutputRetryKeywords trims whitespace, drops empty
-// entries, and deduplicates exact trimmed keywords while preserving order.
-func NormalizeResponsesStreamPreOutputRetryKeywords(keywords []string) []string {
-	if len(keywords) == 0 {
-		return nil
-	}
-	normalized := make([]string, 0, len(keywords))
-	seen := make(map[string]struct{}, len(keywords))
-	for _, keyword := range keywords {
-		trimmed := strings.TrimSpace(keyword)
-		if trimmed == "" {
-			continue
-		}
-		if _, exists := seen[trimmed]; exists {
-			continue
-		}
-		seen[trimmed] = struct{}{}
-		normalized = append(normalized, trimmed)
-	}
-	if len(normalized) == 0 {
-		return nil
-	}
-	return normalized
-}
-
 // ValidateResponsesStreamPreOutputRetry validates save-time keyword limits for
 // per-channel /v1/responses pre-output stream error retry settings.
 func (s *ChannelSettings) ValidateResponsesStreamPreOutputRetry() error {

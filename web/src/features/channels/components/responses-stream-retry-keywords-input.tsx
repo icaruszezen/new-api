@@ -54,6 +54,9 @@ export function ResponsesStreamRetryKeywordsInput(
 
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
+      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+        return
+      }
       event.preventDefault()
       if (draft.trim()) {
         commitRawText(draft)
@@ -63,6 +66,12 @@ export function ResponsesStreamRetryKeywordsInput(
     if (event.key === 'Backspace' && draft === '' && props.value.length > 0) {
       event.preventDefault()
       props.onChange(props.value.slice(0, -1))
+    }
+  }
+
+  const handleBlur = () => {
+    if (draft.trim()) {
+      commitRawText(draft)
     }
   }
 
@@ -89,6 +98,7 @@ export function ResponsesStreamRetryKeywordsInput(
           disabled={props.disabled}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
+          onBlur={handleBlur}
           onKeyDown={handleKeyDown}
           onPaste={handlePaste}
           placeholder={t(

@@ -102,4 +102,42 @@ describe('ResponsesStreamRetryKeywordsInput', () => {
     expect(screen.getAllByRole('listitem')).toHaveLength(1)
     expect(screen.getByText('first error')).toBeInTheDocument()
   })
+
+  test('blur commits uncommitted draft text so submitting directly does not lose keywords', () => {
+    render(<ControlledKeywordsInput />)
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, {
+      target: { value: 'Upstream rate limit exceeded, please retry later' },
+    })
+    fireEvent.blur(input)
+
+    expect(
+      screen.getByText('Upstream rate limit exceeded, please retry later')
+    ).toBeInTheDocument()
+    expect(input).toHaveValue('')
+  })
+
+  test('Enter during IME composition does not prematurely commit draft', () => {
+    render(<ControlledKeywordsInput />)
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'shangyou' } })
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true, keyCode: 229 })
+
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+    expect(input).toHaveValue('shangyou')
+  })
+
+  test('deduplicates keywords case-insensitively while preserving first casing', () => {
+    render(<ControlledKeywordsInput initial={['Rate Limit']} />)
+
+    const input = screen.getByRole('textbox')
+    fireEvent.change(input, { target: { value: 'rate limit' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+
+    expect(screen.getAllByRole('listitem')).toHaveLength(1)
+    expect(screen.getByText('Rate Limit')).toBeInTheDocument()
+    expect(input).toHaveValue('')
+  })
 })

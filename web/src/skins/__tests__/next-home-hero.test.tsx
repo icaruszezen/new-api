@@ -112,13 +112,13 @@ describe('next landing hero', () => {
     )
 
     const postBadge = screen.getByText('POST')
-    expect(postBadge).toHaveClass('rounded-[5px]', 'border')
+    expect(postBadge).toHaveClass('rounded-[4px]', 'font-mono')
 
     const card = postBadge.parentElement
     expect(card).toHaveClass(
-      'backdrop-blur-md',
-      'max-w-[540px]',
-      'rounded-[10px]'
+      'backdrop-blur-xl',
+      'max-w-[548px]',
+      'rounded-[11px]'
     )
   })
 

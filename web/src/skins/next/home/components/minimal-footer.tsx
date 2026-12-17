@@ -113,7 +113,7 @@ export function MinimalFooter() {
   }
 
   return (
-    <footer className='border-border/75 border-t'>
+    <footer className='border-border/75 overflow-hidden border-t'>
       <AnimateInView
         ignoreReducedMotion
         className={cn(PUBLIC_MEASURE_CLASS, 'py-5')}

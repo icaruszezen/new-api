@@ -179,4 +179,10 @@ describe('next landing footer notices', () => {
     ).toHaveAttribute('href', '/user-agreement')
     expect(screen.queryByRole('link', { name: 'Privacy Policy' })).toBeNull()
   })
+
+  test('clips animated reveal overflow on the footer so entrance transforms never expand document scroll height', () => {
+    render(<MinimalFooter />)
+
+    expect(screen.getByRole('contentinfo')).toHaveClass('overflow-hidden')
+  })
 })

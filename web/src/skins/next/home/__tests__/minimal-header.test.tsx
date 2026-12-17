@@ -29,6 +29,7 @@ const routerStateRef = vi.hoisted(() => ({ pathname: '/' }))
 const authUserRef = vi.hoisted(() => ({
   current: null as { username: string } | null,
 }))
+const systemConfigLoadingRef = vi.hoisted(() => ({ current: false }))
 
 const NAV_LINKS: TopNavLink[] = [
   { title: 'Home', href: '/' },
@@ -66,7 +67,7 @@ vi.mock('@/hooks/use-system-config', () => ({
   useSystemConfig: () => ({
     systemName: 'AIGC Pro',
     logo: '',
-    loading: false,
+    loading: systemConfigLoadingRef.current,
     logoLoaded: true,
     footerHtml: undefined,
   }),
@@ -109,6 +110,7 @@ describe('next public header', () => {
   beforeEach(() => {
     routerStateRef.pathname = '/'
     authUserRef.current = null
+    systemConfigLoadingRef.current = false
   })
 
   test('places the logo on the left, nav links in the center, and sign-in on the right', () => {
@@ -317,5 +319,25 @@ describe('next public header', () => {
     expect(
       mobileHome.querySelector('[data-nav-indicator="active"]')
     ).toBeInTheDocument()
+  })
+
+  test('renders the auth control immediately while system config is still loading so right-side header actions do not shift', () => {
+    systemConfigLoadingRef.current = true
+    const { rerender } = render(<MinimalHeader variant='floating' />)
+
+    const actions = screen.getByRole('navigation').lastElementChild
+    expect(
+      within(actions as HTMLElement).getByRole('link', { name: 'Sign in' })
+    ).toBeInTheDocument()
+
+    authUserRef.current = { username: 'z' }
+    rerender(<MinimalHeader variant='floating' />)
+
+    expect(
+      within(actions as HTMLElement).getByRole('button', { name: 'Account' })
+    ).toBeInTheDocument()
+    expect(
+      within(actions as HTMLElement).queryByRole('link', { name: 'Sign in' })
+    ).toBeNull()
   })
 })

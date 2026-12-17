@@ -39,29 +39,29 @@ export function ProviderStrip() {
   return (
     <section
       aria-label={t('Supported providers')}
-      className='border-border/75 border-t pt-7 pb-10 md:pt-8 md:pb-12'
+      className='border-border/75 border-t pt-7 pb-10 md:pt-8 md:pb-14'
     >
       <AnimateInView
         as='span'
         ignoreReducedMotion
-        className='text-muted-foreground block text-xs font-medium tracking-[0.06em]'
+        className='text-muted-foreground block text-[11px] font-medium tracking-[0.06em]'
       >
         {t('Works with')}
       </AnimateInView>
 
-      <ul className='mt-4 flex flex-wrap items-center gap-3'>
+      <ul className='mt-3.5 flex flex-wrap items-center gap-2.5'>
         {PROVIDERS.map((provider, index) => (
           <AnimateInView
             key={provider.name}
             as='li'
             ignoreReducedMotion
             delay={100 + index * 70}
-            className='text-foreground/85 hover:text-foreground inline-flex items-center gap-2 rounded-full border border-white/90 bg-white/82 px-3.5 py-1.5 shadow-[0_4px_14px_-4px_rgb(15_23_42/0.09),0_1px_3px_rgb(15_23_42/0.04)] ring-1 ring-slate-900/[0.04] backdrop-blur-sm transition-[transform,border-color,background-color,box-shadow,color] duration-200 hover:-translate-y-0.5 hover:bg-white dark:border-white/[0.11] dark:bg-white/[0.045] dark:text-slate-200 dark:shadow-[0_4px_14px_-4px_rgb(0_0_0/0.45)] dark:ring-white/[0.03] dark:hover:border-white/22 dark:hover:bg-white/[0.09] dark:hover:text-white'
+            className='text-foreground/85 hover:text-foreground inline-flex items-center gap-1.5 rounded-full border border-white/90 bg-white/85 px-3 py-1 shadow-[0_3px_12px_-4px_rgb(15_23_42/0.09),0_1px_2px_rgb(15_23_42/0.04)] ring-1 ring-slate-900/[0.04] backdrop-blur-sm transition-[transform,border-color,background-color,box-shadow,color] duration-200 hover:-translate-y-0.5 hover:bg-white dark:border-white/[0.11] dark:bg-white/[0.045] dark:text-slate-200 dark:shadow-[0_4px_14px_-4px_rgb(0_0_0/0.45)] dark:ring-white/[0.03] dark:hover:border-white/22 dark:hover:bg-white/[0.09] dark:hover:text-white'
           >
             <span aria-hidden='true' className='flex items-center'>
-              {getLobeIcon(provider.icon, 16)}
+              {getLobeIcon(provider.icon, 14)}
             </span>
-            <span className='text-[13px] font-medium'>{provider.name}</span>
+            <span className='text-xs font-medium'>{provider.name}</span>
           </AnimateInView>
         ))}
       </ul>

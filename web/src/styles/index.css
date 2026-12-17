@@ -651,25 +651,25 @@ For commercial licensing, please contact support@quantumnous.com
 .landing-atmosphere {
   background-image:
     radial-gradient(
-      ellipse 62% 54% at 88% 18%,
-      rgb(186 230 253 / 0.28) 0%,
+      ellipse 58% 52% at 88% 18%,
+      rgb(186 230 253 / 0.2) 0%,
       transparent 68%
     ),
     radial-gradient(
-      ellipse 52% 48% at 96% 42%,
-      rgb(221 214 254 / 0.22) 0%,
+      ellipse 50% 44% at 95% 44%,
+      rgb(221 214 254 / 0.16) 0%,
       transparent 66%
     ),
     radial-gradient(
-      ellipse 58% 46% at 12% 85%,
-      rgb(226 244 248 / 0.35) 0%,
+      ellipse 54% 44% at 10% 92%,
+      rgb(224 242 248 / 0.26) 0%,
       transparent 72%
     ),
     linear-gradient(
-      145deg,
-      rgb(248 251 254 / 0.92) 0%,
-      rgb(241 247 252 / 0.85) 55%,
-      rgb(236 245 250 / 0.9) 100%
+      155deg,
+      rgb(252 253 255 / 0.96) 0%,
+      rgb(246 250 253 / 0.92) 58%,
+      rgb(240 247 251 / 0.94) 100%
     );
 }
 

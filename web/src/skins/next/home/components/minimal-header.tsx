@@ -45,7 +45,7 @@ import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { isNextConsoleHomePath } from '../../../console-home-path'
-import { LANDING_MEASURE_CLASS } from '../layout'
+import { LANDING_MEASURE_CLASS, PUBLIC_MEASURE_CLASS } from '../layout'
 
 const FLAT_NAV_LINK_CLASS =
   'text-muted-foreground hover:text-foreground relative rounded-none px-2.5 py-1.5 text-sm transition-colors'
@@ -53,7 +53,7 @@ const FLAT_NAV_LINK_CLASS =
 const FLAT_ACTIVE_NAV_LINK_CLASS = 'text-foreground font-medium'
 
 const FLOATING_NAV_LINK_CLASS =
-  'text-muted-foreground hover:text-foreground relative rounded-full px-3.5 py-1.5 text-sm transition-colors'
+  'text-muted-foreground hover:text-foreground relative rounded-full px-3 py-1 text-[13px] transition-colors'
 
 const FLOATING_ACTIVE_NAV_LINK_CLASS =
   'bg-teal-500/12 text-teal-700 hover:text-teal-700 font-medium dark:bg-teal-400/15 dark:text-teal-300 dark:hover:text-teal-300'
@@ -106,7 +106,7 @@ function HeaderNavLinks(props: HeaderNavLinksProps) {
                 'absolute bottom-0 left-1/2 size-1 -translate-x-1/2',
               !isSheet &&
                 isFloating &&
-                'absolute -bottom-[11px] left-1/2 h-[2.5px] w-6 -translate-x-1/2 dark:shadow-[0_0_8px_rgb(45_212_191/0.75)]'
+                'absolute -bottom-[10px] left-1/2 h-[2px] w-6 -translate-x-1/2 dark:shadow-[0_0_8px_rgb(45_212_191/0.75)]'
             )}
           />
         ) : null
@@ -203,7 +203,10 @@ export function MinimalHeader(props: MinimalHeaderProps) {
       <nav
         className={cn(
           isFloating
-            ? 'pointer-events-auto mx-auto flex h-13 w-full max-w-7xl touch-manipulation items-center justify-between gap-3 rounded-full border border-white/85 bg-white/78 px-4 shadow-[0_10px_32px_-8px_rgb(15_23_42/0.1),0_2px_8px_-2px_rgb(15_23_42/0.05)] ring-1 ring-slate-900/[0.04] backdrop-blur-xl sm:grid sm:h-14 sm:grid-cols-[1fr_auto_1fr] sm:gap-4 sm:px-6 dark:border-white/[0.11] dark:bg-[#0f1724]/72 dark:shadow-[0_12px_36px_-10px_rgb(0_0_0/0.6),inset_0_1px_0_rgb(255_255_255/0.06)] dark:ring-white/[0.03]'
+            ? [
+                PUBLIC_MEASURE_CLASS,
+                'pointer-events-auto flex h-12 touch-manipulation items-center justify-between gap-3 rounded-full border border-white/90 bg-white/80 px-4 shadow-[0_10px_30px_-8px_rgb(15_23_42/0.09),0_2px_8px_-2px_rgb(15_23_42/0.04)] ring-1 ring-slate-900/[0.04] backdrop-blur-xl sm:grid sm:h-12 sm:grid-cols-[1fr_auto_1fr] sm:gap-4 sm:px-5 dark:border-white/[0.11] dark:bg-[#0f1724]/72 dark:shadow-[0_12px_36px_-10px_rgb(0_0_0/0.6),inset_0_1px_0_rgb(255_255_255/0.06)] dark:ring-white/[0.03]',
+              ]
             : [
                 LANDING_MEASURE_CLASS,
                 'flex h-14 touch-manipulation items-center justify-between gap-3',

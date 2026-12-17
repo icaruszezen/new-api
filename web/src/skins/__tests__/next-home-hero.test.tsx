@@ -112,10 +112,14 @@ describe('next landing hero', () => {
     )
 
     const postBadge = screen.getByText('POST')
-    expect(postBadge).toHaveClass('rounded-[6px]', 'border')
+    expect(postBadge).toHaveClass('rounded-[5px]', 'border')
 
     const card = postBadge.parentElement
-    expect(card).toHaveClass('backdrop-blur-md', 'max-w-xl', 'rounded-[14px]')
+    expect(card).toHaveClass(
+      'backdrop-blur-md',
+      'max-w-[540px]',
+      'rounded-[10px]'
+    )
   })
 
   test('sends signed-out visitors to sign-up and signed-in visitors to the dashboard', () => {

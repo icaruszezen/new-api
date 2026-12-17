@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 /**
- * Shared horizontal measure for the next landing page. Header, main and
- * footer keep one left edge so the logo, headline and provider row line up.
+ * Shared horizontal measure for the next console shell.
  */
 export const LANDING_MEASURE_CLASS = 'mx-auto w-full max-w-7xl px-6'
+
+/**
+ * Centered editorial measure for next public pages (landing, pricing, channel
+ * monitoring). Header pill, main content and footer share one left edge with
+ * generous side breathing room on desktop viewports.
+ */
+export const PUBLIC_MEASURE_CLASS = 'mx-auto w-full max-w-5xl px-6'

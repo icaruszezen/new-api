@@ -32,7 +32,7 @@ export function LandingAtmosphere() {
       data-testid='landing-atmosphere'
       className='landing-atmosphere pointer-events-none absolute inset-0 -z-10 overflow-hidden select-none'
     >
-      <div className='landing-ink-mask absolute top-0 -right-8 w-[92vw] max-w-[420px] opacity-40 sm:right-0 sm:w-[74vw] sm:max-w-[580px] sm:opacity-55 md:w-[70vw] md:max-w-[960px] md:opacity-95 lg:w-[68vw] lg:max-w-[1160px] lg:opacity-100 xl:w-[65vw] xl:max-w-[1260px] dark:opacity-50 sm:dark:opacity-65 md:dark:opacity-95 lg:dark:opacity-100'>
+      <div className='landing-ink-mask absolute top-0 -right-8 w-[92vw] max-w-[420px] opacity-40 sm:right-0 sm:w-[74vw] sm:max-w-[580px] sm:opacity-55 md:top-2 md:w-[68vw] md:max-w-[960px] md:opacity-95 lg:top-0 lg:w-[64vw] lg:max-w-[1120px] lg:opacity-100 xl:w-[62vw] xl:max-w-[1220px] dark:opacity-50 sm:dark:opacity-65 md:dark:opacity-95 lg:dark:opacity-100'>
         <div className='landing-ink-enter'>
           <img
             src={heroInkLight}

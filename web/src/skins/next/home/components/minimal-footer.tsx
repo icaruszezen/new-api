@@ -26,7 +26,7 @@ import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { cn } from '@/lib/utils'
 
-import { LANDING_MEASURE_CLASS } from '../layout'
+import { PUBLIC_MEASURE_CLASS } from '../layout'
 
 const ATTRIBUTION_LINK = 'https://github.com/QuantumNous/new-api'
 const NOTICE_ROTATION_MS = 6000
@@ -116,7 +116,7 @@ export function MinimalFooter() {
     <footer className='border-border/75 border-t'>
       <AnimateInView
         ignoreReducedMotion
-        className={cn(LANDING_MEASURE_CLASS, 'py-6')}
+        className={cn(PUBLIC_MEASURE_CLASS, 'py-5')}
       >
         {footerHtml && (
           <HtmlContent

@@ -301,7 +301,7 @@ describe('next public header', () => {
     expect(header).toHaveClass('sticky', 'top-0')
 
     const nav = screen.getByRole('navigation')
-    expect(nav).toHaveClass('rounded-full', 'backdrop-blur-xl', 'max-w-7xl')
+    expect(nav).toHaveClass('rounded-full', 'backdrop-blur-xl', 'max-w-5xl')
 
     const home = screen.getByRole('link', { name: 'Home' })
     expect(home).toHaveAttribute('aria-current', 'page')

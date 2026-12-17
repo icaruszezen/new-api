@@ -75,11 +75,11 @@ describe('next landing hero', () => {
     ).toHaveTextContent(`${window.location.origin}/v1/chat/completions`)
   })
 
-  test('renders both headline lines in bold foreground with sheen and staggered fade-up', () => {
+  test('renders both headline lines in semibold foreground with sheen and staggered fade-up', () => {
     render(<Hero isAuthenticated={false} />)
 
     const heading = screen.getByRole('heading', { level: 1 })
-    expect(heading).toHaveClass('font-bold')
+    expect(heading).toHaveClass('font-semibold')
 
     const firstLine = screen.getByText('One API.')
     expect(firstLine).toHaveClass('landing-headline-sheen')

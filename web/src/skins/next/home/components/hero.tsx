@@ -55,7 +55,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
 
   return (
     <section className='flex flex-1 flex-col justify-center pt-12 pb-10 sm:pt-14 sm:pb-10'>
-      <h1 className='text-foreground text-[clamp(2.35rem,4.4vw,3.65rem)] leading-[1.14] font-bold tracking-[-0.03em]'>
+      <h1 className='text-foreground text-[clamp(2.35rem,4.4vw,3.6rem)] leading-[1.16] font-semibold tracking-[-0.025em]'>
         {HEADLINE_LINES.map((line) => (
           <span
             key={line.text}
@@ -106,7 +106,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
         className='landing-animate-fade-up mt-11 flex h-11 max-w-[548px] items-center gap-2.5 rounded-[11px] border border-white/95 bg-linear-to-r from-white/82 via-white/64 to-white/40 pr-2 pl-3 shadow-[0_10px_28px_-6px_rgb(15_23_42/0.12),0_3px_8px_-2px_rgb(15_23_42/0.06),inset_0_1px_0_rgb(255_255_255/0.95)] ring-1 ring-slate-900/[0.055] backdrop-blur-xl transition-[background-color,border-color,box-shadow] duration-300 hover:from-white/88 hover:via-white/72 hover:to-white/50 sm:mt-13 dark:border-white/[0.11] dark:from-[#1e2738]/84 dark:via-[#1d2738]/66 dark:to-[#1a283a]/42 dark:shadow-[0_14px_34px_-8px_rgb(0_0_0/0.62),0_4px_10px_-2px_rgb(0_0_0/0.35),inset_0_1px_0_rgb(255_255_255/0.09)] dark:ring-black/20 dark:hover:border-white/[0.18] dark:hover:from-[#222c3f]/88 dark:hover:via-[#212c3f]/72 dark:hover:to-[#1e2e42]/50'
         style={{ animationDelay: '520ms' }}
       >
-        <span className='shrink-0 rounded-[4px] bg-[#d6f5ef] px-1.5 py-[2px] font-mono text-[10px] leading-4 font-bold tracking-wider text-[#169385] dark:bg-[#82d6c2] dark:text-[#0d2e2a]'>
+        <span className='shrink-0 rounded-[4px] bg-[#d6f5ef] px-1.5 py-[2px] font-mono text-[10px] leading-4 font-semibold tracking-wider text-[#169385] dark:bg-[#82d6c2] dark:text-[#0d2e2a]'>
           POST
         </span>
         <code

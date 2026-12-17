@@ -26,6 +26,9 @@ For commercial licensing, please contact support@quantumnous.com
  * that activates it. Loaded globally so font-switching is instantaneous
  * with no FOUT once the variable is fetched. */
 @import '@fontsource-variable/lora';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource-variable/noto-sans-sc';
 
 @import './theme.css';
 @import './theme-presets.css';
@@ -605,6 +608,18 @@ For commercial licensing, please contact support@quantumnous.com
    cohesive across presets. */
 [data-next-public],
 [data-skin='next'][data-next-public] {
+  --next-font-sans:
+    'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'HarmonyOS Sans SC', 'MiSans', 'Hiragino Sans GB', 'Noto Sans SC Variable',
+    'Noto Sans SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    sans-serif;
+  --next-font-mono:
+    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
+    Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --font-body: var(--next-font-sans);
+  font-family: var(--next-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
   --background: oklch(0.986 0.006 232);
   --foreground: oklch(0.18 0.02 255);
   --card: oklch(1 0 0);
@@ -643,6 +658,10 @@ For commercial licensing, please contact support@quantumnous.com
   --border: oklch(1 0 0 / 12%);
   --input: oklch(1 0 0 / 15%);
   --ring: oklch(0.73 0.135 178 / 38%);
+}
+
+[data-next-public] :is(.font-mono, code, pre, kbd, samp) {
+  font-family: var(--next-font-mono);
 }
 
 /* Cool atmospheric backdrop beneath the next landing wave artwork: subtle

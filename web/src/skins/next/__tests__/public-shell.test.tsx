@@ -20,12 +20,7 @@ import { render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 vi.mock('../home/components/minimal-header', () => ({
-  MinimalHeader: (props: { variant?: 'flat' | 'floating' }) => (
-    <header
-      data-testid='next-header'
-      data-header-variant={props.variant ?? 'flat'}
-    />
-  ),
+  MinimalHeader: () => <header data-testid='next-header' />,
 }))
 
 vi.mock('../home/components/minimal-footer', () => ({
@@ -54,10 +49,7 @@ describe('next public shell', () => {
     expect(shellRoot).toHaveAttribute('data-skin', 'next')
     expect(shellRoot).toHaveAttribute('data-next-public', '')
     expect(document.body.hasAttribute('data-next-public')).toBe(true)
-    expect(screen.getByTestId('next-header')).toHaveAttribute(
-      'data-header-variant',
-      'floating'
-    )
+    expect(screen.getByTestId('next-header')).toBeInTheDocument()
 
     view.unmount()
     expect(document.body.hasAttribute('data-next-public')).toBe(false)

@@ -54,7 +54,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
   const endpoint = useChatCompletionsEndpoint()
 
   return (
-    <section className='pt-14 pb-12 sm:pt-18 md:pt-22 md:pb-14 lg:pt-24 lg:pb-16'>
+    <section className='flex flex-1 flex-col justify-center pt-12 pb-10 sm:pt-14 sm:pb-10'>
       <h1 className='text-foreground text-[clamp(2.35rem,4.4vw,3.65rem)] leading-[1.14] font-bold tracking-[-0.03em]'>
         {HEADLINE_LINES.map((line) => (
           <span

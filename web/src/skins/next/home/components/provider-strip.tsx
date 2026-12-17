@@ -39,7 +39,7 @@ export function ProviderStrip() {
   return (
     <section
       aria-label={t('Supported providers')}
-      className='border-border/75 border-t pt-7 pb-10 md:pt-8 md:pb-14'
+      className='border-border/75 mt-auto border-t pt-7 pb-10 sm:pt-8 sm:pb-12 md:pb-16'
     >
       <AnimateInView
         as='span'

@@ -147,7 +147,7 @@ describe('next landing page measure', () => {
     render(<NextHome />)
 
     const main = screen.getByRole('main')
-    expect(main).toHaveClass('max-w-5xl')
+    expect(main).toHaveClass('max-w-5xl', 'flex', 'flex-1', 'flex-col')
     expect(main).not.toHaveClass('max-w-7xl')
 
     const nav = screen.getByRole('navigation')

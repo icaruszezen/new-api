@@ -57,7 +57,9 @@ export function NextPublicShell(props: NextPublicShellProps) {
     >
       {props.atmosphere}
       <MinimalHeader variant='floating' />
-      <main className={`${PUBLIC_MEASURE_CLASS} flex-1`}>{props.children}</main>
+      <main className={`${PUBLIC_MEASURE_CLASS} flex flex-1 flex-col`}>
+        {props.children}
+      </main>
       <MinimalFooter />
       <NextTicketFab />
     </div>

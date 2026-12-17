@@ -64,6 +64,7 @@ describe('next landing provider strip', () => {
 
     const strip = screen.getByRole('region', { name: 'Supported providers' })
     expect(strip).toBeInTheDocument()
+    expect(strip).toHaveClass('mt-auto')
 
     for (const name of [
       'OpenAI',

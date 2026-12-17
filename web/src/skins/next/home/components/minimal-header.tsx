@@ -227,13 +227,9 @@ export function MinimalHeader() {
             loading={notifications.loading}
           />
 
-          {loading && (
-            <Skeleton className='size-10 rounded-md sm:h-8 sm:w-16' />
-          )}
-          {!loading && isAuthenticated && (
+          {isAuthenticated ? (
             <ProfileDropdown triggerClassName='size-10 rounded-full sm:size-7' />
-          )}
-          {!loading && !isAuthenticated && (
+          ) : (
             <Link
               to='/sign-in'
               className='px-1.5 text-sm font-medium transition-opacity hover:opacity-70'

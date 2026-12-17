@@ -32,7 +32,9 @@ vi.mock('@tanstack/react-router', () => ({
 }))
 
 vi.mock('../../home/components/minimal-header', () => ({
-  MinimalHeader: () => <header>console header</header>,
+  MinimalHeader: () => (
+    <header data-testid='next-header'>console header</header>
+  ),
 }))
 
 const { NextConsoleShell } = await import('../shell')
@@ -47,6 +49,14 @@ describe('next console shell', () => {
     const view = render(<NextConsoleShell previewOffset />)
 
     expect(document.body.hasAttribute('data-next-console')).toBe(true)
+    expect(screen.getByTestId('pricing-atmosphere')).toHaveAttribute(
+      'aria-hidden',
+      'true'
+    )
+    expect(screen.getByTestId('pricing-atmosphere')).toHaveClass(
+      'pricing-atmosphere'
+    )
+    expect(screen.getByTestId('next-header')).toBeInTheDocument()
     expect(screen.getByRole('main')).toHaveAttribute('id', 'content')
     expect(screen.getByRole('main')).toHaveClass('max-w-7xl')
     expect(screen.getByRole('main')).toHaveClass('flex')

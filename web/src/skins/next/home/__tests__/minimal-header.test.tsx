@@ -203,18 +203,18 @@ describe('next public header', () => {
     ).toBeNull()
   })
 
-  test('marks the current public route with aria-current and a centered active dot', () => {
+  test('marks the current public route with aria-current and a teal active indicator', () => {
     routerStateRef.pathname = '/pricing'
     render(<MinimalHeader />)
 
     const modelSquare = screen.getByRole('link', { name: 'Model Square' })
     expect(modelSquare).toHaveAttribute('aria-current', 'page')
-    expect(modelSquare).toHaveClass('text-foreground')
+    expect(modelSquare).toHaveClass('rounded-full', 'font-medium')
     expect(modelSquare).not.toHaveClass('underline')
-    const dot = modelSquare.querySelector('[data-nav-indicator="active"]')
-    expect(dot).not.toBeNull()
-    expect(dot).toHaveAttribute('aria-hidden', 'true')
-    expect(dot).toHaveClass('rounded-full')
+    const indicator = modelSquare.querySelector('[data-nav-indicator="active"]')
+    expect(indicator).not.toBeNull()
+    expect(indicator).toHaveAttribute('aria-hidden', 'true')
+    expect(indicator).toHaveClass('rounded-full')
 
     const home = screen.getByRole('link', { name: 'Home' })
     expect(home).not.toHaveAttribute('aria-current')
@@ -227,14 +227,24 @@ describe('next public header', () => {
     ).toBeNull()
   })
 
-  test('marks Console active in bar and mobile sheet after /dashboard redirects to overview', async () => {
+  test('marks Console active in floating bar and mobile sheet after /dashboard redirects to overview', async () => {
     const user = userEvent.setup()
     routerStateRef.pathname = '/dashboard/overview'
     render(<MinimalHeader />)
 
+    expect(screen.getByRole('banner')).toHaveAttribute(
+      'data-header-variant',
+      'floating'
+    )
+    expect(screen.getByRole('navigation')).toHaveClass(
+      'rounded-full',
+      'backdrop-blur-xl',
+      'max-w-5xl'
+    )
+
     const consoleLink = screen.getByRole('link', { name: 'Console' })
     expect(consoleLink).toHaveAttribute('aria-current', 'page')
-    expect(consoleLink).toHaveClass('text-foreground')
+    expect(consoleLink).toHaveClass('rounded-full', 'font-medium')
     expect(consoleLink).not.toHaveClass('underline')
     expect(
       consoleLink.querySelector('[data-nav-indicator="active"]')
@@ -252,6 +262,7 @@ describe('next public header', () => {
     const dialog = await screen.findByRole('dialog')
     const mobileConsole = within(dialog).getByRole('link', { name: 'Console' })
     expect(mobileConsole).toHaveAttribute('aria-current', 'page')
+    expect(mobileConsole).toHaveClass('text-foreground', 'font-medium')
     expect(
       mobileConsole.querySelector('[data-nav-indicator="active"]')
     ).toBeInTheDocument()
@@ -293,10 +304,10 @@ describe('next public header', () => {
     )
   })
 
-  test('renders a floating frosted pill navigation bar with teal active state in floating variant', async () => {
+  test('renders a floating frosted pill navigation bar with teal active state by default', async () => {
     const user = userEvent.setup()
     routerStateRef.pathname = '/'
-    render(<MinimalHeader variant='floating' />)
+    render(<MinimalHeader />)
 
     const header = screen.getByRole('banner')
     expect(header).toHaveAttribute('data-header-variant', 'floating')
@@ -323,7 +334,7 @@ describe('next public header', () => {
 
   test('renders the auth control immediately while system config is still loading so right-side header actions do not shift', () => {
     systemConfigLoadingRef.current = true
-    const { rerender } = render(<MinimalHeader variant='floating' />)
+    const { rerender } = render(<MinimalHeader />)
 
     const actions = screen.getByRole('navigation').lastElementChild
     expect(
@@ -331,7 +342,7 @@ describe('next public header', () => {
     ).toBeInTheDocument()
 
     authUserRef.current = { username: 'z' }
-    rerender(<MinimalHeader variant='floating' />)
+    rerender(<MinimalHeader />)
 
     expect(
       within(actions as HTMLElement).getByRole('button', { name: 'Account' })

@@ -28,15 +28,17 @@ import {
 } from '../../console-home-path'
 import { MinimalHeader } from '../home/components/minimal-header'
 import { LANDING_MEASURE_CLASS } from '../home/layout'
+import { PricingAtmosphere } from '../pricing/components/pricing-atmosphere'
 
 type NextConsoleShellProps = {
   previewOffset?: boolean
 }
 
 /**
- * Standalone next console chrome for the user homepage. Public pages use
- * `data-next-public`; this page mirrors `data-next-console` onto body so
- * portaled menus inherit the charcoal tokens without touching classic.
+ * Standalone next console chrome for the user homepage and subpages. Mirrors
+ * `data-next-console` onto body so portaled menus inherit the next cool-slate
+ * tokens without touching classic, and shares the Model Square ambient
+ * backdrop beneath the floating header.
  */
 export function NextConsoleShell(props: NextConsoleShellProps) {
   const pathname = useRouterState({
@@ -60,6 +62,7 @@ export function NextConsoleShell(props: NextConsoleShellProps) {
         props.previewOffset && 'pt-9 [&_header]:top-9'
       )}
     >
+      <PricingAtmosphere />
       <SkipToMain />
       <MinimalHeader />
       <main

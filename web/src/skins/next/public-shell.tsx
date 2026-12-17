@@ -56,7 +56,7 @@ export function NextPublicShell(props: NextPublicShellProps) {
       className='bg-background text-foreground relative isolate flex min-h-svh flex-col'
     >
       {props.atmosphere}
-      <MinimalHeader variant='floating' />
+      <MinimalHeader />
       <main className={`${PUBLIC_MEASURE_CLASS} flex flex-1 flex-col`}>
         {props.children}
       </main>

@@ -27,21 +27,41 @@ export type VendorModelGroup = {
   models: PricingModel[]
 }
 
-function vendorGroupKey(model: PricingModel): string {
+export function getVendorGroupKey(model: PricingModel): string {
   return model.vendor_name?.trim() || OTHER_VENDOR_GROUP_ID
 }
 
-const FEATURED_VENDOR_ORDER = ['openai', 'anthropic', 'gemini', 'grok'] as const
+const FEATURED_VENDOR_PRIORITY: ReadonlyArray<readonly string[]> = [
+  ['openai'],
+  ['anthropic', 'claude'],
+  ['google', 'gemini'],
+  ['deepseek'],
+  ['qwen', 'alibaba'],
+  ['meta'],
+  ['grok', 'xai'],
+]
 
-function vendorSortKey(group: VendorModelGroup): number {
-  const name = group.name.trim().toLowerCase()
-  const rank = FEATURED_VENDOR_ORDER.findIndex((item) => item === name)
-  return rank === -1 ? FEATURED_VENDOR_ORDER.length : rank
+function vendorPriorityRank(name: string): [number, number] {
+  const normalized = name.trim().toLowerCase()
+  for (let i = 0; i < FEATURED_VENDOR_PRIORITY.length; i += 1) {
+    const aliases = FEATURED_VENDOR_PRIORITY[i]
+    const subIndex = aliases.indexOf(normalized)
+    if (subIndex !== -1) {
+      return [i, subIndex]
+    }
+  }
+  return [FEATURED_VENDOR_PRIORITY.length, 0]
 }
 
 function compareVendorGroups(a: VendorModelGroup, b: VendorModelGroup): number {
-  const rankDelta = vendorSortKey(a) - vendorSortKey(b)
-  if (rankDelta !== 0) return rankDelta
+  const [rankA, subA] = vendorPriorityRank(a.name)
+  const [rankB, subB] = vendorPriorityRank(b.name)
+  if (rankA !== rankB) return rankA - rankB
+  if (rankA < FEATURED_VENDOR_PRIORITY.length && subA !== subB) {
+    return subA - subB
+  }
+  const countDelta = b.models.length - a.models.length
+  if (countDelta !== 0) return countDelta
   return a.name.localeCompare(b.name)
 }
 
@@ -55,7 +75,7 @@ export function groupModelsByVendor(
   const groups = new Map<string, VendorModelGroup>()
 
   for (const model of models) {
-    const id = vendorGroupKey(model)
+    const id = getVendorGroupKey(model)
     const existing = groups.get(id)
     if (existing) {
       existing.models.push(model)

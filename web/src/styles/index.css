@@ -717,6 +717,59 @@ For commercial licensing, please contact support@quantumnous.com
     );
 }
 
+/* Soft ambient atmospheric backdrop for the next model square: delicate mint
+   left and lavender right wash in light mode; deep midnight slate with teal
+   upper-left mist and subtle indigo right glow in dark mode. */
+.pricing-atmosphere {
+  background-image:
+    radial-gradient(
+      ellipse 62% 50% at 14% 18%,
+      rgb(204 251 241 / 0.34) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 56% 48% at 88% 22%,
+      rgb(233 213 255 / 0.24) 0%,
+      transparent 66%
+    ),
+    radial-gradient(
+      ellipse 52% 44% at 82% 86%,
+      rgb(224 231 255 / 0.22) 0%,
+      transparent 70%
+    ),
+    linear-gradient(
+      160deg,
+      rgb(245 252 252 / 0.96) 0%,
+      rgb(248 250 254 / 0.94) 55%,
+      rgb(245 246 254 / 0.96) 100%
+    );
+}
+
+.dark .pricing-atmosphere {
+  background-image:
+    radial-gradient(
+      ellipse 54% 48% at 10% 16%,
+      rgb(20 184 166 / 0.16) 0%,
+      transparent 66%
+    ),
+    radial-gradient(
+      ellipse 46% 42% at 86% 18%,
+      rgb(56 189 248 / 0.08) 0%,
+      transparent 64%
+    ),
+    radial-gradient(
+      ellipse 56% 52% at 90% 88%,
+      rgb(99 102 241 / 0.15) 0%,
+      transparent 70%
+    ),
+    linear-gradient(
+      140deg,
+      rgb(9 20 28 / 0.98) 0%,
+      rgb(12 18 30 / 0.98) 52%,
+      rgb(17 19 36 / 0.99) 100%
+    );
+}
+
 @keyframes landing-ink-enter {
   from {
     opacity: 0;

@@ -77,6 +77,51 @@ func TestShouldIgnoreMonitorError(t *testing.T) {
 			expect: true,
 		},
 		{
+			name:   "400 bad request is ignored",
+			err:    types.NewErrorWithStatusCode(errors.New("invalid parameter"), types.ErrorCodeBadResponseStatusCode, http.StatusBadRequest),
+			expect: true,
+		},
+		{
+			name:   "522 origin connection timed out is ignored",
+			err:    types.NewErrorWithStatusCode(errors.New("connection timed out"), types.ErrorCodeBadResponseStatusCode, 522),
+			expect: true,
+		},
+		{
+			name: "upstream 400 mapped to 500 is still ignored",
+			err: types.NewErrorWithStatusCode(
+				errors.New("upstream bad request"),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusInternalServerError,
+				types.ErrOptionWithUpstreamStatusCode(http.StatusBadRequest),
+			),
+			expect: true,
+		},
+		{
+			name: "upstream 522 mapped to 503 is still ignored",
+			err: types.NewErrorWithStatusCode(
+				errors.New("upstream connection timed out"),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusServiceUnavailable,
+				types.ErrOptionWithUpstreamStatusCode(522),
+			),
+			expect: true,
+		},
+		{
+			name:   "channel error with 400 status is ignored",
+			err:    types.NewErrorWithStatusCode(errors.New("bad request"), types.ErrorCodeChannelParamOverrideInvalid, http.StatusBadRequest),
+			expect: true,
+		},
+		{
+			name:   "channel error with 522 status is ignored",
+			err:    types.NewErrorWithStatusCode(errors.New("origin timed out"), types.ErrorCodeChannelResponseTimeExceeded, 522),
+			expect: true,
+		},
+		{
+			name:   "channel invalid key 401 stays a failure",
+			err:    types.NewErrorWithStatusCode(errors.New("invalid key"), types.ErrorCodeChannelInvalidKey, http.StatusUnauthorized),
+			expect: false,
+		},
+		{
 			name:   "timeout stays a failure",
 			err:    types.NewError(errors.New("gateway timeout"), types.ErrorCodeDoRequestFailed),
 			expect: false,
@@ -92,6 +137,11 @@ func TestShouldIgnoreMonitorError(t *testing.T) {
 			expect: false,
 		},
 		{
+			name:   "524 timeout stays a failure",
+			err:    types.NewErrorWithStatusCode(errors.New("a timeout occurred"), types.ErrorCodeBadResponseStatusCode, 524),
+			expect: false,
+		},
+		{
 			name:   "channel-prefixed errors stay a failure",
 			err:    types.NewError(errors.New("no key"), types.ErrorCodeChannelNoAvailableKey),
 			expect: false,
@@ -101,6 +151,62 @@ func TestShouldIgnoreMonitorError(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			assert.Equal(t, testCase.expect, shouldIgnoreMonitorError(testCase.err))
+		})
+	}
+}
+
+func TestIsExcludedMonitorStatusError(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    *types.NewAPIError
+		expect bool
+	}{
+		{name: "nil error", err: nil, expect: false},
+		{
+			name:   "status 400",
+			err:    types.NewErrorWithStatusCode(errors.New("bad request"), types.ErrorCodeInvalidRequest, http.StatusBadRequest),
+			expect: true,
+		},
+		{
+			name:   "status 522",
+			err:    types.NewErrorWithStatusCode(errors.New("origin timeout"), types.ErrorCodeBadResponseStatusCode, 522),
+			expect: true,
+		},
+		{
+			name: "upstream status 400",
+			err: types.NewErrorWithStatusCode(
+				errors.New("mapped"),
+				types.ErrorCodeBadResponseStatusCode,
+				http.StatusBadGateway,
+				types.ErrOptionWithUpstreamStatusCode(http.StatusBadRequest),
+			),
+			expect: true,
+		},
+		{
+			name: "upstream status 522",
+			err: types.NewErrorWithStatusCode(
+				errors.New("mapped"),
+				types.ErrorCodeDoRequestFailed,
+				http.StatusInternalServerError,
+				types.ErrOptionWithUpstreamStatusCode(522),
+			),
+			expect: true,
+		},
+		{
+			name:   "status 401 is not excluded here",
+			err:    types.NewErrorWithStatusCode(errors.New("unauthorized"), types.ErrorCodeBadResponseStatusCode, http.StatusUnauthorized),
+			expect: false,
+		},
+		{
+			name:   "status 502 is not excluded",
+			err:    types.NewErrorWithStatusCode(errors.New("bad gateway"), types.ErrorCodeBadResponseStatusCode, http.StatusBadGateway),
+			expect: false,
+		},
+	}
+
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			assert.Equal(t, testCase.expect, IsExcludedMonitorStatusError(testCase.err))
 		})
 	}
 }

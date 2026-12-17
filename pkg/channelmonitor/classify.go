@@ -9,11 +9,34 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
+// statusOriginConnectionTimedOut 是 Cloudflare 等反代返回的回源连接超时状态码。
+const statusOriginConnectionTimedOut = 522
+
+// IsExcludedMonitorStatusError 判定该错误是否携带始终排除出渠道监控统计的 HTTP 状态码
+// （400 / 522），同时检查最终状态码与状态码映射前的上游原始状态码。
+func IsExcludedMonitorStatusError(err *types.NewAPIError) bool {
+	if err == nil {
+		return false
+	}
+	switch err.StatusCode {
+	case http.StatusBadRequest, statusOriginConnectionTimedOut:
+		return true
+	}
+	switch err.UpstreamStatusCode() {
+	case http.StatusBadRequest, statusOriginConnectionTimedOut:
+		return true
+	}
+	return false
+}
+
 // shouldIgnoreMonitorError 判定该失败是否应从渠道监控成败分母中扣除。
-// 对齐 sub2api V2 默认忽略分类：用户侧/策略类错误不算成功，也不记失败。
+// 对齐 sub2api V2 默认忽略分类，并排除全部 400 / 522 报错：这些错误不算成功，也不记失败。
 func shouldIgnoreMonitorError(err *types.NewAPIError) bool {
 	if err == nil {
 		return false
+	}
+	if IsExcludedMonitorStatusError(err) {
+		return true
 	}
 	if types.IsChannelError(err) {
 		return false

@@ -21,7 +21,7 @@ import { useEffect, type ReactNode } from 'react'
 import { NextTicketFab } from './components/ticket-fab'
 import { MinimalFooter } from './home/components/minimal-footer'
 import { MinimalHeader } from './home/components/minimal-header'
-import { LANDING_MEASURE_CLASS } from './home/layout'
+import { PUBLIC_MEASURE_CLASS } from './home/layout'
 
 type NextPublicShellProps = {
   children: ReactNode
@@ -51,12 +51,13 @@ export function NextPublicShell(props: NextPublicShellProps) {
   return (
     <div
       data-skin='next'
+      data-next-public=''
       data-landing-motion={props.alwaysLandingMotion ? 'always' : undefined}
       className='bg-background text-foreground relative isolate flex min-h-svh flex-col'
     >
       {props.atmosphere}
-      <MinimalHeader />
-      <main className={`${LANDING_MEASURE_CLASS} flex-1`}>
+      <MinimalHeader variant='floating' />
+      <main className={`${PUBLIC_MEASURE_CLASS} flex flex-1 flex-col`}>
         {props.children}
       </main>
       <MinimalFooter />

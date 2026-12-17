@@ -143,21 +143,21 @@ describe('next landing page measure', () => {
     vi.unstubAllGlobals()
   })
 
-  test('keeps the header, main column and footer on a 7xl measure instead of 5xl', () => {
+  test('aligns the floating header, main column and footer on a centered 5xl public measure', () => {
     render(<NextHome />)
 
     const main = screen.getByRole('main')
-    expect(main).toHaveClass('max-w-7xl')
-    expect(main).not.toHaveClass('max-w-5xl')
+    expect(main).toHaveClass('max-w-5xl', 'flex', 'flex-1', 'flex-col')
+    expect(main).not.toHaveClass('max-w-7xl')
 
     const nav = screen.getByRole('navigation')
-    expect(nav).toHaveClass('max-w-7xl')
-    expect(nav).not.toHaveClass('max-w-5xl')
+    expect(nav).toHaveClass('max-w-5xl')
+    expect(nav).not.toHaveClass('max-w-7xl')
 
     const footerMeasure = screen
       .getByRole('contentinfo')
       .querySelector('[class*="max-w-"]')
-    expect(footerMeasure).toHaveClass('max-w-7xl')
-    expect(footerMeasure).not.toHaveClass('max-w-5xl')
+    expect(footerMeasure).toHaveClass('max-w-5xl')
+    expect(footerMeasure).not.toHaveClass('max-w-7xl')
   })
 })

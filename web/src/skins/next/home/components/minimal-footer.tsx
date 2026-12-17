@@ -26,7 +26,7 @@ import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { cn } from '@/lib/utils'
 
-import { LANDING_MEASURE_CLASS } from '../layout'
+import { PUBLIC_MEASURE_CLASS } from '../layout'
 
 const ATTRIBUTION_LINK = 'https://github.com/QuantumNous/new-api'
 const NOTICE_ROTATION_MS = 6000
@@ -55,7 +55,7 @@ export function MinimalFooter() {
   // rather than letting the target slide away mid-click.
   const [held, setHeld] = useState(false)
 
-  const currentYear = new Date().getFullYear()
+  const [currentYear] = useState(() => new Date().getFullYear())
 
   const notices = [
     {
@@ -113,10 +113,10 @@ export function MinimalFooter() {
   }
 
   return (
-    <footer className='border-border border-t'>
+    <footer className='border-border/75 border-t'>
       <AnimateInView
         ignoreReducedMotion
-        className={cn(LANDING_MEASURE_CLASS, 'py-8')}
+        className={cn(PUBLIC_MEASURE_CLASS, 'py-5')}
       >
         {footerHtml && (
           <HtmlContent

@@ -17,10 +17,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen } from '@testing-library/react'
-import { describe, expect, test, vi } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 vi.mock('../home/components/minimal-header', () => ({
-  MinimalHeader: () => <header data-testid='next-header' />,
+  MinimalHeader: (props: { variant?: 'flat' | 'floating' }) => (
+    <header
+      data-testid='next-header'
+      data-header-variant={props.variant ?? 'flat'}
+    />
+  ),
 }))
 
 vi.mock('../home/components/minimal-footer', () => ({
@@ -34,16 +39,27 @@ vi.mock('../components/ticket-fab', () => ({
 const { NextPublicShell } = await import('../public-shell')
 
 describe('next public shell', () => {
-  test('mounts the support ticket button inside the Next token scope', () => {
-    render(
+  afterEach(() => {
+    document.body.removeAttribute('data-next-public')
+  })
+
+  test('mounts the support ticket button inside the Next public token scope and renders the floating header', () => {
+    const view = render(
       <NextPublicShell>
         <p>landing</p>
       </NextPublicShell>
     )
 
-    // Inside `data-skin="next"` the button picks up the Next palette.
-    expect(
-      screen.getByTestId('ticket-fab').closest('[data-skin]')
-    ).toHaveAttribute('data-skin', 'next')
+    const shellRoot = screen.getByTestId('ticket-fab').closest('[data-skin]')
+    expect(shellRoot).toHaveAttribute('data-skin', 'next')
+    expect(shellRoot).toHaveAttribute('data-next-public', '')
+    expect(document.body.hasAttribute('data-next-public')).toBe(true)
+    expect(screen.getByTestId('next-header')).toHaveAttribute(
+      'data-header-variant',
+      'floating'
+    )
+
+    view.unmount()
+    expect(document.body.hasAttribute('data-next-public')).toBe(false)
   })
 })

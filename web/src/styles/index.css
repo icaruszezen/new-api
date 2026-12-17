@@ -26,6 +26,9 @@ For commercial licensing, please contact support@quantumnous.com
  * that activates it. Loaded globally so font-switching is instantaneous
  * with no FOUT once the variable is fetched. */
 @import '@fontsource-variable/lora';
+@import '@fontsource-variable/inter';
+@import '@fontsource-variable/jetbrains-mono';
+@import '@fontsource-variable/noto-sans-sc';
 
 @import './theme.css';
 @import './theme-presets.css';
@@ -550,12 +553,11 @@ For commercial licensing, please contact support@quantumnous.com
   }
 }
 
-/* Next public pages and the next user-console homepage.
-   `[data-skin='next']` covers the shell; body `[data-next-public]` and
-   `[data-next-console]` cover portaled sheets and menus. Classic pages
-   keep the global theme tokens. */
+/* Next console skin tokens (neutral warm-white / charcoal). Public pages use
+   the dedicated `[data-next-public]` palette below so the landing page,
+   pricing and channel monitoring share the cool-glass & teal system while
+   console pages keep their neutral charcoal palette. */
 [data-skin='next'],
-[data-next-public],
 [data-next-console] {
   --background: oklch(0.986 0.003 95);
   --foreground: oklch(0.09 0 0);
@@ -577,7 +579,6 @@ For commercial licensing, please contact support@quantumnous.com
 }
 
 .dark [data-skin='next'],
-.dark [data-next-public],
 .dark [data-next-console] {
   /* Charcoal canvas, not OLED black. Surfaces sit above the page so lists
      and sheets keep hierarchy; muted text and borders stay readable. */
@@ -600,43 +601,119 @@ For commercial licensing, please contact support@quantumnous.com
   --ring: oklch(0.97 0 0 / 22%);
 }
 
-/* Faint ambient wash beneath the next landing ink artwork. Kept deliberately
-   subtle so the canvas stays clean and the ink illustration leads. */
+/* Next public pages (landing, pricing, channel monitoring) and their portaled
+   menus/sheets: crisp cool ice-white in light mode, deep midnight slate-navy
+   in dark mode, paired with a fixed teal brand accent. Placed after
+   `[data-skin='next']` and theme presets so the public surface palette stays
+   cohesive across presets. */
+[data-next-public],
+[data-skin='next'][data-next-public] {
+  --next-font-sans:
+    'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'HarmonyOS Sans SC', 'MiSans', 'Hiragino Sans GB', 'Noto Sans SC Variable',
+    'Noto Sans SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    sans-serif;
+  --next-font-mono:
+    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
+    Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  --font-body: var(--next-font-sans);
+  font-family: var(--next-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  --background: oklch(0.986 0.006 232);
+  --foreground: oklch(0.18 0.02 255);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.18 0.02 255);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.18 0.02 255);
+  --primary: oklch(0.68 0.135 178);
+  --primary-foreground: oklch(1 0 0);
+  --secondary: oklch(0.955 0.009 235);
+  --secondary-foreground: oklch(0.24 0.022 252);
+  --muted: oklch(0.952 0.009 235);
+  --muted-foreground: oklch(0.5 0.022 252);
+  --accent: oklch(0.945 0.032 178);
+  --accent-foreground: oklch(0.2 0.025 250);
+  --border: oklch(0.905 0.012 238);
+  --input: oklch(0.905 0.012 238);
+  --ring: oklch(0.68 0.135 178 / 32%);
+}
+
+.dark [data-next-public],
+.dark [data-skin='next'][data-next-public] {
+  --background: oklch(0.15 0.024 248);
+  --foreground: oklch(0.97 0.006 240);
+  --card: oklch(0.195 0.024 250);
+  --card-foreground: oklch(0.97 0.006 240);
+  --popover: oklch(0.21 0.024 250);
+  --popover-foreground: oklch(0.97 0.006 240);
+  --primary: oklch(0.73 0.135 178);
+  --primary-foreground: oklch(0.14 0.024 220);
+  --secondary: oklch(0.245 0.024 250);
+  --secondary-foreground: oklch(0.95 0.008 240);
+  --muted: oklch(0.235 0.022 250);
+  --muted-foreground: oklch(0.72 0.022 246);
+  --accent: oklch(0.26 0.036 225);
+  --accent-foreground: oklch(0.97 0.006 240);
+  --border: oklch(1 0 0 / 12%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.73 0.135 178 / 38%);
+}
+
+[data-next-public] :is(.font-mono, code, pre, kbd, samp) {
+  font-family: var(--next-font-mono);
+}
+
+/* Cool atmospheric backdrop beneath the next landing wave artwork: subtle
+   ice-cyan & lavender wash in light mode; deep midnight slate with upper-left
+   teal mist and lower-right indigo glow in dark mode. */
 .landing-atmosphere {
   background-image:
     radial-gradient(
-      ellipse 65% 50% at 8% -10%,
-      color-mix(in oklch, var(--primary) 5%, transparent) 0%,
+      ellipse 58% 52% at 88% 18%,
+      rgb(186 230 253 / 0.2) 0%,
       transparent 68%
     ),
     radial-gradient(
-      ellipse 55% 48% at 92% 10%,
-      color-mix(in oklch, var(--chart-2) 9%, transparent) 0%,
-      transparent 65%
+      ellipse 50% 44% at 95% 44%,
+      rgb(221 214 254 / 0.16) 0%,
+      transparent 66%
     ),
     radial-gradient(
-      ellipse 48% 38% at 72% 108%,
-      color-mix(in oklch, var(--chart-3) 6%, transparent) 0%,
-      transparent 70%
+      ellipse 54% 44% at 10% 92%,
+      rgb(224 242 248 / 0.26) 0%,
+      transparent 72%
+    ),
+    linear-gradient(
+      155deg,
+      rgb(252 253 255 / 0.96) 0%,
+      rgb(246 250 253 / 0.92) 58%,
+      rgb(240 247 251 / 0.94) 100%
     );
 }
 
 .dark .landing-atmosphere {
   background-image:
     radial-gradient(
-      ellipse 65% 50% at 8% -10%,
-      color-mix(in oklch, var(--primary) 7%, transparent) 0%,
-      transparent 68%
+      ellipse 56% 52% at 10% 12%,
+      rgb(20 184 166 / 0.14) 0%,
+      transparent 66%
     ),
     radial-gradient(
-      ellipse 55% 48% at 92% 10%,
-      color-mix(in oklch, var(--chart-2) 14%, transparent) 0%,
-      transparent 65%
+      ellipse 52% 48% at 82% 28%,
+      rgb(45 212 191 / 0.1) 0%,
+      transparent 64%
     ),
     radial-gradient(
-      ellipse 48% 38% at 72% 108%,
-      color-mix(in oklch, var(--chart-3) 9%, transparent) 0%,
+      ellipse 58% 54% at 90% 88%,
+      rgb(99 102 241 / 0.16) 0%,
       transparent 70%
+    ),
+    linear-gradient(
+      135deg,
+      rgb(8 17 24 / 0.95) 0%,
+      rgb(11 17 28 / 0.96) 52%,
+      rgb(16 18 36 / 0.98) 100%
     );
 }
 
@@ -742,6 +819,19 @@ For commercial licensing, please contact support@quantumnous.com
   -webkit-text-fill-color: transparent;
   animation: landing-headline-sheen 8s cubic-bezier(0.4, 0, 0.2, 1) 1.1s
     infinite !important;
+}
+
+.dark [data-next-public] .landing-headline-sheen {
+  background-image:
+    linear-gradient(
+      108deg,
+      transparent 44%,
+      color-mix(in oklch, var(--headline-sheen-ink) 72%, rgb(153 246 228)) 49%,
+      rgb(204 251 241) 50.5%,
+      color-mix(in oklch, var(--headline-sheen-ink) 72%, rgb(153 246 228)) 52%,
+      transparent 57%
+    ),
+    linear-gradient(var(--headline-sheen-ink), var(--headline-sheen-ink));
 }
 
 @media (prefers-reduced-motion: reduce) {

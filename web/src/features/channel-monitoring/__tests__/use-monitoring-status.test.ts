@@ -29,7 +29,8 @@ vi.mock('../api', () => ({
   getChannelMonitoringStatus: apiMocks.getChannelMonitoringStatus,
 }))
 
-const { useMonitoringStatus } = await import('../hooks/use-monitoring-status')
+const { useMonitoringStatus, useRefreshCountdown } =
+  await import('../hooks/use-monitoring-status')
 
 function rateLimitedError(retryAfterSeconds: string) {
   return {
@@ -117,5 +118,22 @@ describe('useMonitoringStatus Retry-After backoff', () => {
       expect(result.current.isError).toBe(false)
     })
     expect(apiMocks.getChannelMonitoringStatus).toHaveBeenCalledTimes(2)
+  })
+
+  test('computes refresh countdown from custom intervals and clears it when paused', () => {
+    const updatedAt = now - 5_000
+
+    const { result, rerender } = renderHook(
+      ({ interval }: { interval: number | false }) =>
+        useRefreshCountdown(updatedAt, interval),
+      { initialProps: { interval: 30_000 as number | false } }
+    )
+    expect(result.current).toBe(25)
+
+    rerender({ interval: 60_000 })
+    expect(result.current).toBe(55)
+
+    rerender({ interval: false })
+    expect(result.current).toBe(0)
   })
 })

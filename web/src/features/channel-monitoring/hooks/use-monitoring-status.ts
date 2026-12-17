@@ -20,10 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { getChannelMonitoringStatus } from '../api'
-import {
-  isRateLimitedError,
-  parseRetryAfterMs,
-} from '../lib/retry-after'
+import { isRateLimitedError, parseRetryAfterMs } from '../lib/retry-after'
 
 /** How often the status page pulls fresh beats. */
 export const MONITORING_REFRESH_MS = 60_000
@@ -61,7 +58,13 @@ function useSecondsUntil(deadlineMs: number | undefined) {
   return secondsLeft
 }
 
-export function useMonitoringStatus() {
+export type UseMonitoringStatusOptions = {
+  /** Auto-refetch cadence in ms, or false to pause automatic polling. */
+  refreshIntervalMs?: number | false
+}
+
+export function useMonitoringStatus(options?: UseMonitoringStatusOptions) {
+  const refreshIntervalMs = options?.refreshIntervalMs ?? MONITORING_REFRESH_MS
   const backoffUntilRef = useRef(0)
   const [backoffUntil, setBackoffUntil] = useState(0)
   const backoffSeconds = useSecondsUntil(backoffUntil || undefined)
@@ -103,7 +106,7 @@ export function useMonitoringStatus() {
       ) {
         return false
       }
-      return MONITORING_REFRESH_MS
+      return refreshIntervalMs
     },
     refetchOnWindowFocus: false,
     staleTime: 0,
@@ -119,6 +122,7 @@ export function useMonitoringStatus() {
   return {
     data: query.data,
     isLoading: query.isLoading,
+    isFetching: query.isFetching,
     isError: query.isError,
     dataUpdatedAt: query.dataUpdatedAt,
     backoffSeconds,
@@ -130,8 +134,13 @@ export function useMonitoringStatus() {
  * Seconds remaining until the next refetch, derived from the query's last
  * successful fetch so the countdown stays in sync with actual polling.
  */
-export function useRefreshCountdown(dataUpdatedAt: number | undefined) {
+export function useRefreshCountdown(
+  dataUpdatedAt: number | undefined,
+  refreshIntervalMs: number | false = MONITORING_REFRESH_MS
+) {
   return useSecondsUntil(
-    dataUpdatedAt ? dataUpdatedAt + MONITORING_REFRESH_MS : undefined
+    dataUpdatedAt && refreshIntervalMs !== false
+      ? dataUpdatedAt + refreshIntervalMs
+      : undefined
   )
 }

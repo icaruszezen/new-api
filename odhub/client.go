@@ -328,6 +328,7 @@ func (c *Client) UploadToSignedURL(ctx context.Context, uploadURL string, upload
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("upload PUT HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 
@@ -352,13 +353,14 @@ func (c *Client) CommitUpload(ctx context.Context, apiKey, assetID string) error
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		return fmt.Errorf("upload commit HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
 	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
 }
 
 func truncateErrorBody(body []byte) string {
 	s := strings.TrimSpace(string(body))
-	if len(s) > 300 {
-		return s[:300] + "..."
+	if runes := []rune(s); len(runes) > 300 {
+		return string(runes[:300]) + "..."
 	}
 	return s
 }

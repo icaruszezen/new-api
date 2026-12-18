@@ -29,6 +29,7 @@ import (
 const (
 	contextKeyNormalizedReq = "odhub_normalized_req"
 	contextKeyODModel       = "odhub_model"
+	contextKeyBillingRatios = "odhub_billing_ratios"
 )
 
 type upstreamTaskSubmitResponse struct {
@@ -107,6 +108,14 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	upstreamModel := input.Model
 	if odModel != nil && strings.TrimSpace(odModel.UpstreamModel) != "" {
 		upstreamModel = odModel.UpstreamModel
+	} else if mappingRaw := common.GetContextKeyString(c, constant.ContextKeyChannelModelMapping); mappingRaw != "" && mappingRaw != "{}" {
+		var modelMap map[string]string
+		if err := common.UnmarshalJsonStr(mappingRaw, &modelMap); err == nil {
+			if mapped := strings.TrimSpace(modelMap[input.Model]); mapped != "" {
+				upstreamModel = mapped
+				odModel = GetCachedModelByPublicOrUpstream(mapped)
+			}
+		}
 	}
 
 	profile := GetProfile(upstreamModel)
@@ -121,6 +130,17 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	normReq, taskErr := profile.NormalizeRequest(c.Request.Context(), input)
 	if taskErr != nil {
 		return taskErr
+	}
+
+	// Validate billing ratios before pre-consume so broken pricing config fails closed
+	// rather than silently falling back to a 1-second charge in EstimateBilling.
+	billingRatios, err := profile.ComputeBillingRatios(normReq, odModel)
+	if err != nil {
+		return service.TaskErrorWrapperLocal(
+			fmt.Errorf("invalid billing configuration for %s: %w", input.Model, err),
+			"invalid_pricing",
+			http.StatusInternalServerError,
+		)
 	}
 
 	// Validate & prepare image bytes (size <= 30 MiB, magic-byte JPEG/PNG, SSRF-safe URL fetch)
@@ -141,9 +161,10 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 		info.BillingSpec = normReq.Resolution
 	}
 
-	// Store immutable validated request & model snapshot so EstimateBilling and
-	// BuildRequestBody use identical parameters.
+	// Store immutable validated request, model snapshot, and billing ratios so
+	// EstimateBilling and BuildRequestBody use identical parameters.
 	c.Set(contextKeyNormalizedReq, normReq)
+	c.Set(contextKeyBillingRatios, billingRatios)
 	if odModel != nil {
 		c.Set(contextKeyODModel, odModel)
 	}
@@ -158,6 +179,17 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 }
 
 func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
+	if c != nil {
+		if v, exists := c.Get(contextKeyBillingRatios); exists {
+			if cached, ok := v.(map[string]float64); ok && len(cached) > 0 {
+				copied := make(map[string]float64, len(cached))
+				for k, val := range cached {
+					copied[k] = val
+				}
+				return copied
+			}
+		}
+	}
 	normReq, ok := getNormalizedRequest(c)
 	if !ok {
 		return nil
@@ -250,7 +282,7 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 }
 
 func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *taskdto.TaskError) {
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
 		taskErr = service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
 		return
@@ -313,12 +345,16 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, err
 	}
-	// Treat upstream rate limits and 5xx errors as transient polling errors so
-	// task_polling retries later instead of falsely failing and refunding a running job.
-	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
+	// Treat any non-2xx polling status as an error so task_polling retries later
+	// instead of passing an error payload into ParseTaskResult and falsely failing
+	// and refunding an active upstream video job.
+	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 		_ = resp.Body.Close()
-		return nil, fmt.Errorf("transient upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
+			return nil, fmt.Errorf("transient upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+		}
+		return nil, fmt.Errorf("unexpected upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
 	}
 	return resp, nil
 }
@@ -352,7 +388,7 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		info.Status = model.TaskStatusFailure
 		info.Reason = extractUpstreamErrorMessage(parsed.Error, parsed.Message, "task cancelled")
 	default:
-		info.Status = ""
+		return nil, fmt.Errorf("unknown OpenDesign task status %q", parsed.Status)
 	}
 	return info, nil
 }
@@ -477,18 +513,36 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 		input.Ratio = getField("aspect_ratio")
 	}
 
-	if d := strings.TrimSpace(getField("duration")); d != "" {
+	durVal := strings.TrimSpace(getField("duration"))
+	secVal := strings.TrimSpace(getField("seconds"))
+	if durVal != "" && secVal != "" {
+		dInt, dErr := parseStrictInt(durVal)
+		if dErr != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid duration: %w", dErr), "invalid_duration", http.StatusBadRequest)
+		}
+		sInt, sErr := parseStrictInt(secVal)
+		if sErr != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid seconds: %w", sErr), "invalid_duration", http.StatusBadRequest)
+		}
+		if dInt != sInt {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("conflicting duration and seconds values: %d vs %d", dInt, sInt), "invalid_duration", http.StatusBadRequest)
+		}
 		input.HasDuration = true
-		input.DurationRaw = d
-	} else if s := strings.TrimSpace(getField("seconds")); s != "" {
+		input.DurationRaw = durVal
+	} else if durVal != "" {
 		input.HasDuration = true
-		input.DurationRaw = s
+		input.DurationRaw = durVal
+	} else if secVal != "" {
+		input.HasDuration = true
+		input.DurationRaw = secVal
 	}
 
 	if wm := strings.TrimSpace(getField("watermark")); wm != "" {
-		if b, err := strconv.ParseBool(wm); err == nil {
-			input.Watermark = &b
+		b, err := strconv.ParseBool(wm)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid watermark value %q: expected true or false", wm), "invalid_request", http.StatusBadRequest)
 		}
+		input.Watermark = &b
 	}
 
 	// Optional JSON metadata form field.
@@ -497,7 +551,9 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 		if err := common.UnmarshalJsonStr(metaRaw, &meta); err != nil {
 			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid metadata JSON: %w", err), "invalid_request", http.StatusBadRequest)
 		}
-		applyMetadataFields(input, meta)
+		if taskErr := applyMetadataFields(input, meta); taskErr != nil {
+			return nil, taskErr
+		}
 	}
 
 	// Extract uploaded files (input_reference, image, first_frame, last_frame, image_tail, images).
@@ -593,38 +649,67 @@ func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *ta
 		input.Ratio = stringField(rawMap, "aspect_ratio")
 	}
 
-	if v, ok := rawMap["duration"]; ok && v != nil {
-		input.HasDuration = true
-		input.DurationRaw = v
-	} else if v, ok := rawMap["seconds"]; ok && v != nil {
-		if str, isStr := v.(string); !isStr || strings.TrimSpace(str) != "" {
-			input.HasDuration = true
-			input.DurationRaw = v
+	durVal, hasDurKey := rawMap["duration"]
+	hasDur := hasDurKey && durVal != nil
+	secVal, hasSecKey := rawMap["seconds"]
+	hasSec := hasSecKey && secVal != nil
+	if hasSec {
+		if str, isStr := secVal.(string); isStr && strings.TrimSpace(str) == "" {
+			hasSec = false
 		}
 	}
-
-	if v, ok := rawMap["watermark"]; ok {
-		if b, okBool := v.(bool); okBool {
-			input.Watermark = &b
+	if hasDur && hasSec {
+		dInt, dErr := parseStrictInt(durVal)
+		if dErr != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid duration: %w", dErr), "invalid_duration", http.StatusBadRequest)
 		}
+		sInt, sErr := parseStrictInt(secVal)
+		if sErr != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid seconds: %w", sErr), "invalid_duration", http.StatusBadRequest)
+		}
+		if dInt != sInt {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("conflicting duration and seconds values: %d vs %d", dInt, sInt), "invalid_duration", http.StatusBadRequest)
+		}
+		input.HasDuration = true
+		input.DurationRaw = durVal
+	} else if hasDur {
+		input.HasDuration = true
+		input.DurationRaw = durVal
+	} else if hasSec {
+		input.HasDuration = true
+		input.DurationRaw = secVal
+	}
+
+	if v, ok := rawMap["watermark"]; ok && v != nil {
+		b, okBool := v.(bool)
+		if !okBool {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("watermark must be a boolean"), "invalid_request", http.StatusBadRequest)
+		}
+		input.Watermark = &b
 	}
 
 	// Top-level images extraction.
-	appendImagesFromMap(input, rawMap)
+	if taskErr := appendImagesFromMap(input, rawMap); taskErr != nil {
+		return nil, taskErr
+	}
 
 	// Metadata extraction (handles both /v1/videos metadata and KlingRequestConvert wrapped metadata).
-	if metaRaw, ok := rawMap["metadata"]; ok {
-		if metaMap, okMap := metaRaw.(map[string]any); okMap {
-			applyMetadataFields(input, metaMap)
+	if metaRaw, ok := rawMap["metadata"]; ok && metaRaw != nil {
+		metaMap, okMap := metaRaw.(map[string]any)
+		if !okMap {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("metadata must be a JSON object"), "invalid_request", http.StatusBadRequest)
+		}
+		if taskErr := applyMetadataFields(input, metaMap); taskErr != nil {
+			return nil, taskErr
 		}
 	}
 
 	return input, nil
 }
 
-func applyMetadataFields(input *UnifiedInput, meta map[string]any) {
+func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.TaskError {
 	if meta == nil {
-		return
+		return nil
 	}
 	if input.Resolution == "" {
 		input.Resolution = stringField(meta, "resolution")
@@ -641,69 +726,139 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) {
 	if input.Ratio == "" {
 		input.Ratio = stringField(meta, "aspect_ratio")
 	}
-	if v, ok := meta["duration"]; ok && v != nil {
-		if str, isStr := v.(string); !isStr || strings.TrimSpace(str) != "" {
-			input.HasMetaDur = true
-			input.MetaDuration = v
+	metaDurVal, hasMetaDurKey := meta["duration"]
+	hasMetaDur := hasMetaDurKey && metaDurVal != nil
+	if hasMetaDur {
+		if str, isStr := metaDurVal.(string); isStr && strings.TrimSpace(str) == "" {
+			hasMetaDur = false
 		}
 	}
-	if !input.HasMetaDur {
-		if v, ok := meta["seconds"]; ok && v != nil {
-			if str, isStr := v.(string); !isStr || strings.TrimSpace(str) != "" {
-				input.HasMetaDur = true
-				input.MetaDuration = v
-			}
+	metaSecVal, hasMetaSecKey := meta["seconds"]
+	hasMetaSec := hasMetaSecKey && metaSecVal != nil
+	if hasMetaSec {
+		if str, isStr := metaSecVal.(string); isStr && strings.TrimSpace(str) == "" {
+			hasMetaSec = false
 		}
+	}
+	if hasMetaDur && hasMetaSec {
+		dInt, dErr := parseStrictInt(metaDurVal)
+		if dErr != nil {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("invalid metadata duration: %w", dErr), "invalid_duration", http.StatusBadRequest)
+		}
+		sInt, sErr := parseStrictInt(metaSecVal)
+		if sErr != nil {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("invalid metadata seconds: %w", sErr), "invalid_duration", http.StatusBadRequest)
+		}
+		if dInt != sInt {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("conflicting metadata duration and seconds values: %d vs %d", dInt, sInt), "invalid_duration", http.StatusBadRequest)
+		}
+		input.HasMetaDur = true
+		input.MetaDuration = metaDurVal
+	} else if hasMetaDur {
+		input.HasMetaDur = true
+		input.MetaDuration = metaDurVal
+	} else if hasMetaSec {
+		input.HasMetaDur = true
+		input.MetaDuration = metaSecVal
 	}
 	if input.Watermark == nil {
-		if v, ok := meta["watermark"]; ok {
-			if b, okBool := v.(bool); okBool {
-				input.Watermark = &b
+		if v, ok := meta["watermark"]; ok && v != nil {
+			b, okBool := v.(bool)
+			if !okBool {
+				return service.TaskErrorWrapperLocal(fmt.Errorf("metadata watermark must be a boolean"), "invalid_request", http.StatusBadRequest)
 			}
+			input.Watermark = &b
 		}
 	}
-	if len(input.Images) == 0 {
-		appendImagesFromMap(input, meta)
+
+	// Merge metadata images even when top-level images exist (e.g. top-level image +
+	// metadata.image_tail), skipping exact (source, role) duplicates.
+	metaImages := &UnifiedInput{}
+	if taskErr := appendImagesFromMap(metaImages, meta); taskErr != nil {
+		return taskErr
 	}
+	for _, mImg := range metaImages.Images {
+		duplicate := false
+		for _, existing := range input.Images {
+			if existing.Source == mImg.Source && existing.Role == mImg.Role {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			input.Images = append(input.Images, mImg)
+		}
+	}
+	return nil
 }
 
-func appendImagesFromMap(input *UnifiedInput, m map[string]any) {
+func appendImagesFromMap(input *UnifiedInput, m map[string]any) *taskdto.TaskError {
 	if ref := stringField(m, "input_reference"); ref != "" {
 		input.Images = append(input.Images, InputImage{Source: ref, Role: "first_frame"})
 	}
+	if first := stringField(m, "first_frame"); first != "" {
+		input.Images = append(input.Images, InputImage{Source: first, Role: "first_frame"})
+	}
 	if img := stringField(m, "image"); img != "" {
 		input.Images = append(input.Images, InputImage{Source: img, Role: "first_frame"})
+	}
+	if last := stringField(m, "last_frame"); last != "" {
+		input.Images = append(input.Images, InputImage{Source: last, Role: "last_frame"})
 	}
 	if tail := stringField(m, "image_tail"); tail != "" {
 		input.Images = append(input.Images, InputImage{Source: tail, Role: "last_frame"})
 	}
 	if rawList, ok := m["images"]; ok && rawList != nil {
-		if arr, okArr := rawList.([]any); okArr {
-			for _, item := range arr {
-				switch v := item.(type) {
-				case string:
-					if trimmed := strings.TrimSpace(v); trimmed != "" {
-						input.Images = append(input.Images, InputImage{Source: trimmed})
-					}
-				case map[string]any:
-					src := stringField(v, "url")
-					if src == "" {
-						src = stringField(v, "image")
-					}
-					if src == "" {
-						src = stringField(v, "image_url")
-					}
-					if src == "" {
-						src = stringField(v, "source")
-					}
-					role := stringField(v, "role")
-					if src != "" {
-						input.Images = append(input.Images, InputImage{Source: src, Role: role})
-					}
+		arr, okArr := rawList.([]any)
+		if !okArr {
+			return service.TaskErrorWrapperLocal(
+				fmt.Errorf("images field must be an array"),
+				"invalid_images",
+				http.StatusBadRequest,
+			)
+		}
+		for i, item := range arr {
+			switch v := item.(type) {
+			case string:
+				trimmed := strings.TrimSpace(v)
+				if trimmed == "" {
+					return service.TaskErrorWrapperLocal(
+						fmt.Errorf("images[%d] must not be empty", i),
+						"invalid_images",
+						http.StatusBadRequest,
+					)
 				}
+				input.Images = append(input.Images, InputImage{Source: trimmed})
+			case map[string]any:
+				src := stringField(v, "url")
+				if src == "" {
+					src = stringField(v, "image")
+				}
+				if src == "" {
+					src = stringField(v, "image_url")
+				}
+				if src == "" {
+					src = stringField(v, "source")
+				}
+				if src == "" {
+					return service.TaskErrorWrapperLocal(
+						fmt.Errorf("images[%d] is missing a valid image source URL", i),
+						"invalid_images",
+						http.StatusBadRequest,
+					)
+				}
+				role := stringField(v, "role")
+				input.Images = append(input.Images, InputImage{Source: src, Role: role})
+			default:
+				return service.TaskErrorWrapperLocal(
+					fmt.Errorf("images[%d] must be an image URL/data URI string or object", i),
+					"invalid_images",
+					http.StatusBadRequest,
+				)
 			}
 		}
 	}
+	return nil
 }
 
 func stringField(m map[string]any, key string) string {

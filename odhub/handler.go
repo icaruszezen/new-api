@@ -2,6 +2,7 @@ package odhub
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -9,29 +10,33 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 )
+
+const maxODChannelWeight uint = 100000
 
 // RegisterAdminRoutes mounts all OpenDesign Hub management endpoints under /api/od-hub.
 func RegisterAdminRoutes(apiRouter *gin.RouterGroup) {
 	odRoute := apiRouter.Group("/od-hub")
 	odRoute.Use(middleware.AdminAuth())
 	{
-		odRoute.GET("/config", handleGetConfig)
-		odRoute.PUT("/config", handleUpdateConfig)
-		odRoute.POST("/config/test", handleTestConfig)
-		odRoute.POST("/upstream/models/refresh", handleRefreshUpstreamModels)
-		odRoute.GET("/models", handleListModels)
-		odRoute.PUT("/models/:upstream_model", handleUpdateModel)
-		odRoute.POST("/pricing/probe", handleProbePricing)
-		odRoute.GET("/pricing/snapshots", handleListPriceSnapshots)
-		odRoute.POST("/pricing/simulate", handleSimulatePricing)
-		odRoute.GET("/overview", handleGetOverview)
-		odRoute.POST("/sync", handleManualSync)
+		odRoute.GET("/config", middleware.RequirePermission(authz.ChannelRead), handleGetConfig)
+		odRoute.PUT("/config", middleware.RequirePermission(authz.ChannelWrite), handleUpdateConfig)
+		odRoute.POST("/config/test", middleware.RequirePermission(authz.ChannelOperate), handleTestConfig)
+		odRoute.POST("/upstream/models/refresh", middleware.RequirePermission(authz.ChannelOperate), handleRefreshUpstreamModels)
+		odRoute.GET("/models", middleware.RequirePermission(authz.ChannelRead), handleListModels)
+		odRoute.PUT("/models/:upstream_model", middleware.RequirePermission(authz.ChannelWrite), handleUpdateModel)
+		odRoute.POST("/pricing/probe", middleware.RequirePermission(authz.ChannelOperate), handleProbePricing)
+		odRoute.GET("/pricing/snapshots", middleware.RequirePermission(authz.ChannelRead), handleListPriceSnapshots)
+		odRoute.POST("/pricing/simulate", middleware.RequirePermission(authz.ChannelOperate), handleSimulatePricing)
+		odRoute.GET("/overview", middleware.RequirePermission(authz.ChannelRead), handleGetOverview)
+		odRoute.POST("/sync", middleware.RequirePermission(authz.ChannelOperate), handleManualSync)
 	}
 }
 
@@ -153,6 +158,8 @@ func handleUpdateConfig(c *gin.Context) {
 	if req.Enabled != nil {
 		cfg.Enabled = *req.Enabled
 	}
+
+	sensitiveChanged := false
 	if req.BaseURL != nil {
 		trimmed := strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
 		if trimmed != "" {
@@ -161,23 +168,43 @@ func handleUpdateConfig(c *gin.Context) {
 				return
 			}
 		}
-		cfg.BaseURL = trimmed
+		effectiveBaseURL := trimmed
+		if effectiveBaseURL == "" {
+			effectiveBaseURL = DefaultBaseURL
+		}
+		if effectiveBaseURL != cfg.BaseURL {
+			sensitiveChanged = true
+		}
+		cfg.BaseURL = effectiveBaseURL
 	}
 	if req.Proxy != nil {
 		trimmedProxy := strings.TrimSpace(*req.Proxy)
+		if len(trimmedProxy) > 255 {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "代理地址长度不能超过 255 个字符"})
+			return
+		}
 		if trimmedProxy != "" {
 			if _, err := common.ParseProxyURLStrict(trimmedProxy); err != nil {
 				c.JSON(http.StatusOK, gin.H{"success": false, "message": "代理地址格式无效: " + err.Error()})
 				return
 			}
 		}
+		if trimmedProxy != cfg.Proxy {
+			sensitiveChanged = true
+		}
 		cfg.Proxy = trimmedProxy
 	}
 	resetKeyStatuses := req.ResetKeyStatus
 	if req.APIKeys != nil {
+		keyMode := strings.ToLower(strings.TrimSpace(req.KeyMode))
+		if keyMode != "" && keyMode != "replace" && keyMode != "append" {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "key_mode 必须为 replace 或 append"})
+			return
+		}
 		incomingKeys := NormalizeAPIKeyLines(*req.APIKeys)
 		if len(incomingKeys) > 0 {
-			if strings.EqualFold(strings.TrimSpace(req.KeyMode), "append") {
+			sensitiveChanged = true
+			if keyMode == "append" {
 				combined := append(cfg.ParseAPIKeys(), incomingKeys...)
 				cfg.APIKeys = strings.Join(NormalizeAPIKeyLines(strings.Join(combined, "\n")), "\n")
 			} else {
@@ -188,10 +215,21 @@ func handleUpdateConfig(c *gin.Context) {
 			}
 		}
 	}
+	if sensitiveChanged && !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+		return
+	}
 	if req.ChannelPriority != nil {
 		cfg.ChannelPriority = *req.ChannelPriority
 	}
 	if req.ChannelWeight != nil {
+		if *req.ChannelWeight > maxODChannelWeight {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "渠道权重不能超过 100000",
+			})
+			return
+		}
 		cfg.ChannelWeight = *req.ChannelWeight
 	}
 	if req.DriftCheckEnabled != nil {
@@ -218,7 +256,22 @@ func handleUpdateConfig(c *gin.Context) {
 		cfg.DriftThresholdPct = *req.DriftThresholdPct
 	}
 
-	if err := SaveConfig(db, cfg); err != nil {
+	cfg.Normalize()
+	now := common.GetTimestamp()
+	// Update only editable config fields so concurrent managed_channel_id or
+	// background sync/drift timestamps are never clobbered.
+	if err := db.Model(&ODHubConfig{}).Where("id = ?", SingletonConfigID).Updates(map[string]any{
+		"enabled":                  cfg.Enabled,
+		"base_url":                 cfg.BaseURL,
+		"api_keys":                 cfg.APIKeys,
+		"proxy":                    cfg.Proxy,
+		"channel_priority":         cfg.ChannelPriority,
+		"channel_weight":           cfg.ChannelWeight,
+		"drift_check_enabled":      cfg.DriftCheckEnabled,
+		"drift_check_interval_min": cfg.DriftCheckIntervalMin,
+		"drift_threshold_pct":      cfg.DriftThresholdPct,
+		"updated_at":               now,
+	}).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -251,7 +304,10 @@ type testConfigRequest struct {
 
 func handleTestConfig(c *gin.Context) {
 	var req testConfigRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "参数解析失败: " + err.Error()})
+		return
+	}
 
 	cfg, err := GetOrCreateConfig(getDB())
 	if err != nil {
@@ -273,13 +329,35 @@ func handleTestConfig(c *gin.Context) {
 		proxy = cfg.Proxy
 	}
 	if proxy != "" {
+		if len(proxy) > 255 {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "代理地址长度不能超过 255 个字符"})
+			return
+		}
 		if _, err := common.ParseProxyURLStrict(proxy); err != nil {
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "代理地址格式无效: " + err.Error()})
 			return
 		}
 	}
+	if baseURL != cfg.BaseURL || proxy != cfg.Proxy {
+		// Outbound connectivity tests use the unrestricted provider HTTP client, so
+		// probing unsaved custom endpoints or proxies requires ChannelSensitiveWrite
+		// (matching PUT /config and POST /api/channel/fetch_models).
+		if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+			common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+			return
+		}
+	}
 	keys := NormalizeAPIKeyLines(req.APIKeys)
 	if len(keys) == 0 {
+		// Never forward saved plaintext API keys to an unsaved custom Base URL or proxy,
+		// preventing credential exfiltration via the connectivity test endpoint.
+		if baseURL != cfg.BaseURL || proxy != cfg.Proxy {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "使用未保存的 Base URL 或代理地址测试时，请显式填写待测试的 API Key，或先保存配置",
+			})
+			return
+		}
 		keys = cfg.ParseAPIKeys()
 	}
 	if len(keys) == 0 {
@@ -296,6 +374,9 @@ func handleTestConfig(c *gin.Context) {
 	results := make([]KeyTestResult, 0, len(keys))
 	okCount := 0
 	for i, k := range keys {
+		if c.Request.Context().Err() != nil {
+			break
+		}
 		r := client.TestKey(c.Request.Context(), i, k)
 		if r.OK {
 			okCount++
@@ -489,6 +570,10 @@ func handleUpdateModel(c *gin.Context) {
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": "对外模型名不能包含逗号"})
 			return
 		}
+		if len(pub) > 128 {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "对外模型名长度不能超过 128 个字符"})
+			return
+		}
 		m.PublicModel = pub
 	}
 	if req.Enabled != nil {
@@ -496,6 +581,16 @@ func handleUpdateModel(c *gin.Context) {
 	}
 	if req.Groups != nil {
 		cleaned := normalizeStringSlice(req.Groups)
+		for _, g := range cleaned {
+			if strings.Contains(g, ",") {
+				c.JSON(http.StatusOK, gin.H{"success": false, "message": "分组名不能包含逗号"})
+				return
+			}
+			if len(g) > 64 {
+				c.JSON(http.StatusOK, gin.H{"success": false, "message": "分组名长度不能超过 64 个字符"})
+				return
+			}
+		}
 		m.SetGroups(cleaned)
 	}
 	if m.Enabled && len(m.GetGroups()) == 0 {
@@ -531,7 +626,7 @@ func handleUpdateModel(c *gin.Context) {
 	}
 	if req.MarkupMultiplier != nil {
 		if !isPositiveFinite(*req.MarkupMultiplier) || *req.MarkupMultiplier > 1000 {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "加价系数必须为大于 0 的有限数值"})
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": "加价系数必须为大于 0 且不超过 1000 的有限数值"})
 			return
 		}
 		m.MarkupMultiplier = *req.MarkupMultiplier
@@ -573,7 +668,31 @@ func handleUpdateModel(c *gin.Context) {
 		m.PriceDriftSummary = ""
 	}
 
-	if err := SaveModel(db, m); err != nil {
+	m.AdapterSupported = IsProfileSupported(m.UpstreamModel)
+	if !m.AdapterSupported {
+		m.Enabled = false
+	}
+	if m.BillingMode != BillingModeManual && m.BillingMode != BillingModeMarkup {
+		m.BillingMode = BillingModeMarkup
+	}
+	if !isPositiveFinite(m.MarkupMultiplier) {
+		m.MarkupMultiplier = DefaultMarkupMultiplier
+	}
+	// Update only admin-editable model fields so concurrent upstream catalog
+	// refreshes or live pricing probes are never clobbered.
+	modelUpdates := map[string]any{
+		"public_model":        m.PublicModel,
+		"adapter_supported":   m.AdapterSupported,
+		"enabled":             m.Enabled,
+		"groups_json":         m.GroupsJSON,
+		"billing_mode":        m.BillingMode,
+		"markup_multiplier":   m.MarkupMultiplier,
+		"site_pricing_json":   m.SitePricingJSON,
+		"has_price_drift":     m.HasPriceDrift,
+		"price_drift_summary": m.PriceDriftSummary,
+		"updated_at":          common.GetTimestamp(),
+	}
+	if err := db.Model(&ODHubModel{}).Where("id = ?", m.ID).Updates(modelUpdates).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -582,6 +701,9 @@ func handleUpdateModel(c *gin.Context) {
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if fresh, fErr := GetModelByUpstream(db, m.UpstreamModel); fErr == nil && fresh != nil {
+		m = fresh
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -600,7 +722,10 @@ type probePricingRequest struct {
 
 func handleProbePricing(c *gin.Context) {
 	var req probePricingRequest
-	_ = c.ShouldBindJSON(&req)
+	if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "参数解析失败: " + err.Error()})
+		return
+	}
 
 	results, err := ProbePricing(c.Request.Context(), getDB(), req.UpstreamModel, SnapshotSourceManual, false, nil)
 	if err != nil {
@@ -693,6 +818,9 @@ func handleGetOverview(c *gin.Context) {
 }
 
 func validateODBaseURL(raw string) error {
+	if len(raw) > 255 {
+		return errors.New("Base URL 长度不能超过 255 个字符")
+	}
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
 		return errors.New("Base URL 必须为有效的 http:// 或 https:// 地址")

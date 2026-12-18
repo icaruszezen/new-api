@@ -58,7 +58,8 @@ func buildSnapshot(cfg *ODHubConfig, models []*ODHubModel) *Snapshot {
 		snap.Models = append(snap.Models, &copyModel)
 		snap.ModelsByUpstream[copyModel.UpstreamModel] = &copyModel
 		if copyModel.PublicModel != "" {
-			if _, exists := snap.ModelsByPublic[copyModel.PublicModel]; !exists || copyModel.Enabled {
+			existing, exists := snap.ModelsByPublic[copyModel.PublicModel]
+			if !exists || (copyModel.Enabled && copyModel.AdapterSupported && !(existing.Enabled && existing.AdapterSupported)) {
 				snap.ModelsByPublic[copyModel.PublicModel] = &copyModel
 			}
 		}
@@ -139,20 +140,26 @@ func SyncCacheLoop(frequencySeconds int) {
 	}
 }
 
-// GetCachedModelByPublicOrUpstream resolves a public model alias or upstream ID from cache.
+// GetCachedModelByPublicOrUpstream resolves a public model alias or upstream ID from cache,
+// preferring enabled & supported models when names overlap with disabled entries.
 func GetCachedModelByPublicOrUpstream(name string) *ODHubModel {
 	key := strings.TrimSpace(name)
 	if key == "" {
 		return nil
 	}
 	snap := GetSnapshot()
-	if m, ok := snap.ModelsByPublic[key]; ok {
-		return m
+	pubMatch := snap.ModelsByPublic[key]
+	upMatch := snap.ModelsByUpstream[key]
+	if pubMatch != nil && pubMatch.Enabled && pubMatch.AdapterSupported {
+		return pubMatch
 	}
-	if m, ok := snap.ModelsByUpstream[key]; ok {
-		return m
+	if upMatch != nil && upMatch.Enabled && upMatch.AdapterSupported {
+		return upMatch
 	}
-	return nil
+	if pubMatch != nil {
+		return pubMatch
+	}
+	return upMatch
 }
 
 // Reset clears in-memory state and DB binding (intended for test cleanup).
@@ -164,6 +171,9 @@ func Reset() {
 }
 
 // IsManagedChannel returns true if channelID is the OD Hub managed channel.
+// It checks the in-memory snapshot first and falls back to DB (config ID +
+// reserved managed tag) when initialized so stale multi-node caches or
+// unhealed ManagedChannelID values cannot bypass read-only channel guards.
 func IsManagedChannel(channelID int) bool {
 	if channelID <= 0 {
 		return false
@@ -171,8 +181,8 @@ func IsManagedChannel(channelID int) bool {
 	cacheMu.RLock()
 	snap := cacheSnapshot
 	cacheMu.RUnlock()
-	if snap != nil {
-		return snap.ManagedChannelID > 0 && snap.ManagedChannelID == channelID
+	if snap != nil && snap.ManagedChannelID > 0 && snap.ManagedChannelID == channelID {
+		return true
 	}
 	// Only fall back to DB when odhub has been initialized with an explicit DB handle.
 	hubDBMu.RLock()
@@ -183,7 +193,15 @@ func IsManagedChannel(channelID int) bool {
 	}
 	var cfg ODHubConfig
 	if err := db.Select("managed_channel_id").Where("id = ?", SingletonConfigID).First(&cfg).Error; err == nil {
-		return cfg.ManagedChannelID > 0 && cfg.ManagedChannelID == channelID
+		if cfg.ManagedChannelID > 0 && cfg.ManagedChannelID == channelID {
+			return true
+		}
+	}
+	var count int64
+	if err := db.Model(&model.Channel{}).
+		Where("id = ? AND type = ? AND tag = ?", channelID, constant.ChannelTypeOpenDesign, ManagedChannelTag).
+		Count(&count).Error; err == nil && count > 0 {
+		return true
 	}
 	return false
 }
@@ -254,9 +272,35 @@ func abilityPairsForChannel(channel *model.Channel) ([]model.AbilityPair, bool) 
 }
 
 func protectedManagedChannelIDs() []int {
-	snap := GetSnapshot()
-	if snap.ManagedChannelID > 0 {
-		return []int{snap.ManagedChannelID}
+	idSet := make(map[int]struct{})
+	if snap := GetSnapshot(); snap.ManagedChannelID > 0 {
+		idSet[snap.ManagedChannelID] = struct{}{}
 	}
-	return nil
+	hubDBMu.RLock()
+	db := hubDB
+	hubDBMu.RUnlock()
+	if db != nil {
+		var cfg ODHubConfig
+		if err := db.Select("managed_channel_id").Where("id = ?", SingletonConfigID).First(&cfg).Error; err == nil && cfg.ManagedChannelID > 0 {
+			idSet[cfg.ManagedChannelID] = struct{}{}
+		}
+		var taggedIDs []int
+		if err := db.Model(&model.Channel{}).
+			Where("type = ? AND tag = ?", constant.ChannelTypeOpenDesign, ManagedChannelTag).
+			Pluck("id", &taggedIDs).Error; err == nil {
+			for _, id := range taggedIDs {
+				if id > 0 {
+					idSet[id] = struct{}{}
+				}
+			}
+		}
+	}
+	if len(idSet) == 0 {
+		return nil
+	}
+	ids := make([]int, 0, len(idSet))
+	for id := range idSet {
+		ids = append(ids, id)
+	}
+	return ids
 }

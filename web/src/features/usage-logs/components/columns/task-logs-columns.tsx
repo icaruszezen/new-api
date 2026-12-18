@@ -246,7 +246,9 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
           log.action === TASK_ACTIONS.REMIX_GENERATE
         const isSuccess = status === TASK_STATUS.SUCCESS
         const isUrl = Boolean(
-          log.result_url?.startsWith('http') || failReason?.startsWith('http')
+          log.result_url?.startsWith('http') ||
+          log.result_url?.startsWith('/') ||
+          failReason?.startsWith('http')
         )
 
         if (isSuccess && isVideoTask && isUrl) {

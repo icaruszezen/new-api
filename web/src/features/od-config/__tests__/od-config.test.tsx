@@ -418,4 +418,235 @@ describe('ODConfigPage', () => {
       expect(updateSpy).not.toHaveBeenCalled()
     })
   })
+
+  test('preserves unsaved site pricing draft when live pricing probe refreshes updated_at', async () => {
+    const refreshedModelsData: odApi.ODModelsListData = {
+      ...mockModelsData,
+      models: [
+        {
+          ...mockModelsData.models[0],
+          updated_at: mockModelsData.models[0].updated_at + 100,
+          last_price_probe_at:
+            mockModelsData.models[0].last_price_probe_at + 100,
+        },
+        mockModelsData.models[1],
+      ],
+    }
+    const listSpy = vi
+      .spyOn(odApi, 'listODModels')
+      .mockResolvedValueOnce(mockModelsData)
+      .mockResolvedValueOnce(refreshedModelsData)
+    vi.spyOn(odApi, 'probeODPricing').mockResolvedValueOnce({
+      success: true,
+      message: '',
+      data: [],
+    })
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Live Pricing & Rates/i }))
+
+    const input480 = (await screen.findByLabelText(
+      /480p Site Rate/i
+    )) as HTMLInputElement
+    fireEvent.change(input480, { target: { value: '0.0999' } })
+    expect(input480.value).toBe('0.0999')
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /Fetch Live OD Pricing/i })
+    )
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenCalledTimes(2)
+    })
+    expect(input480.value).toBe('0.0999')
+  })
+
+  test('rejects site rate above 10000 and channel weight above 100000 locally', async () => {
+    const updateModelSpy = vi.spyOn(odApi, 'updateODModel')
+    const updateConfigSpy = vi.spyOn(odApi, 'updateODConfig')
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    const weightInput = (await screen.findByLabelText(
+      /Channel Weight/i
+    )) as HTMLInputElement
+    fireEvent.change(weightInput, { target: { value: '100001' } })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Sync Managed Channel/i })
+    )
+    await waitFor(() => {
+      expect(updateConfigSpy).not.toHaveBeenCalled()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Live Pricing & Rates/i }))
+    const input480 = (await screen.findByLabelText(
+      /480p Site Rate/i
+    )) as HTMLInputElement
+    fireEvent.change(input480, { target: { value: '10001' } })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save Site Pricing & Sync/i })
+    )
+    await waitFor(() => {
+      expect(updateModelSpy).not.toHaveBeenCalled()
+    })
+  })
+
+  test('renders retryable error alerts instead of infinite skeletons when models or overview fail', async () => {
+    vi.spyOn(odApi, 'listODModels').mockRejectedValueOnce(
+      new Error('models query failed')
+    )
+    vi.spyOn(odApi, 'getODOverview').mockRejectedValueOnce(
+      new Error('overview query failed')
+    )
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Models & Groups/i }))
+    await waitFor(() => {
+      expect(screen.getByText('models query failed')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /OD Overview/i }))
+    await waitFor(() => {
+      expect(screen.getByText('overview query failed')).toBeInTheDocument()
+    })
+  })
+
+  test('exposes legacy assigned model group not in available_groups inside Configure sheet', async () => {
+    vi.spyOn(odApi, 'listODModels').mockResolvedValueOnce({
+      ...mockModelsData,
+      models: [
+        {
+          ...mockModelsData.models[0],
+          groups: ['default', 'legacy-vip'],
+        },
+      ],
+      available_groups: ['default', 'vip'],
+    })
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Models & Groups/i }))
+    const configureBtn = await screen.findByRole('button', {
+      name: /Configure/i,
+    })
+    fireEvent.click(configureBtn)
+
+    const legacyCheckbox = await screen.findByRole('checkbox', {
+      name: /legacy-vip/i,
+    })
+    expect(legacyCheckbox).toBeInTheDocument()
+    // Unchecking a legacy group must keep the checkbox visible so the user can re-check it before saving.
+    fireEvent.click(legacyCheckbox)
+    expect(
+      screen.getByRole('checkbox', { name: /legacy-vip/i })
+    ).toBeInTheDocument()
+  })
+
+  test('preserves unsaved ConnectionTab edits when background config refetch bumps updated_at', async () => {
+    const getConfigSpy = vi
+      .spyOn(odApi, 'getODConfig')
+      .mockResolvedValueOnce(mockConfig)
+      .mockResolvedValueOnce({
+        ...mockConfig,
+        updated_at: mockConfig.updated_at + 120,
+        last_catalog_sync_at: mockConfig.last_catalog_sync_at + 120,
+      })
+    vi.spyOn(odApi, 'syncODManagedChannel').mockResolvedValueOnce({
+      success: true,
+      message: '',
+      data: {
+        managed_channel_id: 9,
+        managed_channel_status: 1,
+        enabled_model_count: 1,
+        ability_count: 2,
+        synced_prices: { 'kling-4.5-preview': 0.2638 },
+      },
+    })
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    const proxyInput = (await screen.findByLabelText(
+      /Proxy URL/i
+    )) as HTMLInputElement
+    fireEvent.change(proxyInput, { target: { value: 'http://127.0.0.1:7890' } })
+    expect(proxyInput.value).toBe('http://127.0.0.1:7890')
+
+    fireEvent.click(screen.getByRole('button', { name: /Force Resync/i }))
+    await waitFor(() => {
+      expect(getConfigSpy).toHaveBeenCalledTimes(2)
+    })
+    expect(proxyInput.value).toBe('http://127.0.0.1:7890')
+  })
+
+  test('normalizes reversed custom overview date range across full boundary days', async () => {
+    const overviewSpy = vi.spyOn(odApi, 'getODOverview')
+
+    renderWithQueryClient(<ODConfigPage />)
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /OD Overview/i }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Custom Range/i })
+    )
+
+    const startInput = screen.getByLabelText(/Start Date/i)
+    const endInput = screen.getByLabelText(/End Date/i)
+    fireEvent.change(startInput, { target: { value: '2026-04-10' } })
+    fireEvent.change(endInput, { target: { value: '2026-04-05' } })
+
+    const expectedStart = Math.floor(
+      new Date('2026-04-05T00:00:00').getTime() / 1000
+    )
+    const expectedEnd = Math.floor(
+      new Date('2026-04-10T23:59:59').getTime() / 1000
+    )
+
+    await waitFor(() => {
+      expect(overviewSpy).toHaveBeenCalledWith(expectedStart, expectedEnd)
+    })
+  })
+
+  test('rejects non-integer priority and check interval locally in ConnectionTab', async () => {
+    const updateConfigSpy = vi.spyOn(odApi, 'updateODConfig')
+
+    renderWithQueryClient(<ODConfigPage />)
+    const priorityInput = (await screen.findByLabelText(
+      /Channel Priority/i
+    )) as HTMLInputElement
+    fireEvent.change(priorityInput, { target: { value: '1.5' } })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Sync Managed Channel/i })
+    )
+    await waitFor(() => {
+      expect(updateConfigSpy).not.toHaveBeenCalled()
+    })
+
+    fireEvent.change(priorityInput, { target: { value: '0' } })
+    const intervalInput = screen.getByLabelText(
+      /Check Interval/i
+    ) as HTMLInputElement
+    fireEvent.change(intervalInput, { target: { value: '30.5' } })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Sync Managed Channel/i })
+    )
+    await waitFor(() => {
+      expect(updateConfigSpy).not.toHaveBeenCalled()
+    })
+  })
 })

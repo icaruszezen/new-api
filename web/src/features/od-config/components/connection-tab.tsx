@@ -99,7 +99,16 @@ export function ConnectionTab(props: ConnectionTabProps) {
   )
   const [lastSync, setLastSync] = useState<ODSyncResult | null>(null)
 
-  const configSyncKey = `${props.config.updated_at}-${props.config.managed_channel_id}`
+  const configSyncKey = [
+    props.config.enabled,
+    props.config.base_url,
+    props.config.proxy,
+    props.config.channel_priority,
+    props.config.channel_weight,
+    props.config.drift_check_enabled,
+    props.config.drift_check_interval_min,
+    props.config.drift_threshold_pct,
+  ].join('|')
   useEffect(() => {
     setEnabled(props.config.enabled)
     setBaseUrl(props.config.base_url || 'https://amr-link.open-design.ai')
@@ -116,9 +125,11 @@ export function ConnectionTab(props: ConnectionTabProps) {
 
   const saveMutation = useMutation({
     mutationFn: () => {
-      const parsedInterval = Number.parseInt(driftInterval, 10)
+      const trimmedInterval = driftInterval.trim()
+      const parsedInterval =
+        trimmedInterval === '' ? Number.NaN : Number(trimmedInterval)
       if (
-        !Number.isFinite(parsedInterval) ||
+        !Number.isInteger(parsedInterval) ||
         parsedInterval < 30 ||
         parsedInterval > 10080
       ) {
@@ -126,7 +137,9 @@ export function ConnectionTab(props: ConnectionTabProps) {
           new Error(t('Check interval must be between 30 and 10080 minutes'))
         )
       }
-      const parsedThreshold = Number.parseFloat(driftThreshold)
+      const trimmedThreshold = driftThreshold.trim()
+      const parsedThreshold =
+        trimmedThreshold === '' ? Number.NaN : Number(trimmedThreshold)
       if (
         !Number.isFinite(parsedThreshold) ||
         parsedThreshold <= 0 ||
@@ -138,17 +151,31 @@ export function ConnectionTab(props: ConnectionTabProps) {
           )
         )
       }
-      const parsedPriority = Number.parseInt(priority, 10)
-      const parsedWeight = Number.parseInt(weight, 10)
+      const trimmedPriority = priority.trim()
+      const parsedPriority =
+        trimmedPriority === '' ? 0 : Number(trimmedPriority)
+      if (!Number.isInteger(parsedPriority)) {
+        return Promise.reject(new Error(t('Priority must be an integer')))
+      }
+      const trimmedWeight = weight.trim()
+      const parsedWeight = trimmedWeight === '' ? 0 : Number(trimmedWeight)
+      if (
+        !Number.isInteger(parsedWeight) ||
+        parsedWeight < 0 ||
+        parsedWeight > 100000
+      ) {
+        return Promise.reject(
+          new Error(t('Channel weight must be an integer between 0 and 100000'))
+        )
+      }
       return updateODConfig({
         enabled,
         base_url: baseUrl.trim(),
         api_keys: apiKeys.trim() ? apiKeys : undefined,
         key_mode: keyMode,
         proxy: proxy.trim(),
-        channel_priority: Number.isFinite(parsedPriority) ? parsedPriority : 0,
-        channel_weight:
-          Number.isFinite(parsedWeight) && parsedWeight > 0 ? parsedWeight : 0,
+        channel_priority: parsedPriority,
+        channel_weight: parsedWeight,
         drift_check_enabled: driftEnabled,
         drift_check_interval_min: parsedInterval,
         drift_threshold_pct: parsedThreshold,
@@ -373,6 +400,7 @@ export function ConnectionTab(props: ConnectionTabProps) {
                 id='od-weight'
                 type='number'
                 min={0}
+                max={100000}
                 value={weight}
                 onChange={(e) => setWeight(e.target.value)}
               />

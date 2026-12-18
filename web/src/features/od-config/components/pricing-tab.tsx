@@ -98,7 +98,12 @@ export function PricingTab(props: PricingTabProps) {
   const [historyOpen, setHistoryOpen] = useState(false)
 
   const activeModelSyncKey = activeModel
-    ? `${activeModel.upstream_model}-${activeModel.updated_at}`
+    ? [
+        activeModel.upstream_model,
+        activeModel.billing_mode,
+        activeModel.markup_multiplier,
+        JSON.stringify(activeModel.site_pricing),
+      ].join('|')
     : ''
 
   useEffect(() => {
@@ -149,8 +154,13 @@ export function PricingTab(props: PricingTabProps) {
         return Promise.reject(new Error(t('No model selected')))
       }
       const parsedPrices: Record<string, number> = {}
-      for (const [k, raw] of Object.entries(draftInputs)) {
-        const num = Number.parseFloat(raw)
+      const requiredKeys = new Set<string>([
+        ...(activeModel.probe_specs ?? []).map((s) => s.spec_key),
+        ...Object.keys(draftInputs),
+      ])
+      for (const k of requiredKeys) {
+        const raw = (draftInputs[k] ?? '').trim()
+        const num = raw === '' ? Number.NaN : Number(raw)
         if (!Number.isFinite(num) || num <= 0) {
           return Promise.reject(
             new Error(
@@ -158,9 +168,18 @@ export function PricingTab(props: PricingTabProps) {
             )
           )
         }
+        if (num > 10000) {
+          return Promise.reject(
+            new Error(
+              t('Spec "{{spec}}" price must be at most 10000', { spec: k })
+            )
+          )
+        }
         parsedPrices[k] = num
       }
-      const parsedMultiplier = Number.parseFloat(markupMultiplier)
+      const trimmedMultiplier = markupMultiplier.trim()
+      const parsedMultiplier =
+        trimmedMultiplier === '' ? Number.NaN : Number(trimmedMultiplier)
       if (
         !Number.isFinite(parsedMultiplier) ||
         parsedMultiplier <= 0 ||
@@ -199,8 +218,9 @@ export function PricingTab(props: PricingTabProps) {
   const draftNumericPricing = useMemo(() => {
     const out: Record<string, number> = {}
     for (const [k, raw] of Object.entries(draftInputs)) {
-      const n = Number.parseFloat(raw)
-      if (Number.isFinite(n) && n > 0) {
+      const trimmed = raw.trim()
+      const n = trimmed === '' ? Number.NaN : Number(trimmed)
+      if (Number.isFinite(n) && n > 0 && n <= 10000) {
         out[k] = n
       }
     }
@@ -235,7 +255,8 @@ export function PricingTab(props: PricingTabProps) {
   const latestSnapshotDiff = snapshotsQuery.data?.[0]?.diff ?? {}
 
   const applyMarkupFromLiveCost = () => {
-    const mult = Number.parseFloat(markupMultiplier)
+    const trimmed = markupMultiplier.trim()
+    const mult = trimmed === '' ? Number.NaN : Number(trimmed)
     if (!Number.isFinite(mult) || mult <= 0 || mult > 1000) {
       toast.error(
         t('Markup multiplier must be greater than 0 and at most 1000')

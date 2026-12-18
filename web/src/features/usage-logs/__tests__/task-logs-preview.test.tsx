@@ -76,4 +76,26 @@ describe('task-logs-columns video preview link', () => {
     const link = screen.getByRole('link', { name: /Click to preview video/i })
     expect(link).toHaveAttribute('href', '/v1/videos/task_od_preview_1/content')
   })
+
+  test('shows video preview link when result_url is a relative proxy path (empty ServerAddress)', () => {
+    const task: TaskLog = {
+      id: 2,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task_od_rel_1',
+      action: TASK_ACTIONS.TEXT_GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: '/v1/videos/task_od_rel_1/content',
+    }
+
+    render(<TaskLogsPreviewHarness rows={[task]} />)
+
+    const link = screen.getByRole('link', { name: /Click to preview video/i })
+    expect(link).toHaveAttribute('href', '/v1/videos/task_od_rel_1/content')
+  })
 })

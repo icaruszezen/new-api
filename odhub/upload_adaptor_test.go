@@ -305,3 +305,157 @@ func TestCorruptedSecondsRatioIgnoredSafely(t *testing.T) {
 		assert.Empty(t, out["seconds"])
 	}
 }
+
+func TestFetchTaskNon2xxAndUnknownStatusDoNotTriggerFalseFailure(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	for _, status := range []int{
+		http.StatusUnauthorized,
+		http.StatusForbidden,
+		http.StatusNotFound,
+		http.StatusRequestTimeout,
+	} {
+		t.Run("FetchTask non-2xx "+http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"code":"auth_or_timeout","message":"temporary error"}}`))
+			}))
+			defer srv.Close()
+
+			resp, err := adaptor.FetchTask(srv.URL, "sk-test", map[string]any{"task_id": "vwt_poll_1"}, "")
+			assert.Nil(t, resp)
+			require.Error(t, err)
+		})
+	}
+
+	t.Run("ParseTaskResult returns error on unknown or empty status", func(t *testing.T) {
+		for _, payload := range []string{
+			`{"task_id":"vwt_1","status":"initializing"}`,
+			`{"task_id":"vwt_1","status":""}`,
+			`{"error":{"message":"unexpected gateway payload"}}`,
+		} {
+			info, err := adaptor.ParseTaskResult([]byte(payload))
+			assert.Nil(t, info)
+			require.Error(t, err)
+		}
+	})
+}
+
+func TestTaskAdaptorJSONImageMergeAndStrictInputValidation(t *testing.T) {
+	db := openODHubTestDB(t)
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetSitePricing(map[string]float64{"480p": 0.06, "1080p": 0.24})
+	require.NoError(t, SaveModel(db, m))
+	require.NoError(t, ReloadCacheWithDB(db))
+
+	pngURI := tinyValidPNGDataURI()
+
+	t.Run("top-level image plus metadata image_tail keeps both frames", func(t *testing.T) {
+		body := `{"model":"kling-4.5-preview","prompt":"morph frames","duration":5,"image":"` + pngURI + `","metadata":{"image_tail":"` + pngURI + `"}}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		assert.Equal(t, constant.TaskActionFirstTailGenerate, norm.Action)
+		require.Len(t, norm.Images, 2)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, "last_frame", norm.Images[1].Role)
+	})
+
+	t.Run("JSON first_frame and last_frame fields are recognized", func(t *testing.T) {
+		body := `{"model":"kling-4.5-preview","prompt":"frames","first_frame":"` + pngURI + `","last_frame":"` + pngURI + `"}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		assert.Equal(t, constant.TaskActionFirstTailGenerate, norm.Action)
+		require.Len(t, norm.Images, 2)
+	})
+
+	t.Run("malformed images, conflicting duration/seconds, and non-bool watermark return 400", func(t *testing.T) {
+		badBodies := []struct {
+			name     string
+			body     string
+			wantCode string
+		}{
+			{
+				name:     "non-array images",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","images":"https://example.com/a.png"}`,
+				wantCode: "invalid_images",
+			},
+			{
+				name:     "malformed images element",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","images":[123]}`,
+				wantCode: "invalid_images",
+			},
+			{
+				name:     "conflicting top-level duration and seconds",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","duration":5,"seconds":10}`,
+				wantCode: "invalid_duration",
+			},
+			{
+				name:     "non-boolean watermark",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","watermark":"false"}`,
+				wantCode: "invalid_request",
+			},
+		}
+		for _, tc := range badBodies {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(tc.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+
+				info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+				adaptor := &TaskAdaptor{}
+				adaptor.Init(info)
+
+				taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+				require.NotNil(t, taskErr)
+				assert.Equal(t, tc.wantCode, taskErr.Code)
+				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+				assert.True(t, taskErr.LocalError)
+			})
+		}
+	})
+
+	t.Run("broken site pricing fails closed during ValidateRequestAndSetAction", func(t *testing.T) {
+		corruptModel, err := GetModelByUpstream(db, Kling45ModelID)
+		require.NoError(t, err)
+		corruptModel.SetSitePricing(map[string]float64{"480p": 0, "1080p": 0.25})
+		require.NoError(t, SaveModel(db, corruptModel))
+		require.NoError(t, ReloadCacheWithDB(db))
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(`{"model":"kling-4.5-preview","prompt":"p","duration":10,"resolution":"480p"}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_pricing", taskErr.Code)
+	})
+}

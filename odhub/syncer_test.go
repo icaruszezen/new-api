@@ -218,6 +218,13 @@ func TestSyncManagedMultiKeyAndDeleteDisabledProtection(t *testing.T) {
 	_, hasIdx0 := ch.ChannelInfo.MultiKeyStatusList[0]
 	assert.False(t, hasIdx0)
 
+	// Simulate runtime usage and response-time counters accumulated on the managed channel,
+	// then sync again and verify SyncManagedResources does not clobber them.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", res.ManagedChannelID).Updates(map[string]any{
+		"used_quota":    123456,
+		"response_time": 420,
+	}).Error)
+
 	// Shrink to single key and disable OD Hub; managed channel must survive DeleteDisabledChannel.
 	cfg, err = GetOrCreateConfig(db)
 	require.NoError(t, err)
@@ -230,6 +237,8 @@ func TestSyncManagedMultiKeyAndDeleteDisabledProtection(t *testing.T) {
 	require.NoError(t, db.First(&ch, res.ManagedChannelID).Error)
 	assert.False(t, ch.ChannelInfo.IsMultiKey)
 	assert.Equal(t, common.ChannelStatusManuallyDisabled, ch.Status)
+	assert.Equal(t, int64(123456), ch.UsedQuota, "sync must preserve runtime used_quota counter")
+	assert.Equal(t, 420, ch.ResponseTime, "sync must preserve runtime response_time")
 
 	// Create an unrelated disabled channel and call DeleteDisabledChannel().
 	unrelated := model.Channel{
@@ -272,4 +281,14 @@ func TestSyncManagedMultiKeyAndDeleteDisabledProtection(t *testing.T) {
 	reloadedCfg, err := GetOrCreateConfig(db)
 	require.NoError(t, err)
 	assert.Equal(t, res.ManagedChannelID, reloadedCfg.ManagedChannelID)
+
+	// Stale in-memory snapshot (ManagedChannelID=0, simulating another node before
+	// SyncCacheLoop runs) MUST still identify & protect the managed channel via DB fallback.
+	setSnapshot(buildSnapshot(&ODHubConfig{ID: SingletonConfigID, ManagedChannelID: 0}, nil))
+	assert.True(t, IsManagedChannel(res.ManagedChannelID), "stale zero snapshot must still guard managed channel via DB fallback")
+
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", res.ManagedChannelID).Update("status", common.ChannelStatusManuallyDisabled).Error)
+	deletedWithStaleSnap, err := model.DeleteDisabledChannel()
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), deletedWithStaleSnap, "DeleteDisabledChannel must spare managed OD channel even with stale snapshot")
 }

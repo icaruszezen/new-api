@@ -147,6 +147,17 @@ export function ModelsTab(props: ModelsTabProps) {
     })
   }, [props.models, mediaFilter, supportedOnly, searchText])
 
+  const selectableGroups = useMemo(() => {
+    const merged = new Set<string>([
+      ...props.availableGroups,
+      ...(editingModel?.groups ?? []),
+      ...draftGroups,
+    ])
+    if (merged.size === 0) {
+      merged.add('default')
+    }
+    return [...merged].sort((a, b) => a.localeCompare(b))
+  }, [props.availableGroups, editingModel, draftGroups])
   const openConfigSheet = (m: ODModelView) => {
     setEditingModel(m)
     setDraftPublicModel(m.public_model || m.upstream_model)
@@ -445,10 +456,7 @@ export function ModelsTab(props: ModelsTabProps) {
               <div className='space-y-2'>
                 <Label>{t('Assigned Site Groups')}</Label>
                 <div className='grid grid-cols-2 gap-2 rounded-md border p-3'>
-                  {(props.availableGroups.length > 0
-                    ? props.availableGroups
-                    : ['default']
-                  ).map((group) => {
+                  {selectableGroups.map((group) => {
                     const checked = draftGroups.includes(group)
                     const ratio = props.groupRatios[group]
                     return (

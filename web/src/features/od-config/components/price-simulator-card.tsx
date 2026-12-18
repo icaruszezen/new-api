@@ -60,11 +60,28 @@ export function PriceSimulatorCard(props: PriceSimulatorCardProps) {
     [props.availableGroups]
   )
 
+  const minDuration =
+    typeof props.model.capabilities?.min_duration === 'number' &&
+    props.model.capabilities.min_duration > 0
+      ? Math.floor(props.model.capabilities.min_duration)
+      : 3
+  const maxDuration =
+    typeof props.model.capabilities?.max_duration === 'number' &&
+    props.model.capabilities.max_duration >= minDuration
+      ? Math.floor(props.model.capabilities.max_duration)
+      : 45
+
   const [resolution, setResolution] = useState(
     props.model.base_price_spec_key || specs[0]?.spec_key || '1080p'
   )
-  const [duration, setDuration] = useState(10)
+  const [duration, setDuration] = useState(() =>
+    Math.min(Math.max(10, minDuration), maxDuration)
+  )
   const [group, setGroup] = useState(groupsList[0] || 'default')
+
+  useEffect(() => {
+    setDuration((prev) => Math.min(Math.max(prev, minDuration), maxDuration))
+  }, [minDuration, maxDuration])
 
   useEffect(() => {
     if (!specs.some((s) => s.spec_key === resolution)) {
@@ -176,8 +193,8 @@ export function PriceSimulatorCard(props: PriceSimulatorCardProps) {
               <span className='font-mono text-xs font-medium'>{duration}s</span>
             </div>
             <Slider
-              min={3}
-              max={45}
+              min={minDuration}
+              max={maxDuration}
               step={1}
               value={[duration]}
               onValueChange={(val) => {
@@ -243,8 +260,8 @@ export function PriceSimulatorCard(props: PriceSimulatorCardProps) {
                     : 'mt-1 font-mono text-lg font-semibold text-red-600 dark:text-red-400'
                 }
               >
-                {result.profit_usd >= 0 ? '+' : ''}$
-                {result.profit_usd.toFixed(4)}
+                {result.profit_usd >= 0 ? '+' : '-'}$
+                {Math.abs(result.profit_usd).toFixed(4)}
               </div>
               <div className='text-muted-foreground font-mono text-[11px]'>
                 {t('Group ratio')}: {result.group_ratio}x

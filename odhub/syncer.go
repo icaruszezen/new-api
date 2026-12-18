@@ -131,6 +131,23 @@ func SyncManagedResourcesWithOptions(db *gorm.DB, resetKeyStatuses bool) (*SyncR
 	oldProxy := ""
 	var managedChannel model.Channel
 	channelID := cfg.ManagedChannelID
+	// Resolve existing managed channel ID before starting the DB transaction so we
+	// can acquire its per-channel polling lock without nesting lock acquisition
+	// inside an open transaction.
+	lockChannelID := channelID
+	if lockChannelID <= 0 {
+		var tagged model.Channel
+		if err := db.Select("id").
+			Where("type = ? AND tag = ?", constant.ChannelTypeOpenDesign, ManagedChannelTag).
+			Order("id asc").First(&tagged).Error; err == nil && tagged.Id > 0 {
+			lockChannelID = tagged.Id
+		}
+	}
+	if lockChannelID > 0 {
+		pollingLock := model.GetChannelPollingLock(lockChannelID)
+		pollingLock.Lock()
+		defer pollingLock.Unlock()
+	}
 
 	txErr := db.Transaction(func(tx *gorm.DB) error {
 		var existing *model.Channel
@@ -212,7 +229,11 @@ func SyncManagedResourcesWithOptions(db *gorm.DB, resetKeyStatuses bool) (*SyncR
 			applyMultiKeyState(&ch, existing, keys, resetKeyStatuses)
 			applyProxySetting(&ch, cfg.Proxy)
 
-			if err := tx.Save(&ch).Error; err != nil {
+			// Update only managed configuration columns so concurrent runtime
+			// accounting (used_quota, balance, response_time, test_time) is never clobbered.
+			if err := tx.Model(&model.Channel{}).Where("id = ?", existing.Id).
+				Select("type", "name", "key", "status", "base_url", "models", "group", "model_mapping", "tag", "priority", "weight", "auto_ban", "channel_info", "setting").
+				Updates(&ch).Error; err != nil {
 				return fmt.Errorf("update managed channel failed: %w", err)
 			}
 			managedChannel = ch

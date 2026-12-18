@@ -168,6 +168,96 @@ export function ODConfigPage() {
     )
   }
 
+  const renderConnectionTabContent = () => {
+    if (configQuery.isError) {
+      // Status header already renders the config error alert with Retry.
+      return null
+    }
+    if (!config) {
+      return <Skeleton className='h-64 w-full' />
+    }
+    return <ConnectionTab config={config} />
+  }
+
+  const renderModelsTabContent = () => {
+    if (modelsQuery.isError) {
+      return (
+        <Alert variant='destructive'>
+          <AlertTriangle className='h-4 w-4' />
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+            <span>
+              {modelsQuery.error instanceof Error
+                ? modelsQuery.error.message
+                : t('Failed to load OD Hub models')}
+            </span>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={() => {
+                void modelsQuery.refetch()
+              }}
+            >
+              {t('Retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )
+    }
+    if (configQuery.isError) {
+      // Status header already renders the config error alert with Retry.
+      return null
+    }
+    if (!config || !modelsData) {
+      return <Skeleton className='h-64 w-full' />
+    }
+    return (
+      <ModelsTab
+        config={config}
+        models={modelsData.models}
+        availableGroups={modelsData.available_groups}
+        groupRatios={modelsData.group_ratios}
+      />
+    )
+  }
+
+  const renderPricingTabContent = () => {
+    if (modelsQuery.isError) {
+      return (
+        <Alert variant='destructive'>
+          <AlertTriangle className='h-4 w-4' />
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+            <span>
+              {modelsQuery.error instanceof Error
+                ? modelsQuery.error.message
+                : t('Failed to load OD Hub models')}
+            </span>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={() => {
+                void modelsQuery.refetch()
+              }}
+            >
+              {t('Retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )
+    }
+    if (!modelsData) {
+      return <Skeleton className='h-64 w-full' />
+    }
+    return (
+      <PricingTab
+        models={modelsData.models}
+        availableGroups={modelsData.available_groups}
+        groupRatios={modelsData.group_ratios}
+      />
+    )
+  }
+
   return (
     <SectionPageLayout>
       <SectionPageLayout.Title>
@@ -197,36 +287,15 @@ export function ODConfigPage() {
             </TabsList>
 
             <TabsContent value='connection' className='pt-2'>
-              {config ? (
-                <ConnectionTab config={config} />
-              ) : (
-                <Skeleton className='h-64 w-full' />
-              )}
+              {renderConnectionTabContent()}
             </TabsContent>
 
             <TabsContent value='models' className='pt-2'>
-              {config && modelsData ? (
-                <ModelsTab
-                  config={config}
-                  models={modelsData.models}
-                  availableGroups={modelsData.available_groups}
-                  groupRatios={modelsData.group_ratios}
-                />
-              ) : (
-                <Skeleton className='h-64 w-full' />
-              )}
+              {renderModelsTabContent()}
             </TabsContent>
 
             <TabsContent value='pricing' className='pt-2'>
-              {modelsData ? (
-                <PricingTab
-                  models={modelsData.models}
-                  availableGroups={modelsData.available_groups}
-                  groupRatios={modelsData.group_ratios}
-                />
-              ) : (
-                <Skeleton className='h-64 w-full' />
-              )}
+              {renderPricingTabContent()}
             </TabsContent>
 
             <TabsContent value='overview' className='pt-2'>

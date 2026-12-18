@@ -344,4 +344,30 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 	assert.Equal(t, "Bearer sk-key-2", receivedAuth)
 	assert.Equal(t, "video/mp4", w.Header().Get("Content-Type"))
 	assert.Equal(t, fakeMP4, w.Body.Bytes())
+
+	// Fallback key resolution skips leading blank lines when task.PrivateData.Key is empty.
+	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", ch.Id).Update("key", "\r\n  sk-fallback-first \n sk-fallback-second").Error)
+	fallbackTask := model.Task{
+		TaskID:    "task_od_proxy_fallback",
+		UserId:    7,
+		ChannelId: ch.Id,
+		Status:    model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			Key:            "",
+			UpstreamTaskID: "vwt_upstream_fallback",
+		},
+	}
+	require.NoError(t, db.Create(&fallbackTask).Error)
+
+	w2 := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(w2)
+	c2.Set("id", 7)
+	c2.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_fallback"}}
+	c2.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_fallback/content", nil)
+
+	VideoProxy(c2)
+
+	require.Equal(t, http.StatusOK, w2.Code)
+	assert.Equal(t, "Bearer sk-fallback-first", receivedAuth)
+	assert.Equal(t, "/api/v1/media/videos/tasks/vwt_upstream_fallback/content", receivedPath)
 }

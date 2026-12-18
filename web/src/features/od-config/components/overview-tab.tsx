@@ -66,11 +66,15 @@ function computeRangeTimestamps(
 } {
   const nowSec = Math.floor(Date.now() / 1000)
   if (preset === 'custom') {
-    const parsedStart = customStartDate
-      ? Math.floor(new Date(`${customStartDate}T00:00:00`).getTime() / 1000)
+    const [startDateStr, endDateStr] =
+      customStartDate && customEndDate && customStartDate > customEndDate
+        ? [customEndDate, customStartDate]
+        : [customStartDate, customEndDate]
+    const parsedStart = startDateStr
+      ? Math.floor(new Date(`${startDateStr}T00:00:00`).getTime() / 1000)
       : nowSec - 7 * 86400
-    const parsedEnd = customEndDate
-      ? Math.floor(new Date(`${customEndDate}T23:59:59`).getTime() / 1000)
+    const parsedEnd = endDateStr
+      ? Math.floor(new Date(`${endDateStr}T23:59:59`).getTime() / 1000)
       : nowSec
     const safeStart = Number.isFinite(parsedStart)
       ? parsedStart
@@ -134,6 +138,217 @@ export function OverviewTab() {
     { key: '30d', label: t('Last 30 Days') },
     { key: 'custom', label: t('Custom Range') },
   ]
+
+  const renderOverviewBody = () => {
+    if (overviewQuery.isError) {
+      return (
+        <Alert variant='destructive'>
+          <AlertTriangle className='h-4 w-4' />
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+            <span>
+              {overviewQuery.error instanceof Error
+                ? overviewQuery.error.message
+                : t('Failed to load OD Hub overview')}
+            </span>
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={() => {
+                void overviewQuery.refetch()
+              }}
+            >
+              {t('Retry')}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )
+    }
+
+    if (overviewQuery.isLoading || !stats) {
+      return (
+        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+          <Skeleton className='h-24 w-full' />
+          <Skeleton className='h-24 w-full' />
+          <Skeleton className='h-24 w-full' />
+          <Skeleton className='h-24 w-full' />
+        </div>
+      )
+    }
+
+    return (
+      <>
+        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+          <Card>
+            <CardHeader className='pb-2'>
+              <CardDescription>{t('OD Total Tasks')}</CardDescription>
+              <CardTitle className='font-mono text-2xl'>
+                {formatNumber(stats.total_tasks)}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className='text-muted-foreground text-xs'>
+              {t('In progress: {{count}}', {
+                count: stats.in_progress_tasks,
+              })}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className='pb-2'>
+              <CardDescription>{t('Success Rate')}</CardDescription>
+              <CardTitle className='font-mono text-2xl'>
+                {stats.success_rate_pct.toFixed(1)}%
+              </CardTitle>
+            </CardHeader>
+            <CardContent className='text-muted-foreground text-xs'>
+              {t('{{ok}} succeeded · {{failed}} failed (auto-refunded)', {
+                ok: stats.succeeded_tasks,
+                failed: stats.failed_tasks,
+              })}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className='pb-2'>
+              <CardDescription>{t('Site Revenue')}</CardDescription>
+              <CardTitle className='font-mono text-2xl'>
+                ${stats.total_revenue_usd.toFixed(4)}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className='text-muted-foreground font-mono text-xs'>
+              {formatNumber(stats.total_revenue_quota)} {t('Quota')}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className='pb-2'>
+              <CardDescription>
+                {t('Est. Upstream Cost & Profit')}
+              </CardDescription>
+              <CardTitle className='font-mono text-2xl'>
+                ${stats.estimated_upstream_cost_usd.toFixed(4)}
+              </CardTitle>
+            </CardHeader>
+            <CardContent className='text-xs'>
+              <span
+                className={
+                  stats.estimated_profit_usd >= 0
+                    ? 'font-mono text-emerald-600 dark:text-emerald-400'
+                    : 'text-destructive font-mono'
+                }
+              >
+                {t('Net')}: {stats.estimated_profit_usd >= 0 ? '+' : '-'}$
+                {Math.abs(stats.estimated_profit_usd).toFixed(4)} (
+                {stats.estimated_margin_pct.toFixed(1)}%)
+              </span>
+            </CardContent>
+          </Card>
+        </div>
+
+        <Card>
+          <CardHeader className='pb-2'>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <CardTitle className='text-sm'>
+                {t('Current Month Estimated Top Model Spend')}
+              </CardTitle>
+              <span className='font-mono text-xs'>
+                ${stats.month_estimated_cost_usd.toFixed(2)} / $
+                {stats.monthly_budget_reference_usd.toFixed(0)} (
+                {budgetPct.toFixed(1)}%)
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent>
+            <Progress value={budgetPct} />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className='pb-2'>
+            <CardTitle className='text-base'>
+              {t('Model × Resolution Breakdown')}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className='p-0'>
+            <div className='overflow-x-auto'>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{t('Model')}</TableHead>
+                    <TableHead>{t('Resolution')}</TableHead>
+                    <TableHead>{t('Tasks')}</TableHead>
+                    <TableHead>{t('Total Seconds')}</TableHead>
+                    <TableHead>{t('Success Rate')}</TableHead>
+                    <TableHead>{t('Avg Latency')}</TableHead>
+                    <TableHead>{t('Revenue')}</TableHead>
+                    <TableHead>{t('Est. Cost')}</TableHead>
+                    <TableHead>{t('Est. Profit')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {stats.breakdown.length === 0 ? (
+                    <TableRow>
+                      <TableCell
+                        colSpan={9}
+                        className='text-muted-foreground py-8 text-center text-sm'
+                      >
+                        {t('No OD tasks recorded in this time window')}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    stats.breakdown.map((row) => (
+                      <TableRow key={`${row.model}-${row.resolution}`}>
+                        <TableCell className='font-mono text-xs font-medium'>
+                          {row.model}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant='outline' className='text-xs'>
+                            {row.resolution}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          {row.task_count}
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          {row.total_seconds}s
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          {row.success_rate_pct.toFixed(1)}%
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          {row.avg_latency_seconds > 0
+                            ? `${row.avg_latency_seconds.toFixed(1)}s`
+                            : '-'}
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          ${row.revenue_usd.toFixed(4)}
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          ${row.estimated_cost_usd.toFixed(4)}
+                        </TableCell>
+                        <TableCell className='font-mono text-xs'>
+                          <span
+                            className={
+                              row.estimated_profit_usd >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-destructive'
+                            }
+                          >
+                            {row.estimated_profit_usd >= 0 ? '+' : '-'}$
+                            {Math.abs(row.estimated_profit_usd).toFixed(4)}
+                          </span>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          </CardContent>
+        </Card>
+      </>
+    )
+  }
 
   return (
     <div className='space-y-4'>
@@ -217,185 +432,7 @@ export function OverviewTab() {
           </Alert>
         )}
 
-      {overviewQuery.isLoading || !stats ? (
-        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
-          <Skeleton className='h-24 w-full' />
-          <Skeleton className='h-24 w-full' />
-          <Skeleton className='h-24 w-full' />
-          <Skeleton className='h-24 w-full' />
-        </div>
-      ) : (
-        <>
-          <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
-            <Card>
-              <CardHeader className='pb-2'>
-                <CardDescription>{t('OD Total Tasks')}</CardDescription>
-                <CardTitle className='font-mono text-2xl'>
-                  {formatNumber(stats.total_tasks)}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className='text-muted-foreground text-xs'>
-                {t('In progress: {{count}}', {
-                  count: stats.in_progress_tasks,
-                })}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className='pb-2'>
-                <CardDescription>{t('Success Rate')}</CardDescription>
-                <CardTitle className='font-mono text-2xl'>
-                  {stats.success_rate_pct.toFixed(1)}%
-                </CardTitle>
-              </CardHeader>
-              <CardContent className='text-muted-foreground text-xs'>
-                {t('{{ok}} succeeded · {{failed}} failed (auto-refunded)', {
-                  ok: stats.succeeded_tasks,
-                  failed: stats.failed_tasks,
-                })}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className='pb-2'>
-                <CardDescription>{t('Site Revenue')}</CardDescription>
-                <CardTitle className='font-mono text-2xl'>
-                  ${stats.total_revenue_usd.toFixed(4)}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className='text-muted-foreground font-mono text-xs'>
-                {formatNumber(stats.total_revenue_quota)} {t('Quota')}
-              </CardContent>
-            </Card>
-
-            <Card>
-              <CardHeader className='pb-2'>
-                <CardDescription>
-                  {t('Est. Upstream Cost & Profit')}
-                </CardDescription>
-                <CardTitle className='font-mono text-2xl'>
-                  ${stats.estimated_upstream_cost_usd.toFixed(4)}
-                </CardTitle>
-              </CardHeader>
-              <CardContent className='text-xs'>
-                <span
-                  className={
-                    stats.estimated_profit_usd >= 0
-                      ? 'font-mono text-emerald-600 dark:text-emerald-400'
-                      : 'text-destructive font-mono'
-                  }
-                >
-                  {t('Net')}: {stats.estimated_profit_usd >= 0 ? '+' : ''}$
-                  {stats.estimated_profit_usd.toFixed(4)} (
-                  {stats.estimated_margin_pct.toFixed(1)}%)
-                </span>
-              </CardContent>
-            </Card>
-          </div>
-
-          <Card>
-            <CardHeader className='pb-2'>
-              <div className='flex flex-wrap items-center justify-between gap-2'>
-                <CardTitle className='text-sm'>
-                  {t('Current Month Estimated Top Model Spend')}
-                </CardTitle>
-                <span className='font-mono text-xs'>
-                  ${stats.month_estimated_cost_usd.toFixed(2)} / $
-                  {stats.monthly_budget_reference_usd.toFixed(0)} (
-                  {budgetPct.toFixed(1)}%)
-                </span>
-              </div>
-            </CardHeader>
-            <CardContent>
-              <Progress value={budgetPct} />
-            </CardContent>
-          </Card>
-
-          <Card>
-            <CardHeader className='pb-2'>
-              <CardTitle className='text-base'>
-                {t('Model × Resolution Breakdown')}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className='p-0'>
-              <div className='overflow-x-auto'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('Model')}</TableHead>
-                      <TableHead>{t('Resolution')}</TableHead>
-                      <TableHead>{t('Tasks')}</TableHead>
-                      <TableHead>{t('Total Seconds')}</TableHead>
-                      <TableHead>{t('Success Rate')}</TableHead>
-                      <TableHead>{t('Avg Latency')}</TableHead>
-                      <TableHead>{t('Revenue')}</TableHead>
-                      <TableHead>{t('Est. Cost')}</TableHead>
-                      <TableHead>{t('Est. Profit')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {stats.breakdown.length === 0 ? (
-                      <TableRow>
-                        <TableCell
-                          colSpan={9}
-                          className='text-muted-foreground py-8 text-center text-sm'
-                        >
-                          {t('No OD tasks recorded in this time window')}
-                        </TableCell>
-                      </TableRow>
-                    ) : (
-                      stats.breakdown.map((row) => (
-                        <TableRow key={`${row.model}-${row.resolution}`}>
-                          <TableCell className='font-mono text-xs font-medium'>
-                            {row.model}
-                          </TableCell>
-                          <TableCell>
-                            <Badge variant='outline' className='text-xs'>
-                              {row.resolution}
-                            </Badge>
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            {row.task_count}
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            {row.total_seconds}s
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            {row.success_rate_pct.toFixed(1)}%
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            {row.avg_latency_seconds > 0
-                              ? `${row.avg_latency_seconds.toFixed(1)}s`
-                              : '-'}
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            ${row.revenue_usd.toFixed(4)}
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            ${row.estimated_cost_usd.toFixed(4)}
-                          </TableCell>
-                          <TableCell className='font-mono text-xs'>
-                            <span
-                              className={
-                                row.estimated_profit_usd >= 0
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : 'text-destructive'
-                              }
-                            >
-                              {row.estimated_profit_usd >= 0 ? '+' : ''}$
-                              {row.estimated_profit_usd.toFixed(4)}
-                            </span>
-                          </TableCell>
-                        </TableRow>
-                      ))
-                    )}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-        </>
-      )}
+      {renderOverviewBody()}
     </div>
   )
 }

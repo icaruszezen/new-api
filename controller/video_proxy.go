@@ -119,11 +119,27 @@ func VideoProxy(c *gin.Context) {
 		if odBaseURL == "" {
 			odBaseURL = constant.ChannelBaseURLs[constant.ChannelTypeOpenDesign]
 		}
+		upstreamTaskID := strings.TrimSpace(task.GetUpstreamTaskID())
+		if upstreamTaskID == "" {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Missing upstream task ID for OpenDesign task %s", taskID))
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve OpenDesign video URL")
+			return
+		}
 		apiKey := strings.TrimSpace(task.PrivateData.Key)
 		if apiKey == "" {
-			apiKey = strings.TrimSpace(strings.Split(channel.Key, "\n")[0])
+			for _, line := range strings.Split(strings.ReplaceAll(channel.Key, "\r\n", "\n"), "\n") {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					apiKey = trimmed
+					break
+				}
+			}
 		}
-		videoURL = fmt.Sprintf("%s/api/v1/media/videos/tasks/%s/content", odBaseURL, url.PathEscape(task.GetUpstreamTaskID()))
+		if apiKey == "" {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Missing API key for OpenDesign task %s", taskID))
+			videoProxyError(c, http.StatusInternalServerError, "server_error", "API key not stored for task")
+			return
+		}
+		videoURL = fmt.Sprintf("%s/api/v1/media/videos/tasks/%s/content", odBaseURL, url.PathEscape(upstreamTaskID))
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)

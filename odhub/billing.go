@@ -71,7 +71,7 @@ func RefreshUpstreamCatalog(ctx context.Context, db *gorm.DB, clientOverride *Cl
 
 	for _, um := range upstreamModels {
 		modelID := um.ModelID()
-		if modelID == "" {
+		if modelID == "" || len(modelID) > 128 {
 			continue
 		}
 		supported := IsProfileSupported(modelID)
@@ -107,9 +107,15 @@ func RefreshUpstreamCatalog(ctx context.Context, db *gorm.DB, clientOverride *Cl
 		if displayName == "" {
 			displayName = modelID
 		}
+		if runes := []rune(displayName); len(runes) > 128 {
+			displayName = string(runes[:128])
+		}
 		mediaKind := string(NormalizeMediaKind(um.Kind))
 		if mediaKind == "" {
 			mediaKind = string(MediaKindVideo)
+		}
+		if len(mediaKind) > 32 {
+			mediaKind = mediaKind[:32]
 		}
 
 		var existing ODHubModel
@@ -143,22 +149,27 @@ func RefreshUpstreamCatalog(ctx context.Context, db *gorm.DB, clientOverride *Cl
 			return nil, err
 		}
 
-		existing.DisplayName = displayName
-		existing.MediaKind = mediaKind
-		existing.AdapterSupported = supported
-		if !supported {
-			existing.Enabled = false
-		}
 		existing.SetCapabilities(caps)
-		existing.UpdatedAt = now
-		if saveErr := db.Save(&existing).Error; saveErr != nil {
+		updates := map[string]any{
+			"display_name":      displayName,
+			"media_kind":        mediaKind,
+			"adapter_supported": supported,
+			"capabilities_json": existing.CapabilitiesJSON,
+			"updated_at":        now,
+		}
+		if !supported {
+			updates["enabled"] = false
+		}
+		if saveErr := db.Model(&ODHubModel{}).Where("id = ?", existing.ID).Updates(updates).Error; saveErr != nil {
 			return nil, saveErr
 		}
 		res.UpdatedCount++
 	}
 
-	cfg.LastCatalogSyncAt = now
-	if err := SaveConfig(db, cfg); err != nil {
+	if err := db.Model(&ODHubConfig{}).Where("id = ?", SingletonConfigID).Updates(map[string]any{
+		"last_catalog_sync_at": now,
+		"updated_at":           now,
+	}).Error; err != nil {
 		return nil, err
 	}
 	_ = ReloadCacheWithDB(db)
@@ -230,6 +241,12 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 	}
 	now := common.GetTimestamp()
 	results := make([]ProbeModelResult, 0, len(targets))
+	updatedAny := false
+	defer func() {
+		if updatedAny {
+			_ = ReloadCacheWithDB(db)
+		}
+	}()
 
 	for _, m := range targets {
 		profile := GetProfile(m.UpstreamModel)
@@ -263,11 +280,15 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 			if estErr != nil {
 				return nil, fmt.Errorf("探测 %s (%s) 实时报价失败: %w", m.UpstreamModel, spec.SpecKey, estErr)
 			}
+			resolvedUSD := est.ResolvedUSD()
+			if !est.WaiverApplied && !isPositiveFinite(resolvedUSD) {
+				return nil, fmt.Errorf("探测 %s (%s) 返回无效报价: usd=%v credits=%d", m.UpstreamModel, spec.SpecKey, est.USD, est.Credits)
+			}
 			probed[spec.SpecKey] = UpstreamSpecPrice{
 				SpecKey:        spec.SpecKey,
 				Label:          spec.Label,
 				Unit:           spec.Unit,
-				USD:            est.ResolvedUSD(),
+				USD:            resolvedUSD,
 				Credits:        est.Credits,
 				WaiverApplied:  est.WaiverApplied,
 				PriceVersion:   est.PriceVersion,
@@ -279,7 +300,18 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 		hasDrift := false
 		for specKey, curr := range probed {
 			prev, hasPrev := baseline[specKey]
-			if !hasPrev || prev.USD <= 0 {
+			if !hasPrev {
+				continue
+			}
+			if prev.USD <= 0 {
+				if curr.USD > 0 {
+					hasDrift = true
+					diffMap[specKey] = PriceDriftEntry{
+						OldUSD: prev.USD,
+						NewUSD: curr.USD,
+						Pct:    100.0,
+					}
+				}
 				continue
 			}
 			pct := ((curr.USD - prev.USD) / prev.USD) * 100.0
@@ -314,29 +346,44 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 			return nil, err
 		}
 
-		// Update probed upstream prices and drift flag. Never auto-modify SitePricingJSON!
+		// Update only probed upstream prices and drift columns so concurrent admin
+		// edits to site pricing, groups, or routing are never silently overwritten.
 		m.SetUpstreamPricing(probed)
 		m.LastPriceProbeAt = now
+		probeUpdates := map[string]any{
+			"upstream_pricing_json": m.UpstreamPricingJSON,
+			"last_price_probe_at":   now,
+			"updated_at":            now,
+		}
 		if hasDrift {
 			m.HasPriceDrift = true
 			m.SetPriceDrift(diffMap)
+			probeUpdates["has_price_drift"] = true
+			probeUpdates["price_drift_summary"] = m.PriceDriftSummary
 		}
-		if err := SaveModel(db, m); err != nil {
+		if err := db.Model(&ODHubModel{}).Where("id = ?", m.ID).Updates(probeUpdates).Error; err != nil {
 			return nil, err
+		}
+		updatedAny = true
+
+		latestPublicModel := m.PublicModel
+		latestSitePricing := m.GetSitePricing()
+		if fresh, fErr := GetModelByUpstream(db, m.UpstreamModel); fErr == nil && fresh != nil {
+			latestPublicModel = fresh.PublicModel
+			latestSitePricing = fresh.GetSitePricing()
 		}
 
 		results = append(results, ProbeModelResult{
 			UpstreamModel:   m.UpstreamModel,
-			PublicModel:     m.PublicModel,
+			PublicModel:     latestPublicModel,
 			ProbedAt:        now,
 			UpstreamPricing: probed,
-			SitePricing:     m.GetSitePricing(),
+			SitePricing:     latestSitePricing,
 			Diff:            diffMap,
 			HasDrift:        hasDrift,
 		})
 	}
 
-	_ = ReloadCacheWithDB(db)
 	return results, nil
 }
 
@@ -393,9 +440,14 @@ func SimulatePricing(db *gorm.DB, req PriceSimulateRequest) (*PriceSimulateRespo
 	if len(req.SitePricing) > 0 {
 		merged := m.GetSitePricing()
 		for k, v := range req.SitePricing {
-			if isPositiveFinite(v) {
-				merged[k] = v
+			specKey := strings.TrimSpace(k)
+			if specKey == "" {
+				continue
 			}
+			if !isPositiveFinite(v) || v > 10000 {
+				return nil, fmt.Errorf("规格 %q 的站内单价必须为大于 0 且不超过 10000 的有限数字", specKey)
+			}
+			merged[specKey] = v
 		}
 		working.SetSitePricing(merged)
 	}
@@ -541,9 +593,11 @@ func RunScheduledDriftCheck(ctx context.Context, db *gorm.DB, clientOverride *Cl
 	if err != nil {
 		return nil, err
 	}
-	cfg.LastDriftCheckAt = now
-	if saveErr := SaveConfig(db, cfg); saveErr != nil {
-		return nil, saveErr
+	if err := db.Model(&ODHubConfig{}).Where("id = ?", SingletonConfigID).Updates(map[string]any{
+		"last_drift_check_at": now,
+		"updated_at":          now,
+	}).Error; err != nil {
+		return nil, err
 	}
 	_ = ReloadCacheWithDB(db)
 
@@ -613,15 +667,26 @@ func BuildOverviewStats(db *gorm.DB, startTS, endTS int64) (*OverviewStats, erro
 		endTS = now.Unix()
 	}
 	if startTS <= 0 {
-		startTS = now.Add(-7 * 24 * time.Hour).Unix()
+		startTS = endTS - 7*86400
+		if startTS < 0 {
+			startTS = 0
+		}
+	}
+	if startTS > endTS {
+		startTS, endTS = endTS, startTS
 	}
 
 	enabledPublicModels := make([]string, 0)
 	modelByName := make(map[string]*ODHubModel)
+	upstreamPricingCache := make(map[*ODHubModel]map[string]UpstreamSpecPrice, len(models))
 	for _, m := range models {
+		upstreamPricingCache[m] = m.GetUpstreamPricing()
 		modelByName[m.UpstreamModel] = m
 		if m.PublicModel != "" {
-			modelByName[m.PublicModel] = m
+			existing, ok := modelByName[m.PublicModel]
+			if !ok || (m.Enabled && m.AdapterSupported && !(existing.Enabled && existing.AdapterSupported)) {
+				modelByName[m.PublicModel] = m
+			}
 		}
 		if m.Enabled && m.AdapterSupported {
 			enabledPublicModels = append(enabledPublicModels, m.PublicModel)
@@ -697,7 +762,7 @@ func BuildOverviewStats(db *gorm.DB, startTS, endTS int64) (*OverviewStats, erro
 			if hubModel == nil {
 				hubModel = modelByName[modelName]
 			}
-			costUSD := estimateTaskUpstreamCost(hubModel, resolution, seconds)
+			costUSD := estimateTaskUpstreamCost(upstreamPricingCache[hubModel], resolution, seconds)
 			acc.row.RevenueUSD += revUSD
 			acc.row.EstimatedCostUSD += costUSD
 			stats.EstimatedUpstreamCost += costUSD
@@ -762,7 +827,7 @@ func BuildOverviewStats(db *gorm.DB, startTS, endTS int64) (*OverviewStats, erro
 				hubModel = modelByName[modelName]
 			}
 			resolution, seconds := inferTaskSpec(t)
-			monthCost += estimateTaskUpstreamCost(hubModel, resolution, seconds)
+			monthCost += estimateTaskUpstreamCost(upstreamPricingCache[hubModel], resolution, seconds)
 		}
 		stats.MonthEstimatedCostUSD = round6(monthCost)
 	}
@@ -792,13 +857,11 @@ func inferTaskSpec(t *model.Task) (resolution string, seconds int) {
 	return resolution, seconds
 }
 
-func estimateTaskUpstreamCost(m *ODHubModel, resolution string, seconds int) float64 {
+func estimateTaskUpstreamCost(up map[string]UpstreamSpecPrice, resolution string, seconds int) float64 {
 	unitUSD := 0.0
-	if m != nil {
-		if up := m.GetUpstreamPricing(); len(up) > 0 {
-			if spec, ok := up[resolution]; ok && spec.USD > 0 {
-				unitUSD = spec.USD
-			}
+	if len(up) > 0 {
+		if spec, ok := up[resolution]; ok && spec.USD > 0 {
+			unitUSD = spec.USD
 		}
 	}
 	if unitUSD <= 0 {

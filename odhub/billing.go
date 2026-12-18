@@ -11,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"gorm.io/gorm"
@@ -776,7 +777,7 @@ func inferTaskSpec(t *model.Task) (resolution string, seconds int) {
 		return resolution, seconds
 	}
 	ratios := t.PrivateData.BillingContext.OtherRatios
-	if sec, ok := ratios["seconds"]; ok && sec > 0 {
+	if sec, ok := ratios["seconds"]; ok && isPositiveFinite(sec) && sec <= float64(relaycommon.MaxTaskDurationSeconds) {
 		seconds = int(math.Round(sec))
 	}
 	if spec := strings.TrimSpace(t.PrivateData.BillingContext.BillingSpec); spec != "" {

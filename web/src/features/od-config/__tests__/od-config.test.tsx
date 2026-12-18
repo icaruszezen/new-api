@@ -389,4 +389,33 @@ describe('ODConfigPage', () => {
     expect(screen.getByLabelText(/Start Date/i)).toBeInTheDocument()
     expect(screen.getByLabelText(/End Date/i)).toBeInTheDocument()
   })
+
+  test('rejects zero or out-of-range markup multiplier locally instead of coercing or submitting', async () => {
+    const updateSpy = vi.spyOn(odApi, 'updateODModel')
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Live Pricing & Rates/i }))
+
+    const multInput = await screen.findByLabelText(/Multiplier \(x\)/i)
+    const saveBtn = screen.getByRole('button', {
+      name: /Save Site Pricing & Sync/i,
+    })
+
+    fireEvent.change(multInput, { target: { value: '0' } })
+    fireEvent.click(saveBtn)
+    await waitFor(() => {
+      expect(updateSpy).not.toHaveBeenCalled()
+    })
+
+    fireEvent.change(multInput, { target: { value: '1001' } })
+    fireEvent.click(saveBtn)
+    await waitFor(() => {
+      expect(updateSpy).not.toHaveBeenCalled()
+    })
+  })
 })

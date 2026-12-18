@@ -1,7 +1,9 @@
 package odhub
 
 import (
+	"errors"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -153,9 +155,11 @@ func handleUpdateConfig(c *gin.Context) {
 	}
 	if req.BaseURL != nil {
 		trimmed := strings.TrimRight(strings.TrimSpace(*req.BaseURL), "/")
-		if trimmed != "" && !strings.HasPrefix(trimmed, "http://") && !strings.HasPrefix(trimmed, "https://") {
-			c.JSON(http.StatusOK, gin.H{"success": false, "message": "Base URL 必须以 http:// 或 https:// 开头"})
-			return
+		if trimmed != "" {
+			if err := validateODBaseURL(trimmed); err != nil {
+				c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+				return
+			}
 		}
 		cfg.BaseURL = trimmed
 	}
@@ -258,8 +262,8 @@ func handleTestConfig(c *gin.Context) {
 	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	if baseURL == "" {
 		baseURL = cfg.BaseURL
-	} else if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
-		c.JSON(http.StatusOK, gin.H{"success": false, "message": "Base URL 必须以 http:// 或 https:// 开头"})
+	} else if err := validateODBaseURL(baseURL); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	var proxy string
@@ -686,6 +690,14 @@ func handleGetOverview(c *gin.Context) {
 		"message": "",
 		"data":    stats,
 	})
+}
+
+func validateODBaseURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+		return errors.New("Base URL 必须为有效的 http:// 或 https:// 地址")
+	}
+	return nil
 }
 
 func handleManualSync(c *gin.Context) {

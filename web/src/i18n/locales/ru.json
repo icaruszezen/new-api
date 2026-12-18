@@ -3011,7 +3011,7 @@
     "Marketing": "Маркетинг",
     "Marking records as refunded only records it; refund the quota to users separately.": "Отметка о возврате — только запись; квоту пользователям нужно вернуть отдельно.",
     "Markup Multiplier": "Коэффициент наценки",
-    "Markup multiplier must be greater than 0": "Коэффициент наценки должен быть больше 0",
+    "Markup multiplier must be greater than 0 and at most 1000": "Коэффициент наценки должен быть больше 0 и не выше 1000",
     "Master instances run scheduled background tasks.": "Экземпляры master выполняют плановые фоновые задачи.",
     "Match All (AND)": "Все совпадения (AND)",
     "Match Any (OR)": "Любое совпадение (OR)",

@@ -3011,7 +3011,7 @@
     "Marketing": "Tiếp thị",
     "Marking records as refunded only records it; refund the quota to users separately.": "Đánh dấu đã hoàn tiền chỉ để ghi nhận; hãy hoàn hạn ngạch cho người dùng riêng.",
     "Markup Multiplier": "Chế độ hệ số cộng thêm",
-    "Markup multiplier must be greater than 0": "Hệ số cộng thêm phải lớn hơn 0",
+    "Markup multiplier must be greater than 0 and at most 1000": "Hệ số cộng thêm phải lớn hơn 0 và tối đa 1000",
     "Master instances run scheduled background tasks.": "Phiên bản master chạy các tác vụ nền theo lịch.",
     "Match All (AND)": "Tất cả khớp (AND)",
     "Match Any (OR)": "Bất kỳ khớp (OR)",

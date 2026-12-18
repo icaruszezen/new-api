@@ -3011,7 +3011,7 @@
     "Marketing": "マーケティング",
     "Marking records as refunded only records it; refund the quota to users separately.": "返金済みにするのは記録のみです。クォータはユーザーへ別途返却してください。",
     "Markup Multiplier": "上乗せ倍率モード",
-    "Markup multiplier must be greater than 0": "上乗せ倍率は 0 より大きくしてください",
+    "Markup multiplier must be greater than 0 and at most 1000": "上乗せ倍率は 0 より大きく 1000 以下で指定してください",
     "Master instances run scheduled background tasks.": "master インスタンスはスケジュールされたバックグラウンドタスクを実行します。",
     "Match All (AND)": "すべて一致（AND）",
     "Match Any (OR)": "いずれか一致（OR）",

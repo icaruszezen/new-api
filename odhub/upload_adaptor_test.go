@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/base64"
 	"io"
+	"math"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -235,5 +237,71 @@ func TestFetchTaskTreatsTransient429And5xxAsError(t *testing.T) {
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), "transient upstream status")
 		})
+	}
+}
+
+func TestFetchTaskSanitizesMultiLineKeyFallback(t *testing.T) {
+	var receivedAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		receivedAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"task_id":"vwt_multi","status":"running"}`))
+	}))
+	defer srv.Close()
+
+	adaptor := &TaskAdaptor{}
+	resp, err := adaptor.FetchTask(srv.URL, "sk-key-first\nsk-key-second", map[string]any{"task_id": "vwt_multi"}, "")
+	require.NoError(t, err)
+	require.NotNil(t, resp)
+	_ = resp.Body.Close()
+	assert.Equal(t, "Bearer sk-key-first", receivedAuth)
+}
+
+func TestExtractMultipartInputSupportsURLFormFields(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	require.NoError(t, writer.WriteField("model", Kling45ModelID))
+	require.NoError(t, writer.WriteField("prompt", "animate frames"))
+	require.NoError(t, writer.WriteField("input_reference", "https://example.com/first.png"))
+	require.NoError(t, writer.WriteField("last_frame", "https://example.com/last.png"))
+	require.NoError(t, writer.Close())
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+	c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+	input, taskErr := extractUnifiedInput(c)
+	require.Nil(t, taskErr)
+	require.Len(t, input.Images, 2)
+	assert.Equal(t, "https://example.com/first.png", input.Images[0].Source)
+	assert.Equal(t, "first_frame", input.Images[0].Role)
+	assert.Equal(t, "https://example.com/last.png", input.Images[1].Source)
+	assert.Equal(t, "last_frame", input.Images[1].Role)
+}
+
+func TestCorruptedSecondsRatioIgnoredSafely(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+	for _, badSec := range []float64{math.Inf(1), math.NaN(), float64(relaycommon.MaxTaskDurationSeconds + 1)} {
+		task := &model.Task{
+			TaskID: "task_corrupt",
+			Status: model.TaskStatusSuccess,
+			PrivateData: model.TaskPrivateData{
+				BillingContext: &model.TaskBillingContext{
+					BillingSpec: "1080p",
+					OtherRatios: map[string]float64{"seconds": badSec},
+				},
+			},
+		}
+		_, seconds := inferTaskSpec(task)
+		assert.Equal(t, Kling45DefaultDuration, seconds)
+
+		raw, err := adaptor.ConvertToOpenAIVideo(task)
+		require.NoError(t, err)
+		var out map[string]any
+		require.NoError(t, common.Unmarshal(raw, &out))
+		assert.Empty(t, out["seconds"])
 	}
 }

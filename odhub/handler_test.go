@@ -364,4 +364,21 @@ func TestMultiKeyFallbackAndResetKeyStatusAndTestConfigValidation(t *testing.T) 
 	router.ServeHTTP(w, req)
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Contains(t, w.Body.String(), `"success":false`)
+
+	// 4. Both PUT /config and POST /config/test reject hostless URLs such as "https://".
+	hostlessBody, _ := common.Marshal(map[string]any{"base_url": "https://"})
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodPut, "/api/od-hub/config"},
+		{http.MethodPost, "/api/od-hub/config/test"},
+	} {
+		w = httptest.NewRecorder()
+		req = httptest.NewRequest(tc.method, tc.path, bytes.NewReader(hostlessBody))
+		req.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(w, req)
+		require.Equal(t, http.StatusOK, w.Code)
+		assert.Contains(t, w.Body.String(), `"success":false`)
+	}
 }

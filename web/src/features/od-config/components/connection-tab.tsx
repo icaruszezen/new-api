@@ -430,7 +430,7 @@ export function ConnectionTab(props: ConnectionTabProps) {
                 type='number'
                 step='0.1'
                 min={0.1}
-                max={100}
+                max={1000}
                 value={driftThreshold}
                 onChange={(e) => setDriftThreshold(e.target.value)}
               />

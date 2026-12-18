@@ -298,7 +298,11 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(key))
+	authKey := strings.TrimSpace(key)
+	if lines := NormalizeAPIKeyLines(authKey); len(lines) > 0 {
+		authKey = lines[0]
+	}
+	req.Header.Set("Authorization", "Bearer "+authKey)
 	req.Header.Set("Accept", "application/json")
 
 	client, err := service.GetHttpClientWithProxy(proxy)
@@ -374,7 +378,7 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, erro
 	}
 
 	if originTask.PrivateData.BillingContext != nil {
-		if sec, ok := originTask.PrivateData.BillingContext.OtherRatios["seconds"]; ok && sec > 0 {
+		if sec, ok := originTask.PrivateData.BillingContext.OtherRatios["seconds"]; ok && isPositiveFinite(sec) && sec <= float64(relaycommon.MaxTaskDurationSeconds) {
 			ov.Seconds = strconv.Itoa(int(math.Round(sec)))
 		}
 		if spec := strings.TrimSpace(originTask.PrivateData.BillingContext.BillingSpec); spec != "" {
@@ -538,11 +542,16 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 	}
 
 	// Also allow URL/data URI strings in form fields if no file was uploaded under that key.
-	if imgURL := strings.TrimSpace(getField("image")); imgURL != "" && len(form.File["image"]) == 0 {
-		input.Images = append(input.Images, InputImage{Source: imgURL, Role: "first_frame"})
-	}
-	if tailURL := strings.TrimSpace(getField("image_tail")); tailURL != "" && len(form.File["image_tail"]) == 0 {
-		input.Images = append(input.Images, InputImage{Source: tailURL, Role: "last_frame"})
+	for _, spec := range []fileFieldSpec{
+		{"input_reference", "first_frame"},
+		{"first_frame", "first_frame"},
+		{"image", "first_frame"},
+		{"last_frame", "last_frame"},
+		{"image_tail", "last_frame"},
+	} {
+		if imgURL := strings.TrimSpace(getField(spec.name)); imgURL != "" && len(form.File[spec.name]) == 0 {
+			input.Images = append(input.Images, InputImage{Source: imgURL, Role: spec.role})
+		}
 	}
 	for _, imgStr := range form.Value["images"] {
 		if trimmed := strings.TrimSpace(imgStr); trimmed != "" {

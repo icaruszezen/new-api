@@ -143,6 +143,19 @@ func SyncManagedResourcesWithOptions(db *gorm.DB, resetKeyStatuses bool) (*SyncR
 				return err
 			}
 		}
+		// Fallback lookup by reserved managed tag so a stale/zero ManagedChannelID
+		// never orphans an existing managed channel or creates a duplicate.
+		if existing == nil {
+			var found model.Channel
+			if err := tx.Where("type = ? AND tag = ?", constant.ChannelTypeOpenDesign, ManagedChannelTag).
+				Order("id asc").First(&found).Error; err == nil {
+				existing = &found
+				oldProxy = found.GetSetting().Proxy
+				channelID = found.Id
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 
 		baseURL := cfg.BaseURL
 		tag := ManagedChannelTag
@@ -203,6 +216,16 @@ func SyncManagedResourcesWithOptions(db *gorm.DB, resetKeyStatuses bool) (*SyncR
 				return fmt.Errorf("update managed channel failed: %w", err)
 			}
 			managedChannel = ch
+			if cfg.ManagedChannelID != ch.Id {
+				cfg.ManagedChannelID = ch.Id
+				cfg.UpdatedAt = common.GetTimestamp()
+				if err := tx.Model(&ODHubConfig{}).Where("id = ?", cfg.ID).Updates(map[string]any{
+					"managed_channel_id": ch.Id,
+					"updated_at":         cfg.UpdatedAt,
+				}).Error; err != nil {
+					return fmt.Errorf("heal managed_channel_id failed: %w", err)
+				}
+			}
 		}
 
 		// Update the in-memory snapshot before UpdateAbilities(tx) so the ability

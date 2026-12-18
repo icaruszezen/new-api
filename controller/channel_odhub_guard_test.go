@@ -228,6 +228,47 @@ func TestManagedOpenDesignChannelReadOnlyGuards(t *testing.T) {
 	var ch model.Channel
 	require.NoError(t, db.First(&ch, managedID).Error)
 	assert.Equal(t, common.ChannelStatusEnabled, ch.Status)
+
+	// Verify DeleteDisabledChannel deletes unrelated disabled channels while sparing a disabled OD managed channel.
+	t.Run("DeleteDisabledChannel spares disabled OD managed channel", func(t *testing.T) {
+		freshCfg, err := odhub.GetOrCreateConfig(db)
+		require.NoError(t, err)
+		freshCfg.Enabled = false
+		require.NoError(t, odhub.SaveConfig(db, freshCfg))
+		_, err = odhub.SyncManagedResources(db)
+		require.NoError(t, err)
+
+		disabledOther := model.Channel{
+			Type:   constant.ChannelTypeOpenAI,
+			Name:   "disabled-normal-openai",
+			Key:    "sk-disabled",
+			Status: common.ChannelStatusManuallyDisabled,
+			Models: "gpt-4o",
+			Group:  "default",
+		}
+		require.NoError(t, db.Create(&disabledOther).Error)
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodDelete, "/api/channel/disabled", nil)
+		DeleteDisabledChannel(c)
+
+		var resp struct {
+			Success bool  `json:"success"`
+			Data    int64 `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &resp))
+		assert.True(t, resp.Success)
+		assert.Equal(t, int64(1), resp.Data)
+
+		var stillManaged model.Channel
+		require.NoError(t, db.First(&stillManaged, managedID).Error)
+		assert.Equal(t, common.ChannelStatusManuallyDisabled, stillManaged.Status)
+
+		var otherCount int64
+		require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", disabledOther.Id).Count(&otherCount).Error)
+		assert.Equal(t, int64(0), otherCount)
+	})
 }
 
 func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {

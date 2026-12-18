@@ -249,4 +249,27 @@ func TestSyncManagedMultiKeyAndDeleteDisabledProtection(t *testing.T) {
 	var remaining int64
 	require.NoError(t, db.Model(&model.Channel{}).Where("id = ?", res.ManagedChannelID).Count(&remaining).Error)
 	assert.Equal(t, int64(1), remaining, "managed OD channel must not be deleted by DeleteDisabledChannel")
+
+	// Simulate a stale/zero ManagedChannelID overwrite and verify SyncManagedResources
+	// adopts & heals the existing managed channel instead of creating a duplicate.
+	cfg, err = GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.ManagedChannelID = 0
+	cfg.Enabled = true
+	require.NoError(t, SaveConfig(db, cfg))
+
+	healed, err := SyncManagedResources(db)
+	require.NoError(t, err)
+	assert.Equal(t, res.ManagedChannelID, healed.ManagedChannelID)
+	assert.Equal(t, common.ChannelStatusEnabled, healed.ManagedChannelStatus)
+
+	var odChannelCount int64
+	require.NoError(t, db.Model(&model.Channel{}).
+		Where("type = ? AND tag = ?", constant.ChannelTypeOpenDesign, ManagedChannelTag).
+		Count(&odChannelCount).Error)
+	assert.Equal(t, int64(1), odChannelCount, "must never create duplicate managed OD channels")
+
+	reloadedCfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	assert.Equal(t, res.ManagedChannelID, reloadedCfg.ManagedChannelID)
 }

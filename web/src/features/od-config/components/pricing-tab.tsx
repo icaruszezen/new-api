@@ -160,9 +160,21 @@ export function PricingTab(props: PricingTabProps) {
         }
         parsedPrices[k] = num
       }
+      const parsedMultiplier = Number.parseFloat(markupMultiplier)
+      if (
+        !Number.isFinite(parsedMultiplier) ||
+        parsedMultiplier <= 0 ||
+        parsedMultiplier > 1000
+      ) {
+        return Promise.reject(
+          new Error(
+            t('Markup multiplier must be greater than 0 and at most 1000')
+          )
+        )
+      }
       return updateODModel(activeModel.upstream_model, {
         billing_mode: billingMode,
-        markup_multiplier: Number.parseFloat(markupMultiplier) || 1.2,
+        markup_multiplier: parsedMultiplier,
         site_pricing: parsedPrices,
         clear_price_drift: true,
       })
@@ -224,8 +236,10 @@ export function PricingTab(props: PricingTabProps) {
 
   const applyMarkupFromLiveCost = () => {
     const mult = Number.parseFloat(markupMultiplier)
-    if (!Number.isFinite(mult) || mult <= 0) {
-      toast.error(t('Markup multiplier must be greater than 0'))
+    if (!Number.isFinite(mult) || mult <= 0 || mult > 1000) {
+      toast.error(
+        t('Markup multiplier must be greater than 0 and at most 1000')
+      )
       return
     }
     const next: Record<string, string> = { ...draftInputs }
@@ -559,6 +573,7 @@ export function PricingTab(props: PricingTabProps) {
                   type='number'
                   step='0.05'
                   min='0.1'
+                  max='1000'
                   value={markupMultiplier}
                   onChange={(e) => setMarkupMultiplier(e.target.value)}
                   className='h-8 w-28 font-mono text-xs'

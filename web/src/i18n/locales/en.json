@@ -3011,7 +3011,7 @@
     "Marketing": "Marketing",
     "Marking records as refunded only records it; refund the quota to users separately.": "Marking records as refunded only records it; refund the quota to users separately.",
     "Markup Multiplier": "Markup Multiplier",
-    "Markup multiplier must be greater than 0": "Markup multiplier must be greater than 0",
+    "Markup multiplier must be greater than 0 and at most 1000": "Markup multiplier must be greater than 0 and at most 1000",
     "Master instances run scheduled background tasks.": "Master instances run scheduled background tasks.",
     "Match All (AND)": "Match All (AND)",
     "Match Any (OR)": "Match Any (OR)",

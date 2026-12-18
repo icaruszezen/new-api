@@ -228,6 +228,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 	relayInfo.RetryIndex = 0
 	relayInfo.LastError = nil
+	attemptState := relayInfo.SaveAttemptState()
 	crossChannelRetried := false
 	var lastFailure *channelAttemptFailureSnapshot
 	var pendingRetryLog *relayErrorLogRecord
@@ -305,7 +306,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		// The channel's own retries re-send the request to this same channel
 		// and do not count against the global retries below.
 		channelRetry := service.GetChannelRetryPolicy(c)
-		attemptState := relayInfo.SaveAttemptState()
+		if retryParam.GetRetry() > 0 || crossChannelRetried {
+			relayInfo.MarkAttemptStart(time.Now())
+		}
 		for channelRetried := 0; ; channelRetried++ {
 			switch relayFormat {
 			case types.RelayFormatOpenAIRealtime:
@@ -319,11 +322,15 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 
 			if newAPIError == nil {
+				_, attemptGroup := resolveEffectiveUsingGroup(c, relayInfo, "")
+				relayInfo.RecordMonitorGroupSuccess(attemptGroup, channel.Id)
 				relayInfo.LastError = nil
 				return
 			}
 
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
+			_, attemptGroup := resolveEffectiveUsingGroup(c, relayInfo, "")
+			relayInfo.RecordMonitorGroupFailure(attemptGroup, channel.Id, !channelmonitor.ShouldIgnoreError(newAPIError))
 			if !shouldRetrySameChannel(c, relayFormat, channelRetry, channel.GetAutoBan(), newAPIError, channelRetried) {
 				break
 			}
@@ -338,6 +345,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			c.Request.Body = io.NopCloser(bodyStorage)
 			c.Set(common.UpstreamRequestIdKey, "")
 			relayInfo.RestoreAttemptState(attemptState)
+			relayInfo.MarkAttemptStart(time.Now())
 			addUsedChannel(c, channel.Id)
 		}
 		relayInfo.LastError = newAPIError
@@ -364,6 +372,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if willRetry {
 			handleChannelFailure(c, channelErrInfo, newAPIError)
 			pendingRetryLog = buildRelayErrorLogRecord(c, relayInfo, newAPIError, true, nil)
+			if relayFormat != types.RelayFormatOpenAIRealtime && (c.Writer == nil || !c.Writer.Written()) {
+				relayInfo.RestoreAttemptState(attemptState)
+			}
 			crossChannelRetried = true
 			continue
 		}

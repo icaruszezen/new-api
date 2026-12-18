@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -530,4 +531,46 @@ func TestRelayInfoRestoreAttemptStateResetsStreamAndToolTracking(t *testing.T) {
 	require.Contains(t, info.ResponsesUsageInfo.BuiltInTools, dto.BuildInToolWebSearchPreview)
 	assert.Zero(t, info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
 	assert.Equal(t, "high", info.ResponsesUsageInfo.BuiltInTools[dto.BuildInToolWebSearchPreview].SearchContextSize)
+}
+
+func TestRelayInfoAttemptTtftMsExcludesPriorRetryDelay(t *testing.T) {
+	t.Run("real first response time uses winning attempt clock", func(t *testing.T) {
+		now := time.Now()
+		info := &RelayInfo{
+			IsStream:          true,
+			StartTime:         now.Add(-5 * time.Second),
+			FirstResponseTime: now.Add(-6 * time.Second),
+		}
+		info.MarkAttemptStart(now.Add(-200 * time.Millisecond))
+		info.SetFirstResponseTime()
+
+		ttftMs, ok := info.AttemptTtftMs()
+		require.True(t, ok)
+		assert.GreaterOrEqual(t, info.FirstResponseTime.Sub(info.StartTime), 4*time.Second)
+		assert.GreaterOrEqual(t, ttftMs, 150)
+		assert.Less(t, ttftMs, 1500)
+	})
+
+	t.Run("fake stream prelude anchors winning attempt separately from StartTime", func(t *testing.T) {
+		now := time.Now()
+		info := &RelayInfo{
+			IsStream:          true,
+			StartTime:         now.Add(-5 * time.Second),
+			FirstResponseTime: now.Add(-6 * time.Second),
+			ChannelMeta: &ChannelMeta{
+				ChannelSetting: dto.ChannelSettings{
+					StreamPreludeEnabled:         true,
+					StreamPreludeDelayMinSeconds: 1,
+					StreamPreludeDelayMaxSeconds: 1,
+				},
+			},
+		}
+		info.MarkAttemptStart(now.Add(-2 * time.Second))
+		info.SetFirstResponseTime()
+
+		ttftMs, ok := info.AttemptTtftMs()
+		require.True(t, ok)
+		assert.Equal(t, time.Second, info.FirstResponseTime.Sub(info.StartTime))
+		assert.Equal(t, 1000, ttftMs)
+	})
 }

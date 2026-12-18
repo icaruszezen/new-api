@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -223,6 +224,139 @@ func TestRecordRelaySampleRecordsUpstreamFailures(t *testing.T) {
 	}
 	RecordRelaySample(info, false)
 	assert.Equal(t, 1, countFilledHotBeats("m1"))
+}
+
+func TestRecordRelaySampleMixedAttemptFailures(t *testing.T) {
+	t.Run("records down when any attempt had a countable failure before ignored final error", func(t *testing.T) {
+		t.Cleanup(clearHotBeats)
+		t.Cleanup(resetMonitorRegistry)
+		clearHotBeats()
+		resetMonitorRegistry()
+		enableMonitoredRelay(t)
+
+		info := &relaycommon.RelayInfo{
+			IsStream:        true,
+			UsingGroup:      "default",
+			OriginModelName: "gpt-5",
+			LastError: types.NewErrorWithStatusCode(
+				errors.New("origin timed out"),
+				types.ErrorCodeBadResponseStatusCode,
+				522,
+			),
+		}
+		info.RecordMonitorGroupFailure("default", 11, true)
+		info.RecordMonitorGroupFailure("default", 12, false)
+
+		RecordRelaySample(info, false)
+		beats := collectHotBeats(20)["m1"]
+		require.Len(t, beats, 1)
+		assert.Equal(t, model.ChannelMonitorStatusDown, beats[0].Status)
+		assert.Equal(t, int64(1), beats[0].RequestDown)
+	})
+
+	t.Run("ignores request when every attempt failed with an ignored error", func(t *testing.T) {
+		t.Cleanup(clearHotBeats)
+		t.Cleanup(resetMonitorRegistry)
+		clearHotBeats()
+		resetMonitorRegistry()
+		enableMonitoredRelay(t)
+
+		info := &relaycommon.RelayInfo{
+			IsStream:        true,
+			UsingGroup:      "default",
+			OriginModelName: "gpt-5",
+		}
+		info.RecordMonitorGroupFailure("default", 11, false)
+		info.RecordMonitorGroupFailure("default", 12, false)
+
+		RecordRelaySample(info, false)
+		assert.Equal(t, 0, countFilledHotBeats("m1"))
+	})
+}
+
+func TestRecordRelaySampleAutoCrossGroupSpillover(t *testing.T) {
+	enableTwoGroupMonitors := func(t *testing.T) {
+		t.Helper()
+		saved := config.GlobalConfig.ExportAllConfigs()
+		t.Cleanup(func() {
+			_ = config.GlobalConfig.LoadFromDB(saved)
+		})
+		require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+			"channel_monitoring_setting.enabled": "true",
+			"channel_monitoring_setting.monitors": `[` +
+				`{"id":"m-vip","name":"VIP","group":"vip","model":"gpt-5","enabled":true},` +
+				`{"id":"m-default","name":"Default","group":"default","model":"gpt-5","enabled":true}` +
+				`]`,
+		}))
+	}
+
+	t.Run("records failed prior group and winning group with winning attempt ttft", func(t *testing.T) {
+		t.Cleanup(clearHotBeats)
+		t.Cleanup(resetMonitorRegistry)
+		clearHotBeats()
+		resetMonitorRegistry()
+		enableTwoGroupMonitors(t)
+
+		now := time.Now()
+		info := &relaycommon.RelayInfo{
+			IsStream:          true,
+			UsingGroup:        "default",
+			OriginModelName:   "gpt-5",
+			StartTime:         now.Add(-5 * time.Second),
+			FirstResponseTime: now.Add(-6 * time.Second),
+			ChannelMeta:       &relaycommon.ChannelMeta{ChannelId: 22},
+		}
+		info.RecordMonitorGroupFailure("vip", 11, true)
+		info.MarkAttemptStart(now.Add(-150 * time.Millisecond))
+		info.SetFirstResponseTime()
+		info.RecordMonitorGroupSuccess("default", 22)
+
+		RecordRelaySample(info, true)
+		// Calling RecordRelaySample a second time on the same RelayInfo must be a no-op.
+		RecordRelaySample(info, true)
+
+		hot := collectHotBeats(20)
+		vipBeats := hot["m-vip"]
+		require.Len(t, vipBeats, 1)
+		assert.Equal(t, model.ChannelMonitorStatusDown, vipBeats[0].Status)
+		assert.Equal(t, int64(1), vipBeats[0].RequestDown)
+
+		defaultBeats := hot["m-default"]
+		require.Len(t, defaultBeats, 1)
+		assert.Equal(t, model.ChannelMonitorStatusUp, defaultBeats[0].Status)
+		assert.Equal(t, int64(1), defaultBeats[0].RequestUp)
+		assert.GreaterOrEqual(t, defaultBeats[0].TtftMs, 100)
+		assert.Less(t, defaultBeats[0].TtftMs, 1500)
+	})
+
+	t.Run("skips prior spillover group whose failures were all ignored", func(t *testing.T) {
+		t.Cleanup(clearHotBeats)
+		t.Cleanup(resetMonitorRegistry)
+		clearHotBeats()
+		resetMonitorRegistry()
+		enableTwoGroupMonitors(t)
+
+		now := time.Now()
+		info := &relaycommon.RelayInfo{
+			IsStream:          true,
+			UsingGroup:        "default",
+			OriginModelName:   "gpt-5",
+			StartTime:         now.Add(-1 * time.Second),
+			FirstResponseTime: now.Add(-2 * time.Second),
+			ChannelMeta:       &relaycommon.ChannelMeta{ChannelId: 22},
+		}
+		info.RecordMonitorGroupFailure("vip", 11, false)
+		info.MarkAttemptStart(now.Add(-100 * time.Millisecond))
+		info.SetFirstResponseTime()
+		info.RecordMonitorGroupSuccess("default", 22)
+
+		RecordRelaySample(info, true)
+
+		hot := collectHotBeats(20)
+		assert.Empty(t, hot["m-vip"])
+		require.Len(t, hot["m-default"], 1)
+		assert.Equal(t, model.ChannelMonitorStatusUp, hot["m-default"][0].Status)
+	})
 }
 
 func enableMonitoredRelay(t *testing.T) {

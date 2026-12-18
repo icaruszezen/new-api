@@ -40,7 +40,14 @@ type testResult struct {
 	localErr    error
 	newAPIError *types.NewAPIError
 	// ttftMs 仅在流式测试收到首字后有值，供渠道监控记录首字延迟。
-	ttftMs int
+	ttftMs      int
+	relayFormat types.RelayFormat
+}
+
+type channelTestPinnedKey struct {
+	key        string
+	isMultiKey bool
+	keyIndex   int
 }
 
 // channelTestOptions 让渠道监控探测复用同一条测试链路：
@@ -49,6 +56,8 @@ type channelTestOptions struct {
 	group          string
 	skipConsumeLog bool
 	maxTokens      *uint
+	retryExclusion *model.ChannelRetryExclusion
+	pinnedKey      *channelTestPinnedKey
 }
 
 // channelTestResponseWriter 为测试链路的响应记录器补上 CloseNotify：部分渠道通过
@@ -193,6 +202,9 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	// 生产入口由 Distribute 写入该键，合成请求必须同样设置，
 	// 否则 RelayInfo.StartTime 会退化为 GenRelayInfo 的调用时刻，首字延迟失真。
 	common.SetContextKey(c, constant.ContextKeyRequestStartTime, tik)
+	if opts.retryExclusion != nil {
+		common.SetContextKey(c, constant.ContextKeyRetryExclusion, opts.retryExclusion)
+	}
 
 	newAPIError := middleware.SetupContextForSelectedChannel(c, channel, testModel)
 	if newAPIError != nil {
@@ -200,6 +212,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			context:     c,
 			localErr:    newAPIError,
 			newAPIError: newAPIError,
+		}
+	}
+	if opts.pinnedKey != nil {
+		common.SetContextKey(c, constant.ContextKeyChannelKey, opts.pinnedKey.key)
+		common.SetContextKey(c, constant.ContextKeyChannelIsMultiKey, opts.pinnedKey.isMultiKey)
+		if opts.pinnedKey.isMultiKey {
+			common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, opts.pinnedKey.keyIndex)
 		}
 	}
 
@@ -458,6 +477,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			context:     c,
 			localErr:    err,
 			newAPIError: types.NewOpenAIError(err, types.ErrorCodeDoRequestFailed, http.StatusInternalServerError),
+			relayFormat: relayFormat,
 		}
 	}
 	var httpResp *http.Response
@@ -465,6 +485,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		httpResp = resp.(*http.Response)
 		if httpResp.StatusCode != http.StatusOK {
 			err := service.RelayErrorHandler(c.Request.Context(), httpResp, true)
+			service.ResetStatusCode(err, c.GetString("status_code_mapping"))
 			common.SysError(fmt.Sprintf(
 				"channel test bad response: channel_id=%d name=%s type=%d model=%s endpoint_type=%s status=%d err=%v",
 				channel.Id,
@@ -478,16 +499,19 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			return testResult{
 				context:     c,
 				localErr:    err,
-				newAPIError: types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError),
+				newAPIError: err,
+				relayFormat: relayFormat,
 			}
 		}
 	}
 	usageA, respErr := adaptor.DoResponse(c, httpResp, info)
 	if respErr != nil {
+		service.ResetStatusCode(respErr, c.GetString("status_code_mapping"))
 		return testResult{
 			context:     c,
 			localErr:    respErr,
 			newAPIError: respErr,
+			relayFormat: relayFormat,
 		}
 	}
 	usage, usageErr := coerceTestUsage(usageA, isStream, info.GetEstimatePromptTokens())
@@ -496,6 +520,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			context:     c,
 			localErr:    usageErr,
 			newAPIError: types.NewOpenAIError(usageErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+			relayFormat: relayFormat,
 		}
 	}
 	result := w.Result()
@@ -505,6 +530,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			context:     c,
 			localErr:    err,
 			newAPIError: types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError),
+			relayFormat: relayFormat,
 		}
 	}
 	if bodyErr := validateTestResponseBody(respBody, isStream); bodyErr != nil {
@@ -512,6 +538,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 			context:     c,
 			localErr:    bodyErr,
 			newAPIError: types.NewOpenAIError(bodyErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError),
+			relayFormat: relayFormat,
 		}
 	}
 	info.SetEstimatePromptTokens(usage.PromptTokens)
@@ -542,6 +569,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		localErr:    nil,
 		newAPIError: nil,
 		ttftMs:      testTtftMs(info),
+		relayFormat: relayFormat,
 	}
 }
 

@@ -111,6 +111,17 @@ func TestChannelValidateSettingsResponsesStreamPreOutputRetry(t *testing.T) {
 			},
 		},
 		{
+			name: "enabled with ignore blank sub-switch and comma-containing error substrings",
+			setting: dto.ChannelSettings{
+				ResponsesStreamPreOutputRetryEnabled:            true,
+				ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+				ResponsesStreamPreOutputRetryKeywords: []string{
+					"Upstream rate limit exceeded, please retry later",
+					"rate_limit_exceeded",
+				},
+			},
+		},
+		{
 			name: "more than 64 keywords rejected",
 			setting: dto.ChannelSettings{
 				ResponsesStreamPreOutputRetryEnabled:  true,

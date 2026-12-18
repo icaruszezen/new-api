@@ -57,6 +57,11 @@ type ChannelSettings struct {
 	// native /v1/responses streams so matched in-stream errors and abnormal
 	// pre-output EOFs can retry before writing to the client. Default false.
 	ResponsesStreamPreOutputRetryEnabled bool `json:"responses_stream_pre_output_retry_enabled,omitempty"`
+	// ResponsesStreamPreOutputRetryIgnoreBlankEnabled extends pre-output
+	// buffering on native /v1/responses streams to keep waiting past leading
+	// whitespace, zero-width/null characters, sub2api_placeholder events, and
+	// response.metadata until substantive output arrives. Default false.
+	ResponsesStreamPreOutputRetryIgnoreBlankEnabled bool `json:"responses_stream_pre_output_retry_ignore_blank_enabled,omitempty"`
 	// ResponsesStreamPreOutputRetryKeywords lists case-insensitive error
 	// substrings that trigger pre-output stream retry when enabled.
 	ResponsesStreamPreOutputRetryKeywords []string `json:"responses_stream_pre_output_retry_keywords,omitempty"`
@@ -77,6 +82,13 @@ const (
 	MaxResponsesStreamRetryKeywords      = 64
 	MaxResponsesStreamRetryKeywordLength = 512
 )
+
+// ShouldIgnoreResponsesStreamPreOutputBlank reports whether pre-output
+// buffering should ignore leading blank/placeholder events until substantive
+// output arrives. Requires ResponsesStreamPreOutputRetryEnabled to be true.
+func (s *ChannelSettings) ShouldIgnoreResponsesStreamPreOutputBlank() bool {
+	return s != nil && s.ResponsesStreamPreOutputRetryEnabled && s.ResponsesStreamPreOutputRetryIgnoreBlankEnabled
+}
 
 // ValidateResponsesStreamPreOutputRetry validates save-time keyword limits for
 // per-channel /v1/responses pre-output stream error retry settings.

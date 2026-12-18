@@ -598,3 +598,60 @@ func TestRelayResponsesPreOutputPostPingFallbackThroughController(t *testing.T) 
 		waitForChannelRetryRefund(t, db)
 	})
 }
+
+func TestRelayResponsesPreOutputIgnoreBlankCrossChannelFailover(t *testing.T) {
+	db := setupCrossChannelRetryLogEnv(t, 1, false)
+	require.NoError(t, db.AutoMigrate(&model.FirstTokenErrorLog{}, &model.FirstTokenErrorBody{}))
+	prevFirstToken := common.FirstTokenErrorCorrectionEnabled
+	common.FirstTokenErrorCorrectionEnabled = true
+	t.Cleanup(func() { common.FirstTokenErrorCorrectionEnabled = prevFirstToken })
+
+	kedayaFailedSSE := "" +
+		"data: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_ft_fail\",\"status\":\"in_progress\",\"output\":[]}}\n\n" +
+		"data: {\"type\":\"response.in_progress\",\"sequence_number\":1,\"response\":{\"id\":\"resp_ft_fail\",\"status\":\"in_progress\",\"output\":[]}}\n\n" +
+		"data: {\"type\":\"response.output_item.added\",\"sequence_number\":2,\"output_index\":0,\"item\":{\"id\":\"item_ph\",\"type\":\"message\",\"status\":\"in_progress\",\"role\":\"assistant\",\"content\":[]},\"sub2api_placeholder\":true}\n\n" +
+		"data: {\"type\":\"response.content_part.added\",\"sequence_number\":3,\"output_index\":0,\"content_index\":0,\"item_id\":\"item_ph\",\"part\":{\"type\":\"output_text\",\"text\":\"\"},\"sub2api_placeholder\":true}\n\n" +
+		"data: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"output_index\":0,\"content_index\":0,\"item_id\":\"item_ph\",\"delta\":\" \",\"sub2api_placeholder\":true}\n\n" +
+		"data: {\"type\":\"response.output_text.done\",\"sequence_number\":5,\"output_index\":0,\"content_index\":0,\"item_id\":\"item_ph\",\"text\":\" \",\"sub2api_placeholder\":true}\n\n" +
+		"data: {\"type\":\"response.content_part.done\",\"sequence_number\":6,\"output_index\":0,\"content_index\":0,\"item_id\":\"item_ph\",\"part\":{\"annotations\":[],\"logprobs\":[],\"text\":\" \",\"type\":\"output_text\"},\"sub2api_placeholder\":true}\n\n" +
+		"data: {\"type\":\"response.output_item.done\",\"sequence_number\":7,\"output_index\":0,\"item\":{\"content\":[{\"annotations\":[],\"logprobs\":[],\"text\":\" \",\"type\":\"output_text\"}],\"id\":\"item_ph\",\"role\":\"assistant\",\"status\":\"completed\",\"type\":\"message\"},\"sub2api_placeholder\":true}\n\n" +
+		":\n\n: keepalive\n\n" +
+		"data: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"type\":\"server_error\",\"code\":\"rate_limit_exceeded\",\"message\":\"Upstream rate limit exceeded, please retry later\"}}}\n\n"
+
+	first := newScriptedResponsesSSEUpstream(t, kedayaFailedSSE)
+	second := newScriptedResponsesSSEUpstream(t, responsesStreamOKSSE)
+
+	ch1Setting := `{"responses_stream_pre_output_retry_enabled":true,"responses_stream_pre_output_retry_ignore_blank_enabled":true,"responses_stream_pre_output_retry_keywords":["Upstream rate limit exceeded"]}`
+	ch1 := createChannelRetryTestChannel(t, db, 126, constant.ChannelTypeOpenAI, first.server.URL, ch1Setting, "")
+	ch2 := createChannelRetryTestChannel(t, db, 127, constant.ChannelTypeOpenAI, second.server.URL, "", "")
+	createCrossChannelAbility(t, db, ch1)
+	createCrossChannelAbility(t, db, ch2)
+
+	c, recorder := newChannelRetryRelayContext(t, "/v1/responses", ch1, responsesPreOutputStreamReq)
+	c.Set(common.RequestIdKey, "req-ignore-blank-failover")
+	Relay(c, types.RelayFormatOpenAIResponses)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "hello from healthy channel")
+	assert.NotContains(t, recorder.Body.String(), "resp_ft_fail")
+	assert.NotContains(t, recorder.Body.String(), "sub2api_placeholder")
+	assert.Equal(t, 1, first.attemptCount())
+	assert.Equal(t, 1, second.attemptCount())
+	assert.Equal(t, []string{"126", "127"}, c.GetStringSlice("use_channel"))
+
+	retryLogs, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-ignore-blank-failover", "")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), retryTotal)
+	assert.Equal(t, ch1.Id, retryLogs[0].ChannelId)
+	var other map[string]any
+	require.NoError(t, common.UnmarshalJsonStr(retryLogs[0].Other, &other))
+	assert.Equal(t, true, other["empty_failure"])
+
+	_, errTotal, err := model.GetAllLogs(model.LogTypeError, 0, 0, "", "", "", 0, 20, 0, "", "req-ignore-blank-failover", "")
+	require.NoError(t, err)
+	assert.Zero(t, errTotal)
+
+	var ftCount int64
+	require.NoError(t, db.Model(&model.FirstTokenErrorLog{}).Count(&ftCount).Error)
+	assert.Zero(t, ftCount)
+}

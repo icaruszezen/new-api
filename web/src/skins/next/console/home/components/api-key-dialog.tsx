@@ -49,6 +49,7 @@ import { AutoGroupOrderEditor } from '@/features/keys/components/auto-group-orde
 import { useApiKeyMutateForm } from '@/features/keys/hooks/use-api-key-mutate-form'
 import type { ApiKeyFormValues } from '@/features/keys/lib'
 
+import { CONSOLE_PRIMARY_BUTTON_CLASS } from '../lib/surface'
 import { GroupPickerField } from './group-picker-field'
 
 const BASIC_TAB = 'basic'
@@ -495,12 +496,14 @@ export function NextApiKeyDialog() {
             <Button
               type='button'
               variant='outline'
+              className='rounded-[8px]'
               onClick={() => handleOpenChange(false)}
             >
               {t('Cancel')}
             </Button>
             <Button
               type='button'
+              className={CONSOLE_PRIMARY_BUTTON_CLASS}
               onClick={mutate.form.handleSubmit(mutate.onSubmit, onInvalid)}
               disabled={!mutate.isFormInitialized || mutate.isSubmitting}
             >

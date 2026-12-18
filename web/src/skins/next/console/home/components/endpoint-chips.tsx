@@ -16,14 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import type { ApiInfoItem } from '@/features/dashboard/types'
 import { cn } from '@/lib/utils'
 
-import { assignEndpointTones } from '../lib/endpoint-tone'
+import { CONSOLE_GLASS_CARD_CLASS } from '../lib/surface'
 
 type ConsoleEndpointChipsProps = {
   items: ApiInfoItem[]
@@ -31,46 +30,48 @@ type ConsoleEndpointChipsProps = {
 
 export function ConsoleEndpointChips(props: ConsoleEndpointChipsProps) {
   const { t } = useTranslation()
-  const tones = useMemo(() => assignEndpointTones(props.items), [props.items])
 
   if (props.items.length === 0) return null
 
   return (
-    <div
-      data-slot='console-endpoint-chips'
-      className='flex min-w-0 flex-1 flex-wrap items-center gap-2'
+    <section
+      data-slot='console-access-routes'
+      aria-label={t('Access Routes')}
+      className={cn(CONSOLE_GLASS_CARD_CLASS, 'px-5 py-4')}
     >
-      {props.items.map((item, index) => {
-        const tone = tones[index]
-        if (!tone) return null
-        return (
+      <h2 className='text-foreground text-[15px] font-semibold tracking-tight'>
+        {t('Access Routes')}
+      </h2>
+      <div
+        data-slot='console-endpoint-chips'
+        className='mt-3 flex min-w-0 flex-wrap items-center gap-2.5'
+      >
+        {props.items.map((item) => (
           <div
             key={item.url}
             data-slot='console-endpoint-chip'
-            className='border-border bg-muted/40 flex min-w-0 items-center gap-2 rounded-lg border px-2.5 py-1.5'
+            className='flex w-full max-w-full min-w-0 flex-col items-start gap-1 rounded-[8px] border border-slate-200/85 bg-slate-100/70 px-3 py-2 transition-colors hover:border-slate-300/90 hover:bg-slate-100 sm:inline-flex sm:h-[34px] sm:w-auto sm:flex-row sm:items-center sm:gap-2.5 sm:py-0 dark:border-white/[0.08] dark:bg-[#1a2436]/85 dark:hover:border-white/[0.14] dark:hover:bg-[#1f2b40]'
           >
             <span
               data-slot='console-endpoint-label'
-              data-tone={tone.id}
-              className={cn(
-                'shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap',
-                tone.label
-              )}
+              className='max-w-full shrink-0 truncate text-[12.5px] font-semibold whitespace-nowrap text-slate-700 dark:text-slate-200'
             >
               {item.description || item.route || t('Default')}
             </span>
-            <code className='min-w-0 truncate font-mono text-xs'>
-              {item.url}
-            </code>
-            <CopyButton
-              value={item.url}
-              size='icon'
-              className='text-muted-foreground hover:text-foreground size-7 shrink-0'
-              aria-label={t('Copy')}
-            />
+            <div className='flex w-full min-w-0 items-center justify-between gap-1.5 sm:w-auto sm:justify-start'>
+              <code className='min-w-0 truncate font-mono text-xs text-slate-500 dark:text-slate-400'>
+                {item.url}
+              </code>
+              <CopyButton
+                value={item.url}
+                size='icon'
+                className='size-6 shrink-0 rounded-[6px] text-slate-400 hover:bg-slate-200/60 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 [&_svg]:size-3.5'
+                aria-label={t('Copy')}
+              />
+            </div>
           </div>
-        )
-      })}
-    </div>
+        ))}
+      </div>
+    </section>
   )
 }

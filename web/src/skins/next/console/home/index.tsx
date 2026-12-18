@@ -16,22 +16,48 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
+import { useStatus } from '@/hooks/use-status'
+
+import { ConsoleSidebar } from './components/console-sidebar'
+import { ConsoleEndpointChips } from './components/endpoint-chips'
 import { ConsoleKeyManagement } from './components/key-management'
-import { ConsoleShortcutRow } from './components/shortcut-row'
 import { ConsoleStatsRow } from './components/stats-row'
+import { useConsoleOverviewStats } from './hooks/use-console-overview-stats'
 
 export function NextConsoleHome() {
+  const stats = useConsoleOverviewStats()
+  const apiInfo = useApiInfo()
+  const { status } = useStatus()
+  const docsLink =
+    typeof status?.docs_link === 'string' && status.docs_link.trim()
+      ? status.docs_link
+      : undefined
+  const serverAddress =
+    typeof status?.server_address === 'string'
+      ? status.server_address
+      : undefined
+
   return (
-    <div className='flex flex-col gap-5 pb-10'>
-      <div className='grid grid-cols-1 gap-3 lg:grid-cols-12 lg:items-stretch'>
-        <div className='h-full min-w-0 lg:col-span-9'>
-          <ConsoleStatsRow />
-        </div>
-        <div className='lg:col-span-3'>
-          <ConsoleShortcutRow />
-        </div>
+    <div
+      data-slot='next-console-home'
+      data-next-console-home=''
+      className='grid grid-cols-1 gap-5 pb-10 lg:grid-cols-[232px_minmax(0,1fr)] lg:items-stretch'
+    >
+      <ConsoleSidebar
+        walletBalance={stats.walletBalance}
+        runwayDescription={stats.runwayDescription}
+        loading={stats.todayLoading}
+        docsLink={docsLink}
+      />
+      <div className='flex min-w-0 flex-col gap-4'>
+        <ConsoleStatsRow stats={stats} />
+        <ConsoleEndpointChips items={apiInfo.items} />
+        <ConsoleKeyManagement
+          apiInfoItems={apiInfo.items}
+          serverAddress={serverAddress}
+        />
       </div>
-      <ConsoleKeyManagement />
     </div>
   )
 }

@@ -27,8 +27,8 @@ import {
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Combobox } from '@/components/ui/combobox'
 import { Button } from '@/components/ui/button'
+import { Combobox } from '@/components/ui/combobox'
 import {
   Dialog,
   DialogContent,
@@ -51,6 +51,7 @@ import type { ApiKey } from '@/features/keys/types'
 import { cn } from '@/lib/utils'
 
 import { useTestConnection } from '../hooks/use-test-connection'
+import { CONSOLE_PRIMARY_BUTTON_CLASS } from '../lib/surface'
 import { formatKeyOptionLabel, TEST_PROMPT } from '../lib/test-connection'
 
 export function TestConnectionDialog(props: {
@@ -78,7 +79,7 @@ export function TestConnectionDialog(props: {
           className='flex min-h-0 flex-1 flex-col'
         >
           <DialogHeader className='px-5 pt-5 pb-3'>
-            <p className='text-primary text-[11px] font-medium tracking-[0.16em] uppercase'>
+            <p className='text-[11px] font-medium tracking-[0.16em] text-teal-700 uppercase dark:text-teal-300'>
               {t('API KEY TEST')}
             </p>
             <DialogTitle className='text-lg tracking-tight'>
@@ -212,6 +213,7 @@ export function TestConnectionDialog(props: {
             <Button
               type='button'
               variant='outline'
+              className='rounded-[8px]'
               disabled={!canAct}
               onClick={() => {
                 void test.copyTestLink()
@@ -222,6 +224,7 @@ export function TestConnectionDialog(props: {
             </Button>
             <Button
               type='button'
+              className={CONSOLE_PRIMARY_BUTTON_CLASS}
               disabled={!canAct}
               onClick={() => {
                 void test.startTest()
@@ -323,7 +326,7 @@ function ResultPanel(props: {
             </p>
             <p className='font-mono text-[13px]'>{TEST_PROMPT}</p>
           </div>
-          <div className='border-border border-dashed border-t' />
+          <div className='border-border border-t border-dashed' />
           <div>
             <p
               className={cn(

@@ -16,29 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery } from '@tanstack/react-query'
-import { Braces, Database, Send, Wallet, type LucideIcon } from 'lucide-react'
-import { useMemo } from 'react'
+import { Braces, Database, Send, type LucideIcon } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
-import {
-  getUserQuotaDates,
-  getUserQuotaSummary,
-} from '@/features/dashboard/api'
-import { toIntlLocale } from '@/i18n/languages'
-import { formatCompactNumber, formatPercent, formatQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { useAuthStore } from '@/stores/auth-store'
 
-import {
-  formatCacheReadRate,
-  formatKnownMetric,
-  getCalendarDayRange,
-  getRunwayEstimate,
-  sumCacheSampledCalls,
-  sumQuotaField,
-} from '../lib/stats'
+import type { ConsoleOverviewStats } from '../hooks/use-console-overview-stats'
+import { CONSOLE_GLASS_CARD_CLASS } from '../lib/surface'
 
 type StatCardProps = {
   title: string
@@ -46,7 +31,6 @@ type StatCardProps = {
   description: string
   icon: LucideIcon
   loading: boolean
-  className?: string
 }
 
 function StatCard(props: StatCardProps) {
@@ -55,146 +39,66 @@ function StatCard(props: StatCardProps) {
   return (
     <article
       data-slot='console-stat-cell'
-      className={cn('min-w-0 px-4 py-4 sm:px-5', props.className)}
+      className={cn(
+        CONSOLE_GLASS_CARD_CLASS,
+        'flex min-w-0 flex-col justify-between px-5 py-4.5'
+      )}
     >
       <div className='flex items-start justify-between gap-3'>
-        <h2 className='text-muted-foreground text-sm font-medium'>
+        <h2 className='text-muted-foreground text-[13px] font-medium'>
           {props.title}
         </h2>
-        <span className='bg-muted text-muted-foreground flex size-8 shrink-0 items-center justify-center rounded-lg'>
+        <span className='flex size-8 shrink-0 items-center justify-center rounded-[8px] border border-slate-200/75 bg-slate-100/80 text-slate-500 dark:border-white/[0.07] dark:bg-white/[0.05] dark:text-slate-400'>
           <Icon className='size-4' aria-hidden='true' />
         </span>
       </div>
       {props.loading ? (
         <Skeleton className='mt-3 h-8 w-24' />
       ) : (
-        <p className='mt-3 text-2xl font-medium tracking-tight tabular-nums'>
+        <p className='text-foreground mt-3 text-[28px] leading-tight font-bold tracking-tight tabular-nums'>
           {props.value}
         </p>
       )}
-      <p className='text-muted-foreground mt-1.5 truncate text-xs'>
+      <p className='text-muted-foreground mt-2 truncate text-xs'>
         {props.description}
       </p>
     </article>
   )
 }
 
-export function ConsoleStatsRow() {
-  const { t, i18n } = useTranslation()
-  const requestCount = useAuthStore((state) =>
-    Number(state.auth.user?.request_count ?? 0)
-  )
-  const remainQuota = useAuthStore((state) =>
-    Number(state.auth.user?.quota ?? 0)
-  )
-  const canLoadStats = useAuthStore((state) => Boolean(state.auth.accessToken))
-  const todayRange = useMemo(() => getCalendarDayRange(), [])
-  const locale = toIntlLocale(i18n.resolvedLanguage || i18n.language)
+type ConsoleStatsRowProps = {
+  stats: ConsoleOverviewStats
+}
 
-  const todayQuery = useQuery({
-    queryKey: [
-      'console',
-      'home',
-      'today-stats',
-      todayRange.start_timestamp,
-      todayRange.end_timestamp,
-    ],
-    queryFn: () =>
-      getUserQuotaDates({
-        start_timestamp: todayRange.start_timestamp,
-        end_timestamp: todayRange.end_timestamp,
-        default_time: 'hour',
-      }),
-    enabled: canLoadStats,
-    staleTime: 60 * 1000,
-  })
-
-  const lifetimeQuery = useQuery({
-    queryKey: ['console', 'home', 'lifetime-stats'],
-    queryFn: getUserQuotaSummary,
-    enabled: canLoadStats,
-    staleTime: 60 * 1000,
-  })
-
-  const todayItems = todayQuery.data?.data ?? []
-  const todayCalls = sumQuotaField(todayItems, 'count')
-  const todayTokens = sumQuotaField(todayItems, 'token_used')
-  const todayQuota = sumQuotaField(todayItems, 'quota')
-  const todayCacheRate = formatCacheReadRate(
-    sumQuotaField(todayItems, 'cache_tokens'),
-    sumQuotaField(todayItems, 'prompt_tokens'),
-    sumCacheSampledCalls(todayItems),
-    formatPercent
-  )
-  const lifetime = lifetimeQuery.data?.data
-  const lifetimeTokens = Number(lifetime?.token_used ?? 0)
-  const lifetimeCacheRate = formatCacheReadRate(
-    Number(lifetime?.cache_tokens ?? 0),
-    Number(lifetime?.prompt_tokens ?? 0),
-    Number(lifetime?.cache_sampled_count ?? 0),
-    formatPercent
-  )
-  let todayCacheDescription = t('Cache read rate pending')
-  if (todayCacheRate !== null) {
-    todayCacheDescription = t('Cache read rate {{rate}}', {
-      rate: todayCacheRate,
-    })
-  }
-  let lifetimeCacheDescription = t('Cache read rate pending')
-  if (lifetimeCacheRate !== null) {
-    lifetimeCacheDescription = t('Cache read rate {{rate}}', {
-      rate: lifetimeCacheRate,
-    })
-  }
-  const formatNumber = (value: number) => formatCompactNumber(value, locale)
-  const runway = getRunwayEstimate(remainQuota, todayQuota)
-  let runwayDescription = t('No recent usage')
-  if (runway.kind === 'days') {
-    runwayDescription = t('About {{count}} days left', { count: runway.days })
-  } else if (runway.kind === 'less-than-one-day') {
-    runwayDescription = t('Less than 1 day left')
-  } else if (runway.kind === 'depleted') {
-    runwayDescription = t('Balance depleted')
-  }
+export function ConsoleStatsRow(props: ConsoleStatsRowProps) {
+  const { t } = useTranslation()
 
   return (
     <section
       aria-label={t("Today's usage")}
       data-slot='console-stat-panel'
-      className='bg-card grid h-full grid-cols-2 overflow-hidden rounded-xl border'
+      className='grid grid-cols-1 gap-4 sm:grid-cols-3'
     >
       <StatCard
         title={t("Today's calls")}
-        value={formatKnownMetric(todayCalls, formatNumber)}
-        description={t('Historical requests {{count}}', {
-          count: formatNumber(requestCount),
-        })}
+        value={props.stats.todayCalls}
+        description={props.stats.historicalRequestsDescription}
         icon={Send}
-        loading={todayQuery.isLoading}
-        className='border-border border-r border-b'
+        loading={props.stats.todayLoading}
       />
       <StatCard
         title={t("Today's tokens")}
-        value={formatKnownMetric(todayTokens, formatNumber)}
-        description={todayCacheDescription}
+        value={props.stats.todayTokens}
+        description={props.stats.todayCacheDescription}
         icon={Braces}
-        loading={todayQuery.isLoading}
-        className='border-border border-b'
+        loading={props.stats.todayLoading}
       />
       <StatCard
         title={t('Lifetime tokens')}
-        value={formatKnownMetric(lifetimeTokens, formatNumber)}
-        description={lifetimeCacheDescription}
+        value={props.stats.lifetimeTokens}
+        description={props.stats.lifetimeCacheDescription}
         icon={Database}
-        loading={lifetimeQuery.isLoading}
-        className='border-border border-r'
-      />
-      <StatCard
-        title={t('Wallet balance')}
-        value={formatQuota(remainQuota)}
-        description={runwayDescription}
-        icon={Wallet}
-        loading={todayQuery.isLoading}
+        loading={props.stats.lifetimeLoading}
       />
     </section>
   )

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
@@ -44,6 +44,8 @@ vi.mock('@tanstack/react-router', () => ({
     params?: Record<string, string>
     children: ReactNode
     className?: string
+    'aria-current'?: 'page'
+    'data-slot'?: string
   }) => {
     let href = props.to
     if (props.params) {
@@ -53,7 +55,12 @@ vi.mock('@tanstack/react-router', () => ({
       )
     }
     return (
-      <a href={href} className={props.className}>
+      <a
+        href={href}
+        className={props.className}
+        aria-current={props['aria-current']}
+        data-slot={props['data-slot']}
+      >
         {props.children}
       </a>
     )
@@ -156,65 +163,79 @@ describe('next console homepage navigation', () => {
     vi.clearAllMocks()
   })
 
-  test('points personal center, usage records, and recharge at the existing console routes', async () => {
+  test('points sidebar links and the wallet balance card at the existing console routes', async () => {
     renderHome()
 
     await waitFor(() => {
       expect(screen.getByText('plus')).toBeVisible()
     })
 
+    const sidebar = screen.getByRole('complementary', {
+      name: 'Console navigation',
+    })
+    const walletCard = within(sidebar).getByRole('link', {
+      name: /Wallet balance/,
+    })
+    expect(walletCard).toHaveAttribute('href', '/wallet')
     expect(
-      screen.getByRole('link', { name: 'Personal Center' })
+      within(sidebar).getByRole('link', { name: 'Key Management' })
+    ).toHaveAttribute('href', '/dashboard/overview')
+    expect(
+      within(sidebar).getByRole('link', { name: 'Key Management' })
+    ).toHaveAttribute('aria-current', 'page')
+    expect(
+      within(sidebar).getByRole('link', { name: 'Recharge' })
+    ).toHaveAttribute('href', '/wallet')
+    expect(
+      within(sidebar).getByRole('link', { name: 'Personal Center' })
     ).toHaveAttribute('href', '/profile')
-    expect(screen.getByRole('link', { name: 'Usage records' })).toHaveAttribute(
-      'href',
-      '/usage-logs/common'
-    )
-    expect(screen.getByRole('link', { name: 'Recharge' })).toHaveAttribute(
-      'href',
-      '/wallet'
-    )
     expect(
-      screen.getByRole('link', { name: 'Referral Rebate' })
+      within(sidebar).getByRole('link', { name: 'Usage records' })
+    ).toHaveAttribute('href', '/usage-logs/common')
+    expect(
+      within(sidebar).getByRole('link', { name: 'Referral Rebate' })
     ).toHaveAttribute('href', '/invite')
   })
 
-  test('points usage docs at /docs when no external docs link is configured', async () => {
+  test('points usage docs in the sidebar at /docs when no external docs link is configured', async () => {
     renderHome()
 
+    const sidebar = screen.getByRole('complementary', {
+      name: 'Console navigation',
+    })
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: 'Usage docs' })).toBeVisible()
+      expect(
+        within(sidebar).getByRole('link', { name: 'Usage docs' })
+      ).toBeVisible()
     })
 
-    expect(screen.getByRole('link', { name: 'Usage docs' })).toHaveAttribute(
-      'href',
-      '/docs'
-    )
-    expect(
-      screen.getByRole('link', { name: 'Usage docs' })
-    ).not.toHaveAttribute('target')
+    const usageDocs = within(sidebar).getByRole('link', { name: 'Usage docs' })
+    expect(usageDocs).toHaveAttribute('href', '/docs')
+    expect(usageDocs).not.toHaveAttribute('target')
   })
 
-  test('opens the configured docs link in a new tab', async () => {
+  test('opens the configured docs link in a new tab from the sidebar', async () => {
     apiMocks.getStatus.mockResolvedValue({
       docs_link: 'https://docs.example.com/guide',
     })
 
     renderHome()
 
+    const sidebar = screen.getByRole('complementary', {
+      name: 'Console navigation',
+    })
     await waitFor(() => {
-      expect(screen.getByRole('link', { name: 'Usage docs' })).toHaveAttribute(
-        'href',
-        'https://docs.example.com/guide'
-      )
+      expect(
+        within(sidebar).getByRole('link', { name: 'Usage docs' })
+      ).toHaveAttribute('href', 'https://docs.example.com/guide')
     })
 
-    const usageDocs = screen.getByRole('link', { name: 'Usage docs' })
+    const usageDocs = within(sidebar).getByRole('link', { name: 'Usage docs' })
     expect(usageDocs).toHaveAttribute('target', '_blank')
     expect(usageDocs).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
-  test('keeps the wallet balance card and test connection button from navigating', async () => {
+  test('opens the test connection dialog without navigating', async () => {
     const user = userEvent.setup()
     const pushState = vi.spyOn(window.history, 'pushState')
     renderHome()
@@ -223,12 +244,6 @@ describe('next console homepage navigation', () => {
       expect(screen.getByText('plus')).toBeVisible()
     })
 
-    expect(
-      screen.getByRole('heading', { name: 'Wallet balance' })
-    ).toBeVisible()
-    expect(screen.queryByRole('link', { name: /Wallet balance/ })).toBeNull()
-
-    await user.click(screen.getByRole('heading', { name: 'Wallet balance' }))
     await user.click(screen.getByRole('button', { name: 'Test Connection' }))
 
     expect(pushState).not.toHaveBeenCalled()

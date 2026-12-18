@@ -17,10 +17,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import type { ApiInfoItem } from '@/features/dashboard/types'
 import type { ApiKey } from '@/features/keys/types'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
@@ -37,12 +38,25 @@ const apiMocks = vi.hoisted(() => ({
   getTokenAutoGroups: vi.fn(),
 }))
 
+const apiInfoState = vi.hoisted(() => ({
+  items: [
+    {
+      url: 'https://api.example.com',
+      route: 'default',
+      description: 'Default',
+      color: '',
+    },
+  ] as ApiInfoItem[],
+}))
+
 vi.mock('@tanstack/react-router', () => ({
   Link: (props: {
     to: string
     params?: Record<string, string>
     children: ReactNode
     className?: string
+    'aria-current'?: 'page'
+    'data-slot'?: string
   }) => {
     let href = props.to
     if (props.params) {
@@ -52,7 +66,12 @@ vi.mock('@tanstack/react-router', () => ({
       )
     }
     return (
-      <a href={href} className={props.className}>
+      <a
+        href={href}
+        className={props.className}
+        aria-current={props['aria-current']}
+        data-slot={props['data-slot']}
+      >
         {props.children}
       </a>
     )
@@ -84,14 +103,7 @@ vi.mock('@/lib/lobe-icon', () => ({
 
 vi.mock('@/features/dashboard/hooks/use-status-data', () => ({
   useApiInfo: () => ({
-    items: [
-      {
-        url: 'https://api.example.com',
-        route: 'default',
-        description: 'Default',
-        color: '',
-      },
-    ],
+    items: apiInfoState.items,
     loading: false,
   }),
 }))
@@ -130,6 +142,14 @@ function renderHome() {
 
 describe('next console homepage layout', () => {
   beforeEach(() => {
+    apiInfoState.items = [
+      {
+        url: 'https://api.example.com',
+        route: 'default',
+        description: 'Default',
+        color: '',
+      },
+    ]
     useAuthStore.getState().auth.setUser({
       id: 1,
       username: 'tester',
@@ -195,8 +215,34 @@ describe('next console homepage layout', () => {
     expect(apiMocks.getUserQuotaSummary).not.toHaveBeenCalled()
   })
 
-  test('renders four stats, three shortcuts, and the key section', async () => {
+  test('renders the sidebar, three usage cards, standalone access routes card, and key table', async () => {
     renderHome()
+
+    const sidebar = screen.getByRole('complementary', {
+      name: 'Console navigation',
+    })
+    expect(
+      within(sidebar).getByRole('heading', { name: 'Wallet balance' })
+    ).toBeVisible()
+    expect(within(sidebar).getByText('Balance depleted')).toBeVisible()
+    expect(
+      within(sidebar).getByRole('link', { name: 'Key Management' })
+    ).toHaveAttribute('aria-current', 'page')
+    expect(
+      within(sidebar).getByRole('link', { name: 'Recharge' })
+    ).toBeVisible()
+    expect(
+      within(sidebar).getByRole('link', { name: 'Personal Center' })
+    ).toBeVisible()
+    expect(
+      within(sidebar).getByRole('link', { name: 'Usage records' })
+    ).toBeVisible()
+    expect(
+      within(sidebar).getByRole('link', { name: 'Referral Rebate' })
+    ).toBeVisible()
+    expect(
+      within(sidebar).getByRole('link', { name: 'Usage docs' })
+    ).toBeVisible()
 
     expect(screen.getByRole('heading', { name: "Today's calls" })).toBeVisible()
     expect(
@@ -205,14 +251,7 @@ describe('next console homepage layout', () => {
     expect(
       screen.getByRole('heading', { name: 'Lifetime tokens' })
     ).toBeVisible()
-    expect(
-      screen.getByRole('heading', { name: 'Wallet balance' })
-    ).toBeVisible()
-    expect(screen.getByText('Balance depleted')).toBeVisible()
-    expect(screen.getByRole('link', { name: 'Personal Center' })).toBeVisible()
-    expect(screen.getByRole('link', { name: 'Usage records' })).toBeVisible()
-    expect(screen.getByRole('link', { name: 'Recharge' })).toBeVisible()
-    expect(screen.getByRole('link', { name: 'Referral Rebate' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'Access Routes' })).toBeVisible()
     expect(
       screen.getByRole('heading', { name: 'Key Management' })
     ).toBeVisible()
@@ -229,116 +268,57 @@ describe('next console homepage layout', () => {
     expect(screen.getByRole('columnheader', { name: 'Expires' })).toBeVisible()
     expect(screen.queryByRole('columnheader', { name: 'Created' })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Last Used' })).toBeNull()
-    expect(screen.queryByRole('columnheader', { name: 'Platform' })).toBeNull()
-    expect(screen.queryByRole('columnheader', { name: 'Usage' })).toBeNull()
-    expect(
-      screen.queryByRole('columnheader', { name: 'Billing rate' })
-    ).toBeNull()
-    const endpoint = screen.getByText('https://api.example.com')
-    const chip = endpoint.closest('[data-slot="console-endpoint-chip"]')
-    expect(endpoint).toBeVisible()
-    expect(chip).toHaveClass('border-border')
-    expect(chip).toHaveClass('bg-muted/40')
-    expect(screen.getByText('Default')).toHaveAttribute('data-tone')
+    expect(screen.getByText('https://api.example.com')).toBeVisible()
+    expect(screen.getByText('Default')).not.toHaveAttribute('data-tone')
   })
 
-  test('places stats and shortcuts above key management', () => {
+  test('places the equal-height sidebar beside three independent KPI cards, access routes, and key management', () => {
     renderHome()
 
-    const stats = screen.getByRole('region', { name: "Today's usage" })
-    const shortcuts = screen.getByRole('navigation', { name: 'Quick actions' })
-    const keys = screen
-      .getByRole('heading', { name: 'Key Management' })
-      .closest('section')
-    const topRow = stats.parentElement?.parentElement
-
-    expect(stats.parentElement?.parentElement).toBe(
-      shortcuts.parentElement?.parentElement
-    )
-    expect(stats.parentElement).toHaveClass('lg:col-span-9')
-    expect(shortcuts.parentElement).toHaveClass('lg:col-span-3')
-    expect(stats.parentElement?.nextElementSibling).toBe(
-      shortcuts.parentElement
-    )
-    expect(topRow).toHaveClass('lg:grid-cols-12')
-    expect(topRow).toHaveClass('lg:items-stretch')
-    expect(stats).toHaveAttribute('data-slot', 'console-stat-panel')
-    expect(stats).toHaveClass('grid-cols-2')
-    expect(stats).toHaveClass('rounded-xl')
-    expect(stats).toHaveClass('border')
-    expect(stats).toHaveClass('overflow-hidden')
-    expect(stats).not.toHaveClass('gap-3')
-    expect(stats).not.toHaveClass('xl:grid-cols-4')
-    expect(shortcuts).toHaveClass('grid-cols-1')
-    expect(shortcuts).toHaveClass('lg:h-full')
-    expect(shortcuts).toHaveClass('lg:grid-rows-4')
-    expect(shortcuts).not.toHaveClass('sm:grid-cols-3')
-
-    expect(keys).toBeTruthy()
-    expect(keys?.parentElement).toHaveClass('flex-col')
-    expect(keys?.parentElement).not.toHaveClass('lg:col-span-8')
-    expect(keys?.previousElementSibling).toBe(topRow)
-  })
-
-  // The referral shortcut was added as a fourth row inside the existing column.
-  // It must not grow the column, so no shortcut may carry a fixed minimum height.
-  test('fits four shortcuts in the column without a fixed row height', () => {
-    renderHome()
-
-    const shortcuts = screen.getByRole('navigation', { name: 'Quick actions' })
-    const links = screen.getAllByRole('link', {
-      name: /Personal Center|Usage records|Recharge|Referral Rebate/,
+    const root = document.querySelector('[data-slot="next-console-home"]')
+    const sidebar = screen.getByRole('complementary', {
+      name: 'Console navigation',
     })
-
-    expect(links).toHaveLength(4)
-    expect(shortcuts).toHaveClass('lg:grid-rows-4')
-    for (const link of links) {
-      expect(link).toHaveClass('min-h-0')
-      expect(link).toHaveClass('lg:h-full')
-      expect(link).not.toHaveClass('min-h-14')
-      expect(link).not.toHaveClass('py-3')
-    }
-  })
-
-  test('renders the four stats as quadrants of one panel', () => {
-    renderHome()
-
     const stats = screen.getByRole('region', { name: "Today's usage" })
+    const routes = screen.getByRole('region', { name: 'Access Routes' })
+    const keys = document.querySelector('[data-slot="console-key-management"]')
+
+    expect(root).toHaveClass('lg:items-stretch')
+    expect(sidebar).toHaveClass('lg:h-full')
+    expect(sidebar.nextElementSibling).toContainElement(stats)
+    expect(stats.nextElementSibling).toBe(routes)
+    expect(routes.nextElementSibling).toBe(keys as HTMLElement)
+
     const cells = stats.querySelectorAll('[data-slot="console-stat-cell"]')
-
-    expect(cells).toHaveLength(4)
-    expect(stats.children[0]).toBe(cells[0])
-    expect(stats.children[1]).toBe(cells[1])
-    expect(stats.children[2]).toBe(cells[2])
-    expect(stats.children[3]).toBe(cells[3])
-
+    expect(cells).toHaveLength(3)
+    expect(stats).toHaveClass('sm:grid-cols-3')
     for (const cell of cells) {
-      expect(cell).not.toHaveClass('rounded-xl')
-      expect(cell).not.toHaveClass('border')
+      expect(cell).toHaveClass('rounded-[14px]', 'border')
     }
-
-    expect(cells[0]).toHaveClass('border-r')
-    expect(cells[0]).toHaveClass('border-b')
-    expect(cells[1]).toHaveClass('border-b')
-    expect(cells[1]).not.toHaveClass('border-r')
-    expect(cells[2]).toHaveClass('border-r')
-    expect(cells[2]).not.toHaveClass('border-b')
-    expect(cells[3]).not.toHaveClass('border-r')
-    expect(cells[3]).not.toHaveClass('border-b')
   })
 
-  test('places the test connection button immediately before usage docs', () => {
+  test('keeps only test connection and new key buttons in the key management header', () => {
     renderHome()
 
-    const testConnection = screen.getByRole('button', {
+    const keys = document.querySelector(
+      '[data-slot="console-key-management"]'
+    ) as HTMLElement
+    const testConnection = within(keys).getByRole('button', {
       name: 'Test Connection',
     })
-    const usageDocs = screen.getByRole('link', { name: 'Usage docs' })
-    const newKey = screen.getByRole('button', { name: 'New key' })
+    const newKey = within(keys).getByRole('button', { name: 'New key' })
 
-    expect(testConnection.nextElementSibling).toBe(usageDocs)
-    expect(usageDocs.nextElementSibling).toBe(newKey)
-    expect(testConnection.parentElement).toBe(usageDocs.parentElement)
+    expect(testConnection.nextElementSibling).toBe(newKey)
+    expect(within(keys).queryByRole('link', { name: 'Usage docs' })).toBeNull()
+  })
+
+  test('hides the access routes section when no endpoints are configured', () => {
+    apiInfoState.items = []
+
+    renderHome()
+
+    expect(screen.queryByRole('region', { name: 'Access Routes' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Access Routes' })).toBeNull()
   })
 
   test('estimates remaining days from wallet quota and today spend', async () => {

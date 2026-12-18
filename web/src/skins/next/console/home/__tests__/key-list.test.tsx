@@ -228,19 +228,32 @@ describe('next console key list', () => {
     expect(screen.queryByRole('button', { name: 'Open menu' })).toBeNull()
     const groupTrigger = screen.getByRole('button', { name: 'Switch group' })
     const ratio = screen.getByText('0.12x')
-    expect(groupTrigger).toHaveClass('border', 'rounded-lg')
+    expect(groupTrigger).toHaveClass('border', 'rounded-[8px]')
     expect(
       groupTrigger.querySelector('[data-slot="console-key-group-chevrons"]')
     ).not.toBeNull()
-    expect(ratio).toHaveClass('rounded-[4px]', 'backdrop-blur-md')
-    expect(ratio.className).toMatch(/bg-green-(500|400)\/15/)
+    expect(ratio).toHaveAttribute('data-slot', 'console-key-group-ratio')
+    expect(ratio).toHaveClass('font-mono', 'shrink-0')
+    expect(
+      document.querySelector('[data-slot="console-key-status-pill"]')
+    ).toHaveTextContent('Enabled')
+    expect(
+      document.querySelector('[data-slot="console-key-quota-unlimited"]')
+    ).toHaveTextContent('Unlimited')
+    expect(
+      document.querySelector('[data-slot="console-key-expires-never"]')
+    ).toHaveTextContent('Never')
     expect(screen.queryByRole('columnheader', { name: 'Created' })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Last Used' })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Platform' })).toBeNull()
     expect(screen.queryByRole('columnheader', { name: 'Usage' })).toBeNull()
-    expect(
-      document.querySelector('[data-slot="console-key-desktop-table"]')
-    ).not.toBeNull()
+    const desktopTableWrap = document.querySelector(
+      '[data-slot="console-key-desktop-table"]'
+    )
+    expect(desktopTableWrap).not.toBeNull()
+    expect(desktopTableWrap?.querySelector('table')).not.toHaveClass(
+      'min-w-[72rem]'
+    )
   })
 
   test('renders a mobile card with quota, group, and ratio instead of table headers', async () => {
@@ -269,7 +282,7 @@ describe('next console key list', () => {
     )
     const mobileRatio = screen.getByText('0.12x')
     expect(mobileRatio).toBeVisible()
-    expect(mobileRatio).toHaveClass('rounded-[4px]', 'backdrop-blur-md')
+    expect(mobileRatio).toHaveAttribute('data-slot', 'console-key-group-ratio')
     expect(screen.getByRole('button', { name: 'CC Switch' })).toBeVisible()
     expect(screen.getByRole('button', { name: 'Delete' })).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Open menu' })).toBeNull()

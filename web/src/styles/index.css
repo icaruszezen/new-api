@@ -665,6 +665,26 @@ For commercial licensing, please contact support@quantumnous.com
   font-family: var(--next-font-mono);
 }
 
+/* Scoped typography for the redesigned next console home so other standalone
+   console pages keep their existing tokens until migrated. */
+[data-next-console-home] {
+  --next-font-sans:
+    'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
+    'HarmonyOS Sans SC', 'MiSans', 'Hiragino Sans GB', 'Noto Sans SC Variable',
+    'Noto Sans SC', 'Noto Sans CJK SC', 'Microsoft YaHei UI', 'Microsoft YaHei',
+    sans-serif;
+  --next-font-mono:
+    'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, SFMono-Regular,
+    Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  font-family: var(--next-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+[data-next-console-home] :is(.font-mono, code, pre, kbd, samp) {
+  font-family: var(--next-font-mono);
+}
+
 /* Cool atmospheric backdrop beneath the next landing wave artwork: subtle
    ice-cyan & lavender wash in light mode; deep midnight slate with upper-left
    teal mist and lower-right indigo glow in dark mode. */

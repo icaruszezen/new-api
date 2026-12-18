@@ -138,7 +138,7 @@ describe('next console key group cell', () => {
     const trigger = screen.getByRole('button', { name: 'Switch group' })
     expect(trigger).toHaveAttribute('data-slot', 'console-key-group-cell')
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog')
-    expect(trigger).toHaveClass('border', 'rounded-lg', 'cursor-pointer')
+    expect(trigger).toHaveClass('border', 'rounded-[8px]', 'cursor-pointer')
     expect(
       trigger.querySelector('[data-slot="console-key-group-chevrons"]')
     ).not.toBeNull()
@@ -167,20 +167,13 @@ describe('next console key group cell', () => {
     expect(vip.className).toBe(special.className)
   })
 
-  test('shows the model-square ratio tag beside a numeric group ratio', () => {
+  test('shows a neutral ratio pill beside a numeric group ratio', () => {
     renderSampleCell()
 
     const ratio = screen.getByText('0.12x')
-    expect(ratio).toHaveClass(
-      'inline-flex',
-      'shrink-0',
-      'rounded-[4px]',
-      'text-sm',
-      'backdrop-blur-md',
-      'backdrop-saturate-150'
-    )
-    expect(ratio.className).toMatch(/bg-green-(500|400)\/15/)
-    expect(ratio.className).not.toMatch(/rounded-full/)
+    expect(ratio).toHaveAttribute('data-slot', 'console-key-group-ratio')
+    expect(ratio).toHaveClass('inline-flex', 'shrink-0', 'font-mono')
+    expect(ratio.className).not.toMatch(/bg-green-/)
   })
 
   test('keeps the auto group monochrome and hides a non-numeric ratio', () => {

@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { ChevronsUpDown } from 'lucide-react'
+import { ChevronDown } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -27,7 +27,6 @@ import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '@/features/keys/constants'
 import type { ApiKey } from '@/features/keys/types'
 import { getUserGroups } from '@/lib/api'
 import { cn } from '@/lib/utils'
-import { RatioTag } from '@/skins/next/pricing/components/ratio-tag'
 
 import { buildApiKeyGroupUpdatePayload } from '../lib/group-update'
 import { GroupPickerDialog } from './group-picker-dialog'
@@ -113,22 +112,28 @@ export function ConsoleKeyGroupCell(props: ConsoleKeyGroupCellProps) {
         aria-label={t('Switch group')}
         title={label}
         className={cn(
-          'border-border bg-muted/40 hover:bg-muted/70 data-popup-open:border-foreground/25 data-popup-open:bg-muted/80 inline-flex h-8 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg border px-2 text-start transition-colors',
-          open && 'border-foreground/25 bg-muted/80',
+          'inline-flex h-8 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-slate-200/90 bg-slate-50/75 px-2.5 text-start transition-colors hover:border-slate-300 hover:bg-slate-100/80 dark:border-white/[0.1] dark:bg-white/[0.04] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.08]',
+          open &&
+            'border-teal-400/60 bg-slate-100/90 dark:border-teal-400/45 dark:bg-white/[0.08]',
           props.className
         )}
         onClick={() => handleOpenChange(true)}
       >
         <span
           data-slot='console-key-group-name'
-          className='min-w-0 truncate text-sm font-medium'
+          className='text-foreground min-w-0 truncate text-[13px] font-medium'
         >
           {label}
         </span>
         {typeof props.ratio === 'number' ? (
-          <RatioTag ratio={props.ratio} />
+          <span
+            data-slot='console-key-group-ratio'
+            className='inline-flex shrink-0 items-center rounded-[5px] bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] leading-none font-medium text-slate-600 tabular-nums dark:bg-white/[0.08] dark:text-slate-300'
+          >
+            {props.ratio}x
+          </span>
         ) : null}
-        <ChevronsUpDown
+        <ChevronDown
           aria-hidden='true'
           data-slot='console-key-group-chevrons'
           className='text-muted-foreground size-3.5 shrink-0'

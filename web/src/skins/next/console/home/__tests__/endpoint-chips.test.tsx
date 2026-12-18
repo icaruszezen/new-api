@@ -32,16 +32,17 @@ function endpoint(url: string, extras: Partial<ApiInfoItem> = {}): ApiInfoItem {
   }
 }
 
-describe('next console endpoint chips', () => {
-  test('renders nothing when there are no API endpoints', () => {
+describe('next console access routes', () => {
+  test('hides the entire access routes card when there are no API endpoints', () => {
     const { container } = render(<ConsoleEndpointChips items={[]} />)
 
     expect(
-      container.querySelector('[data-slot="console-endpoint-chips"]')
+      container.querySelector('[data-slot="console-access-routes"]')
     ).toBeNull()
+    expect(screen.queryByRole('heading', { name: 'Access Routes' })).toBeNull()
   })
 
-  test('colors only the description labels and keeps the endpoint frames neutral', () => {
+  test('renders a standalone card with uniform neutral labels across endpoints', () => {
     render(
       <ConsoleEndpointChips
         items={[
@@ -55,6 +56,8 @@ describe('next console endpoint chips', () => {
       />
     )
 
+    expect(screen.getByRole('heading', { name: 'Access Routes' })).toBeVisible()
+
     const chips = screen.getAllByText(/example.com/).map((node) => {
       const chip = node.closest('[data-slot="console-endpoint-chip"]')
       expect(chip).not.toBeNull()
@@ -67,20 +70,13 @@ describe('next console endpoint chips', () => {
     })
 
     expect(chips).toHaveLength(3)
-    for (const chip of chips) {
-      expect(chip).toHaveClass('border-border')
-      expect(chip).toHaveClass('bg-muted/40')
-      expect(chip).not.toHaveAttribute('data-tone')
-    }
     expect(chips[0]?.className).toBe(chips[1]?.className)
-
-    const tones = labels.map((label) => label.getAttribute('data-tone'))
-    expect(new Set(tones).size).toBe(3)
-    expect(labels[1]).toHaveAttribute('data-tone', 'violet')
-    expect(labels[0]).toHaveClass('whitespace-nowrap')
-    expect(labels[1]).toHaveClass('whitespace-nowrap')
-    expect(labels[0]?.className).not.toBe(labels[1]?.className)
-    expect(labels[0]?.className).not.toBe(labels[2]?.className)
+    for (const label of labels) {
+      expect(label).not.toHaveAttribute('data-tone')
+      expect(label).toHaveClass('whitespace-nowrap')
+    }
+    expect(labels[0]?.className).toBe(labels[1]?.className)
+    expect(labels[0]?.className).toBe(labels[2]?.className)
   })
 
   test('keeps a long endpoint URL truncatable inside the chip', () => {

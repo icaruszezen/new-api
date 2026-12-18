@@ -2,6 +2,7 @@ package odhub
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,10 +51,11 @@ type upstreamTaskStatusResponse struct {
 // (/v1/videos, /v1/video/generations, /kling/v1/videos/*).
 type TaskAdaptor struct {
 	taskcommon.BaseBilling
-	ChannelType int
-	apiKey      string
-	baseURL     string
-	proxy       string
+	ChannelType      int
+	apiKey           string
+	baseURL          string
+	proxy            string
+	fetchTaskTimeout time.Duration
 }
 
 func NewTaskAdaptor() channel.TaskAdaptor {
@@ -343,7 +345,14 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	}
 	uri := fmt.Sprintf("%s/api/v1/media/videos/tasks/%s", base, url.PathEscape(strings.TrimSpace(taskID)))
 
-	req, err := http.NewRequest(http.MethodGet, uri, nil)
+	timeout := a.fetchTaskTimeout
+	if timeout <= 0 {
+		timeout = defaultClientTimeout
+	}
+	ctx, cancel := withDefaultTimeout(context.Background(), timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, uri, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -358,21 +367,40 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
+	if client == nil {
+		client = &http.Client{Timeout: timeout}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
+	origBody := resp.Body
+	defer origBody.Close()
+
 	// Treat any non-2xx polling status as an error so task_polling retries later
 	// instead of passing an error payload into ParseTaskResult and falsely failing
 	// and refunding an active upstream video job.
 	if resp.StatusCode/100 != 2 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		_ = resp.Body.Close()
+		errBody, _ := io.ReadAll(io.LimitReader(origBody, 4096))
 		if resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= http.StatusInternalServerError {
-			return nil, fmt.Errorf("transient upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+			return nil, fmt.Errorf("transient upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(errBody))
 		}
-		return nil, fmt.Errorf("unexpected upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+		return nil, fmt.Errorf("unexpected upstream status HTTP %d: %s", resp.StatusCode, truncateErrorBody(errBody))
 	}
+
+	// Read and close the upstream response body while the bounded request context
+	// is still active, then return an in-memory ReadCloser so service/task_polling.go
+	// can read resp.Body safely after FetchTask returns and defer cancel() runs.
+	const maxPollResponseBytes = 4 * 1024 * 1024
+	respBody, err := io.ReadAll(io.LimitReader(origBody, maxPollResponseBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("read upstream task status body failed: %w", err)
+	}
+	if len(respBody) > maxPollResponseBytes {
+		return nil, fmt.Errorf("upstream task status response exceeded %d bytes", maxPollResponseBytes)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(respBody))
+	resp.ContentLength = int64(len(respBody))
 	return resp, nil
 }
 
@@ -522,16 +550,19 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 	}
 
 	input := &UnifiedInput{
-		Model:          getField("model"),
-		Prompt:         getField("prompt"),
-		Resolution:     getField("resolution"),
-		Mode:           getField("mode"),
-		Size:           getField("size"),
-		Ratio:          getField("ratio"),
+		Model:          strings.TrimSpace(getField("model")),
+		Prompt:         strings.TrimSpace(getField("prompt")),
+		Resolution:     strings.TrimSpace(getField("resolution")),
+		Mode:           strings.TrimSpace(getField("mode")),
+		Size:           strings.TrimSpace(getField("size")),
+		Ratio:          strings.TrimSpace(getField("ratio")),
 		IdempotencyKey: idempotencyKey,
 	}
+	if input.Model == "" {
+		input.Model = strings.TrimSpace(getField("model_name"))
+	}
 	if input.Ratio == "" {
-		input.Ratio = getField("aspect_ratio")
+		input.Ratio = strings.TrimSpace(getField("aspect_ratio"))
 	}
 
 	durVal := strings.TrimSpace(getField("duration"))
@@ -566,31 +597,23 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 		input.Watermark = &b
 	}
 
-	// Optional JSON metadata form field.
-	if metaRaw := strings.TrimSpace(getField("metadata")); metaRaw != "" {
-		var meta map[string]any
-		if err := common.UnmarshalJsonStr(metaRaw, &meta); err != nil {
-			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid metadata JSON: %w", err), "invalid_request", http.StatusBadRequest)
-		}
-		if taskErr := applyMetadataFields(input, meta); taskErr != nil {
-			return nil, taskErr
-		}
-	}
-
-	// Extract uploaded files (input_reference, image, first_frame, last_frame, image_tail, images).
+	// Extract uploaded files and form-field image URLs in canonical field order
+	// before merging metadata so ordering and exact (source, role) deduplication
+	// match extractJSONInput.
 	type fileFieldSpec struct {
-		name string
-		role string
+		name  string
+		role  string
+		multi bool
 	}
-	fileSpecs := []fileFieldSpec{
-		{"input_reference", "first_frame"},
-		{"first_frame", "first_frame"},
-		{"image", "first_frame"},
-		{"last_frame", "last_frame"},
-		{"image_tail", "last_frame"},
-		{"images", ""},
+	imageSpecs := []fileFieldSpec{
+		{name: "input_reference", role: "first_frame"},
+		{name: "first_frame", role: "first_frame"},
+		{name: "image", role: "first_frame"},
+		{name: "last_frame", role: "last_frame"},
+		{name: "image_tail", role: "last_frame"},
+		{name: "images", role: "", multi: true},
 	}
-	for _, spec := range fileSpecs {
+	for _, spec := range imageSpecs {
 		headers := form.File[spec.name]
 		for _, fh := range headers {
 			f, err := fh.Open()
@@ -616,23 +639,27 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 				ContentType: fh.Header.Get("Content-Type"),
 			})
 		}
-	}
-
-	// Also allow URL/data URI strings in form fields if no file was uploaded under that key.
-	for _, spec := range []fileFieldSpec{
-		{"input_reference", "first_frame"},
-		{"first_frame", "first_frame"},
-		{"image", "first_frame"},
-		{"last_frame", "last_frame"},
-		{"image_tail", "last_frame"},
-	} {
-		if imgURL := strings.TrimSpace(getField(spec.name)); imgURL != "" && len(form.File[spec.name]) == 0 {
-			input.Images = append(input.Images, InputImage{Source: imgURL, Role: spec.role})
+		if spec.multi {
+			for _, imgStr := range form.Value[spec.name] {
+				if trimmed := strings.TrimSpace(imgStr); trimmed != "" {
+					input.Images = append(input.Images, InputImage{Source: trimmed})
+				}
+			}
+		} else if len(headers) == 0 {
+			if imgURL := strings.TrimSpace(getField(spec.name)); imgURL != "" {
+				input.Images = append(input.Images, InputImage{Source: imgURL, Role: spec.role})
+			}
 		}
 	}
-	for _, imgStr := range form.Value["images"] {
-		if trimmed := strings.TrimSpace(imgStr); trimmed != "" {
-			input.Images = append(input.Images, InputImage{Source: trimmed})
+
+	// Optional JSON metadata form field.
+	if metaRaw := strings.TrimSpace(getField("metadata")); metaRaw != "" {
+		var meta map[string]any
+		if err := common.UnmarshalJsonStr(metaRaw, &meta); err != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid metadata JSON: %w", err), "invalid_request", http.StatusBadRequest)
+		}
+		if taskErr := applyMetadataFields(input, meta); taskErr != nil {
+			return nil, taskErr
 		}
 	}
 
@@ -652,6 +679,9 @@ func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *ta
 	var rawMap map[string]any
 	if err := common.Unmarshal(bodyBytes, &rawMap); err != nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid JSON request body: %w", err), "invalid_json", http.StatusBadRequest)
+	}
+	if rawMap == nil {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("JSON request body must be an object"), "invalid_json", http.StatusBadRequest)
 	}
 
 	modelVal, taskErr := optionalStringField(rawMap, "model", "invalid_request")
@@ -860,7 +890,7 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.Task
 		duplicate := false
 		for i := 0; i < topLevelCount; i++ {
 			existing := input.Images[i]
-			if existing.Source == mImg.Source && existing.Role == mImg.Role {
+			if existing.Source != "" && existing.Source == mImg.Source && strings.EqualFold(existing.Role, mImg.Role) {
 				duplicate = true
 				break
 			}
@@ -914,15 +944,15 @@ func appendImagesFromMap(input *UnifiedInput, m map[string]any) *taskdto.TaskErr
 				}
 				input.Images = append(input.Images, InputImage{Source: trimmed})
 			case map[string]any:
-				src := stringField(v, "url")
-				if src == "" {
-					src = stringField(v, "image")
-				}
-				if src == "" {
-					src = stringField(v, "image_url")
-				}
-				if src == "" {
-					src = stringField(v, "source")
+				var src string
+				for _, key := range []string{"url", "image", "image_url", "source"} {
+					val, taskErr := optionalStringField(v, key, "invalid_images")
+					if taskErr != nil {
+						return taskErr
+					}
+					if src == "" && val != "" {
+						src = val
+					}
 				}
 				if src == "" {
 					return service.TaskErrorWrapperLocal(
@@ -931,7 +961,10 @@ func appendImagesFromMap(input *UnifiedInput, m map[string]any) *taskdto.TaskErr
 						http.StatusBadRequest,
 					)
 				}
-				role := stringField(v, "role")
+				role, taskErr := optionalStringField(v, "role", "invalid_image_role")
+				if taskErr != nil {
+					return taskErr
+				}
 				input.Images = append(input.Images, InputImage{Source: src, Role: role})
 			default:
 				return service.TaskErrorWrapperLocal(
@@ -959,17 +992,6 @@ func optionalStringField(m map[string]any, key, errCode string) (string, *taskdt
 		)
 	}
 	return strings.TrimSpace(s), nil
-}
-
-func stringField(m map[string]any, key string) string {
-	v, ok := m[key]
-	if !ok || v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return strings.TrimSpace(s)
-	}
-	return ""
 }
 
 func mapOpenDesignStatusToVideoStatus(status string) string {

@@ -245,14 +245,15 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
           log.action === TASK_ACTIONS.REFERENCE_GENERATE ||
           log.action === TASK_ACTIONS.REMIX_GENERATE
         const isSuccess = status === TASK_STATUS.SUCCESS
-        const isUrl = Boolean(
-          log.result_url?.startsWith('http') ||
-          log.result_url?.startsWith('/') ||
-          failReason?.startsWith('http')
-        )
+        const resultUrl = log.result_url?.trim() ?? ''
+        const legacyFailUrl = failReason?.trim() ?? ''
+        const isUrl =
+          /^https?:\/\//i.test(resultUrl) ||
+          (resultUrl.startsWith('/') && !resultUrl.startsWith('//')) ||
+          /^https?:\/\//i.test(legacyFailUrl)
 
-        if (isSuccess && isVideoTask && isUrl) {
-          const videoUrl = `/v1/videos/${log.task_id}/content`
+        if (isSuccess && isVideoTask && isUrl && log.task_id) {
+          const videoUrl = `/v1/videos/${encodeURIComponent(log.task_id)}/content`
           return (
             <a
               href={videoUrl}

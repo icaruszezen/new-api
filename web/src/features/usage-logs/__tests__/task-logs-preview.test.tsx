@@ -98,4 +98,87 @@ describe('task-logs-columns video preview link', () => {
     const link = screen.getByRole('link', { name: /Click to preview video/i })
     expect(link).toHaveAttribute('href', '/v1/videos/task_od_rel_1/content')
   })
+
+  test('does not treat protocol-relative result_url or non-URL http text as previewable video URL', () => {
+    const protocolRelativeTask: TaskLog = {
+      id: 3,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task_od_proto_rel',
+      action: TASK_ACTIONS.TEXT_GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: '//evil.example.com/v1/videos/task_od_proto_rel/content',
+    }
+
+    const nonUrlHttpTask: TaskLog = {
+      id: 4,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task_od_http_text',
+      action: TASK_ACTIONS.TEXT_GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: 'http timeout',
+      result_url: 'http-not-a-url',
+    }
+
+    render(
+      <TaskLogsPreviewHarness rows={[protocolRelativeTask, nonUrlHttpTask]} />
+    )
+
+    expect(
+      screen.queryByRole('link', { name: /Click to preview video/i })
+    ).not.toBeInTheDocument()
+  })
+
+  test('URI-component encodes task_id in video preview href and skips empty task_id', () => {
+    const specialIdTask: TaskLog = {
+      id: 5,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task/with?query=1#frag',
+      action: TASK_ACTIONS.GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: '/v1/videos/encoded/content',
+    }
+
+    const emptyIdTask: TaskLog = {
+      id: 6,
+      user_id: 1,
+      platform: '61',
+      task_id: '',
+      action: TASK_ACTIONS.GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: 'https://site.example.com/v1/videos/empty/content',
+    }
+
+    render(<TaskLogsPreviewHarness rows={[specialIdTask, emptyIdTask]} />)
+
+    const links = screen.getAllByRole('link', {
+      name: /Click to preview video/i,
+    })
+    expect(links).toHaveLength(1)
+    expect(links[0]).toHaveAttribute(
+      'href',
+      '/v1/videos/task%2Fwith%3Fquery%3D1%23frag/content'
+    )
+  })
 })

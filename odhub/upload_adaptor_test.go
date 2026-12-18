@@ -11,12 +11,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -582,5 +584,326 @@ func TestTaskAdaptorJSONImageMergeAndStrictInputValidation(t *testing.T) {
 		raw, err := adaptor.ConvertToOpenAIVideo(failedTask)
 		require.NoError(t, err)
 		assert.NotContains(t, string(raw), "10.0.0.5", "internal IP/network details in task.Data must be redacted before returning to clients")
+	})
+}
+
+func TestExtractMultipartInputMetadataOrderingAndDeduplication(t *testing.T) {
+	db := openODHubTestDB(t)
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetSitePricing(map[string]float64{"480p": 0.06, "1080p": 0.24})
+	require.NoError(t, SaveModel(db, m))
+	require.NoError(t, ReloadCacheWithDB(db))
+
+	pngBytes := tinyValidPNG()
+	pngURI := tinyValidPNGDataURI()
+
+	t.Run("deduplicates identical form URL and metadata image with same role", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "dedup test"))
+		require.NoError(t, writer.WriteField("input_reference", pngURI))
+		require.NoError(t, writer.WriteField("metadata", `{"first_frame":"`+pngURI+`"}`))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		require.Len(t, norm.Images, 1)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, constant.TaskActionGenerate, norm.Action)
+	})
+
+	t.Run("preserves form-first ordering for uploaded file plus metadata unlabeled image", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "morph file to metadata frame"))
+		part, err := writer.CreateFormFile("input_reference", "first.png")
+		require.NoError(t, err)
+		_, err = part.Write(pngBytes)
+		require.NoError(t, err)
+		require.NoError(t, writer.WriteField("metadata", `{"images":["`+pngURI+`"]}`))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		require.Len(t, norm.Images, 2)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, "first.png", norm.Images[0].Filename)
+		assert.Equal(t, "last_frame", norm.Images[1].Role)
+		assert.Equal(t, pngURI, norm.Images[1].Source)
+		assert.Equal(t, constant.TaskActionFirstTailGenerate, norm.Action)
+	})
+
+	t.Run("preserves form-first ordering when both form images and metadata images are unlabeled", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "order test"))
+		require.NoError(t, writer.WriteField("images", "https://example.com/form-first.png"))
+		require.NoError(t, writer.WriteField("metadata", `{"images":["https://example.com/meta-last.png"]}`))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		input, taskErr := extractUnifiedInput(c)
+		require.Nil(t, taskErr)
+		require.Len(t, input.Images, 2)
+		assert.Equal(t, "https://example.com/form-first.png", input.Images[0].Source)
+		assert.Equal(t, "https://example.com/meta-last.png", input.Images[1].Source)
+	})
+
+	t.Run("extracts named form URL before positional images file and trims blank metadata fallbacks", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model_name", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "named before positional"))
+		require.NoError(t, writer.WriteField("resolution", "   "))
+		require.NoError(t, writer.WriteField("first_frame", pngURI))
+		part, err := writer.CreateFormFile("images", "tail.png")
+		require.NoError(t, err)
+		_, err = part.Write(pngBytes)
+		require.NoError(t, err)
+		require.NoError(t, writer.WriteField("metadata", `{"resolution":"480p"}`))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		assert.Equal(t, "480p", norm.Resolution)
+		require.Len(t, norm.Images, 2)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, pngURI, norm.Images[0].Source)
+		assert.Equal(t, "last_frame", norm.Images[1].Role)
+		assert.Equal(t, "tail.png", norm.Images[1].Filename)
+	})
+}
+
+func TestFetchTaskBoundedTimeoutWhenRelayTimeoutZero(t *testing.T) {
+	oldRelayTimeout := common.RelayTimeout
+	common.RelayTimeout = 0
+	service.InitHttpClient()
+	t.Cleanup(func() {
+		common.RelayTimeout = oldRelayTimeout
+		service.InitHttpClient()
+	})
+
+	t.Run("times out when upstream stalls before headers", func(t *testing.T) {
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(unblock)
+			srv.Close()
+		}()
+
+		adaptor := &TaskAdaptor{fetchTaskTimeout: 120 * time.Millisecond}
+		resp, err := adaptor.FetchTask(srv.URL, "sk-test", map[string]any{"task_id": "vwt_hang_hdr"}, "")
+		assert.Nil(t, resp)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("times out when upstream stalls mid-body after 200 headers", func(t *testing.T) {
+		unblock := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"task_id":"vwt_hang_body",`))
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(unblock)
+			srv.Close()
+		}()
+
+		adaptor := &TaskAdaptor{fetchTaskTimeout: 120 * time.Millisecond}
+		resp, err := adaptor.FetchTask(srv.URL, "sk-test", map[string]any{"task_id": "vwt_hang_body"}, "")
+		assert.Nil(t, resp)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("response body remains readable by caller after FetchTask returns", func(t *testing.T) {
+		expectedBody := `{"task_id":"vwt_ok_stream","status":"succeeded","content":{}}`
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(expectedBody[:20]))
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			_, _ = w.Write([]byte(expectedBody[20:]))
+		}))
+		defer srv.Close()
+
+		adaptor := &TaskAdaptor{fetchTaskTimeout: time.Second}
+		resp, err := adaptor.FetchTask(srv.URL, "sk-test", map[string]any{"task_id": "vwt_ok_stream"}, "")
+		require.NoError(t, err)
+		require.NotNil(t, resp)
+		defer resp.Body.Close()
+
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, expectedBody, string(body))
+
+		info, err := adaptor.ParseTaskResult(body)
+		require.NoError(t, err)
+		assert.Equal(t, string(model.TaskStatusSuccess), info.Status)
+	})
+
+	t.Run("rejects oversized polling body above 4 MiB", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusOK)
+			chunk := bytes.Repeat([]byte("a"), 64*1024)
+			for i := 0; i < 65; i++ {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}))
+		defer srv.Close()
+
+		adaptor := &TaskAdaptor{fetchTaskTimeout: 2 * time.Second}
+		resp, err := adaptor.FetchTask(srv.URL, "sk-test", map[string]any{"task_id": "vwt_huge"}, "")
+		assert.Nil(t, resp)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "exceeded")
+	})
+}
+
+func TestAppendImagesFromMapRejectsNonStringObjectFields(t *testing.T) {
+	db := openODHubTestDB(t)
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetSitePricing(map[string]float64{"480p": 0.06, "1080p": 0.24})
+	require.NoError(t, SaveModel(db, m))
+	require.NoError(t, ReloadCacheWithDB(db))
+
+	pngURI := tinyValidPNGDataURI()
+
+	badCases := []struct {
+		name     string
+		body     string
+		wantCode string
+	}{
+		{
+			name:     "numeric role inside images object",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":"` + pngURI + `","role":123}]}`,
+			wantCode: "invalid_image_role",
+		},
+		{
+			name:     "boolean role inside images object",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":"` + pngURI + `","role":true}]}`,
+			wantCode: "invalid_image_role",
+		},
+		{
+			name:     "array role inside metadata.images object",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","metadata":{"images":[{"url":"` + pngURI + `","role":["first_frame"]}]}}`,
+			wantCode: "invalid_image_role",
+		},
+		{
+			name:     "numeric url inside images object",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":123}]}`,
+			wantCode: "invalid_images",
+		},
+		{
+			name:     "nested object image_url inside images object",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","images":[{"image_url":{"url":"` + pngURI + `"}}]}`,
+			wantCode: "invalid_images",
+		},
+		{
+			name:     "non-string secondary source key alongside valid url",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":"` + pngURI + `","source":42}]}`,
+			wantCode: "invalid_images",
+		},
+		{
+			name:     "null JSON body",
+			body:     `null`,
+			wantCode: "invalid_json",
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+			adaptor := &TaskAdaptor{}
+			adaptor.Init(info)
+
+			taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+			require.NotNil(t, taskErr)
+			assert.Equal(t, tc.wantCode, taskErr.Code)
+			assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+			assert.True(t, taskErr.LocalError)
+		})
+	}
+
+	t.Run("null role and case-insensitive metadata role deduplication accepted", func(t *testing.T) {
+		body := `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":null,"image":"` + pngURI + `","role":"FIRST_FRAME"}],"metadata":{"first_frame":"` + pngURI + `"}}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		require.Len(t, norm.Images, 1)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
 	})
 }

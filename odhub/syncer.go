@@ -115,10 +115,7 @@ func SyncManagedResourcesWithOptions(db *gorm.DB, resetKeyStatuses bool) (*SyncR
 		targetStatus = common.ChannelStatusEnabled
 	}
 
-	groupStr := strings.Join(groupsUnion, ",")
-	if groupStr == "" {
-		groupStr = "default"
-	}
+	groupStr := formatManagedChannelGroupColumn(groupsUnion)
 	modelsStr := strings.Join(publicModels, ",")
 
 	var mappingStr string
@@ -133,8 +130,15 @@ func SyncManagedResourcesWithOptions(db *gorm.DB, resetKeyStatuses bool) (*SyncR
 	channelID := cfg.ManagedChannelID
 	// Resolve existing managed channel ID before starting the DB transaction so we
 	// can acquire its per-channel polling lock without nesting lock acquisition
-	// inside an open transaction.
-	lockChannelID := channelID
+	// inside an open transaction. Verify row existence so a stale ManagedChannelID
+	// still locks the real tagged channel healed inside the transaction.
+	lockChannelID := 0
+	if channelID > 0 {
+		var existingRef model.Channel
+		if err := db.Select("id").Where("id = ?", channelID).First(&existingRef).Error; err == nil && existingRef.Id > 0 {
+			lockChannelID = existingRef.Id
+		}
+	}
 	if lockChannelID <= 0 {
 		var tagged model.Channel
 		if err := db.Select("id").
@@ -358,6 +362,37 @@ func applyMultiKeyState(target *model.Channel, prev *model.Channel, keys []strin
 		MultiKeyPollingIndex:   pollingIdx,
 		MultiKeyMode:           mode,
 	}
+}
+
+const maxChannelGroupColumnLen = 64
+
+// formatManagedChannelGroupColumn fits as many complete group names as possible
+// into channels.group (gorm:"type:varchar(64)") so MySQL and PostgreSQL never
+// reject managed channel updates when models span many groups. Exact per-model
+// routing continues to use all groups via abilityPairsForChannel.
+func formatManagedChannelGroupColumn(groups []string) string {
+	var b strings.Builder
+	for _, g := range groups {
+		g = strings.TrimSpace(g)
+		if g == "" {
+			continue
+		}
+		sepLen := 0
+		if b.Len() > 0 {
+			sepLen = 1
+		}
+		if b.Len()+sepLen+len(g) > maxChannelGroupColumnLen {
+			break
+		}
+		if sepLen > 0 {
+			b.WriteByte(',')
+		}
+		b.WriteString(g)
+	}
+	if b.Len() == 0 {
+		return "default"
+	}
+	return b.String()
 }
 
 func applyProxySetting(ch *model.Channel, proxy string) {

@@ -124,63 +124,8 @@ export function ConnectionTab(props: ConnectionTabProps) {
   }, [configSyncKey])
 
   const saveMutation = useMutation({
-    mutationFn: () => {
-      const trimmedInterval = driftInterval.trim()
-      const parsedInterval =
-        trimmedInterval === '' ? Number.NaN : Number(trimmedInterval)
-      if (
-        !Number.isInteger(parsedInterval) ||
-        parsedInterval < 30 ||
-        parsedInterval > 10080
-      ) {
-        return Promise.reject(
-          new Error(t('Check interval must be between 30 and 10080 minutes'))
-        )
-      }
-      const trimmedThreshold = driftThreshold.trim()
-      const parsedThreshold =
-        trimmedThreshold === '' ? Number.NaN : Number(trimmedThreshold)
-      if (
-        !Number.isFinite(parsedThreshold) ||
-        parsedThreshold <= 0 ||
-        parsedThreshold > 1000
-      ) {
-        return Promise.reject(
-          new Error(
-            t('Drift alert threshold must be greater than 0 and at most 1000%')
-          )
-        )
-      }
-      const trimmedPriority = priority.trim()
-      const parsedPriority =
-        trimmedPriority === '' ? 0 : Number(trimmedPriority)
-      if (!Number.isInteger(parsedPriority)) {
-        return Promise.reject(new Error(t('Priority must be an integer')))
-      }
-      const trimmedWeight = weight.trim()
-      const parsedWeight = trimmedWeight === '' ? 0 : Number(trimmedWeight)
-      if (
-        !Number.isInteger(parsedWeight) ||
-        parsedWeight < 0 ||
-        parsedWeight > 100000
-      ) {
-        return Promise.reject(
-          new Error(t('Channel weight must be an integer between 0 and 100000'))
-        )
-      }
-      return updateODConfig({
-        enabled,
-        base_url: baseUrl.trim(),
-        api_keys: apiKeys.trim() ? apiKeys : undefined,
-        key_mode: keyMode,
-        proxy: proxy.trim(),
-        channel_priority: parsedPriority,
-        channel_weight: parsedWeight,
-        drift_check_enabled: driftEnabled,
-        drift_check_interval_min: parsedInterval,
-        drift_threshold_pct: parsedThreshold,
-      })
-    },
+    mutationFn: (payload: Parameters<typeof updateODConfig>[0]) =>
+      updateODConfig(payload),
     onSuccess: (res) => {
       if (!res.success || !res.data) {
         toast.error(res.message || t('Failed to save'))
@@ -191,14 +136,63 @@ export function ConnectionTab(props: ConnectionTabProps) {
       toast.success(t('OD Hub configuration saved and synced'))
       void queryClient.invalidateQueries({ queryKey: odConfigQueryKeys.all })
     },
-    onError: (err) => {
-      if (err instanceof Error) {
-        toast.error(err.message)
-      } else {
-        handleServerError(err)
-      }
-    },
+    onError: handleServerError,
   })
+
+  const handleSave = () => {
+    const trimmedInterval = driftInterval.trim()
+    const parsedInterval =
+      trimmedInterval === '' ? Number.NaN : Number(trimmedInterval)
+    if (
+      !Number.isInteger(parsedInterval) ||
+      parsedInterval < 30 ||
+      parsedInterval > 10080
+    ) {
+      toast.error(t('Check interval must be between 30 and 10080 minutes'))
+      return
+    }
+    const trimmedThreshold = driftThreshold.trim()
+    const parsedThreshold =
+      trimmedThreshold === '' ? Number.NaN : Number(trimmedThreshold)
+    if (
+      !Number.isFinite(parsedThreshold) ||
+      parsedThreshold <= 0 ||
+      parsedThreshold > 1000
+    ) {
+      toast.error(
+        t('Drift alert threshold must be greater than 0 and at most 1000%')
+      )
+      return
+    }
+    const trimmedPriority = priority.trim()
+    const parsedPriority = trimmedPriority === '' ? 0 : Number(trimmedPriority)
+    if (!Number.isSafeInteger(parsedPriority)) {
+      toast.error(t('Priority must be an integer'))
+      return
+    }
+    const trimmedWeight = weight.trim()
+    const parsedWeight = trimmedWeight === '' ? 0 : Number(trimmedWeight)
+    if (
+      !Number.isInteger(parsedWeight) ||
+      parsedWeight < 0 ||
+      parsedWeight > 100000
+    ) {
+      toast.error(t('Channel weight must be an integer between 0 and 100000'))
+      return
+    }
+    saveMutation.mutate({
+      enabled,
+      base_url: baseUrl.trim(),
+      api_keys: apiKeys.trim() ? apiKeys : undefined,
+      key_mode: keyMode,
+      proxy: proxy.trim(),
+      channel_priority: parsedPriority,
+      channel_weight: parsedWeight,
+      drift_check_enabled: driftEnabled,
+      drift_check_interval_min: parsedInterval,
+      drift_threshold_pct: parsedThreshold,
+    })
+  }
 
   const resetKeysMutation = useMutation({
     mutationFn: () => updateODConfig({ reset_key_status: true }),
@@ -470,7 +464,7 @@ export function ConnectionTab(props: ConnectionTabProps) {
       <div className='flex flex-wrap items-center gap-2'>
         <Button
           type='button'
-          onClick={() => saveMutation.mutate()}
+          onClick={handleSave}
           disabled={saveMutation.isPending}
         >
           {saveMutation.isPending ? (

@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -457,5 +458,129 @@ func TestTaskAdaptorJSONImageMergeAndStrictInputValidation(t *testing.T) {
 		taskErr := adaptor.ValidateRequestAndSetAction(c, info)
 		require.NotNil(t, taskErr)
 		assert.Equal(t, "invalid_pricing", taskErr.Code)
+	})
+
+	t.Run("metadata.images preserves identical first and last loop frames", func(t *testing.T) {
+		goodModel, err := GetModelByUpstream(db, Kling45ModelID)
+		require.NoError(t, err)
+		goodModel.SetSitePricing(map[string]float64{"480p": 0.06, "1080p": 0.24})
+		require.NoError(t, SaveModel(db, goodModel))
+		require.NoError(t, ReloadCacheWithDB(db))
+
+		body := `{"model":"kling-4.5-preview","prompt":"seamless loop","duration":5,"metadata":{"images":["` + pngURI + `","` + pngURI + `"]}}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		require.Len(t, norm.Images, 2, "identical first and last loop frames in metadata.images must both be kept")
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, "last_frame", norm.Images[1].Role)
+		assert.Equal(t, constant.TaskActionFirstTailGenerate, norm.Action)
+	})
+
+	t.Run("non-string resolution or image JSON fields return 400 and empty duration string falls back to seconds", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			body     string
+			wantCode string
+		}{
+			{
+				name:     "numeric resolution",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","resolution":480}`,
+				wantCode: "invalid_resolution",
+			},
+			{
+				name:     "object image field",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","image":{"url":"https://example.com/a.png"}}`,
+				wantCode: "invalid_images",
+			},
+			{
+				name:     "numeric ratio",
+				body:     `{"model":"kling-4.5-preview","prompt":"p","ratio":16}`,
+				wantCode: "invalid_ratio",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(w)
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(tc.body))
+				c.Request.Header.Set("Content-Type", "application/json")
+				info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+				adaptor := &TaskAdaptor{}
+				adaptor.Init(info)
+				taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+				require.NotNil(t, taskErr)
+				assert.Equal(t, tc.wantCode, taskErr.Code)
+				assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+			})
+		}
+
+		// Empty string duration with valid seconds is handled consistently with metadata duration.
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(`{"model":"kling-4.5-preview","prompt":"p","duration":"","seconds":6}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		assert.Equal(t, 6, norm.Duration)
+	})
+
+	t.Run("upload upstream HTTP status propagates through BuildRequestBody as NewAPIError", func(t *testing.T) {
+		for _, status := range []int{http.StatusBadRequest, http.StatusUnauthorized, http.StatusTooManyRequests} {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":"upstream upload error"}`))
+			}))
+
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			body := `{"model":"kling-4.5-preview","prompt":"p","duration":5,"images":["` + pngURI + `"]}`
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			info := &relaycommon.RelayInfo{
+				ChannelMeta: &relaycommon.ChannelMeta{
+					ChannelType:    constant.ChannelTypeOpenDesign,
+					ChannelBaseUrl: srv.URL,
+					ApiKey:         "sk-bad",
+				},
+				TaskRelayInfo: &relaycommon.TaskRelayInfo{},
+			}
+			adaptor := &TaskAdaptor{}
+			adaptor.Init(info)
+			require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+			_, buildErr := adaptor.BuildRequestBody(c, info)
+			srv.Close()
+			require.Error(t, buildErr)
+			var apiErr *types.NewAPIError
+			require.ErrorAs(t, buildErr, &apiErr)
+			assert.Equal(t, status, apiErr.StatusCode)
+			assert.Equal(t, status, apiErr.UpstreamStatusCode())
+		}
+	})
+
+	t.Run("ConvertToOpenAIVideo sanitizes fallback raw error text in task.Data", func(t *testing.T) {
+		adaptor := &TaskAdaptor{}
+		failedTask := &model.Task{
+			TaskID: "task_fail_sanitize",
+			Status: model.TaskStatusFailure,
+			Data:   []byte(`{"task_id":"vwt_x","status":"failed","error":{"message":"dial tcp 10.0.0.5:443: connect: connection refused"}}`),
+		}
+		raw, err := adaptor.ConvertToOpenAIVideo(failedTask)
+		require.NoError(t, err)
+		assert.NotContains(t, string(raw), "10.0.0.5", "internal IP/network details in task.Data must be redacted before returning to clients")
 	})
 }

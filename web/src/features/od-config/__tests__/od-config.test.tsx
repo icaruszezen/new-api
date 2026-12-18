@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { AxiosError, AxiosHeaders } from 'axios'
 import {
   Children,
   isValidElement,
@@ -25,6 +26,8 @@ import {
   type ReactNode,
 } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+
+import * as serverErrorModule from '@/lib/handle-server-error'
 
 import * as odApi from '../api'
 import { ODConfigPage } from '../index'
@@ -647,6 +650,109 @@ describe('ODConfigPage', () => {
     )
     await waitFor(() => {
       expect(updateConfigSpy).not.toHaveBeenCalled()
+    })
+  })
+
+  test('routes AxiosError from Save buttons through handleServerError and rejects unsafe integer priority', async () => {
+    const serverErr = new AxiosError(
+      'Request failed with status code 403',
+      'ERR_BAD_REQUEST',
+      undefined,
+      undefined,
+      {
+        status: 403,
+        statusText: 'Forbidden',
+        headers: new AxiosHeaders(),
+        config: { headers: new AxiosHeaders() },
+        data: { success: false, message: 'auth_insufficient_privilege' },
+      }
+    )
+    const updateConfigSpy = vi
+      .spyOn(odApi, 'updateODConfig')
+      .mockRejectedValueOnce(serverErr)
+    const updateModelSpy = vi
+      .spyOn(odApi, 'updateODModel')
+      .mockRejectedValueOnce(serverErr)
+    const handleServerErrSpy = vi
+      .spyOn(serverErrorModule, 'handleServerError')
+      .mockImplementation(() => {})
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    const priorityInput = (await screen.findByLabelText(
+      /Channel Priority/i
+    )) as HTMLInputElement
+    fireEvent.change(priorityInput, {
+      target: { value: '9007199254740993' },
+    })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Sync Managed Channel/i })
+    )
+    expect(updateConfigSpy).not.toHaveBeenCalled()
+
+    // Valid priority triggers mutation; server AxiosError must reach handleServerError.
+    fireEvent.change(priorityInput, { target: { value: '5' } })
+    fireEvent.click(
+      screen.getByRole('button', { name: /Save & Sync Managed Channel/i })
+    )
+    await waitFor(() => {
+      expect(handleServerErrSpy).toHaveBeenCalledWith(
+        serverErr,
+        expect.anything(),
+        undefined,
+        expect.anything()
+      )
+    })
+
+    // PricingTab Save must also route AxiosError through handleServerError.
+    fireEvent.click(screen.getByRole('tab', { name: /Live Pricing & Rates/i }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Save Site Pricing & Sync/i })
+    )
+    await waitFor(() => {
+      expect(updateModelSpy).toHaveBeenCalledTimes(1)
+      expect(handleServerErrSpy).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  test('displays $0.0000 rate, 0 credits, and 100.00% margin for plan-waived upstream specs', async () => {
+    vi.spyOn(odApi, 'listODModels').mockResolvedValueOnce({
+      ...mockModelsData,
+      models: [
+        {
+          ...mockModelsData.models[0],
+          upstream_pricing: {
+            '480p': {
+              spec_key: '480p',
+              label: '480p',
+              unit: 'second',
+              usd: 0,
+              credits: 0,
+              waiver_applied: true,
+            },
+            '1080p': {
+              spec_key: '1080p',
+              label: '1080p',
+              unit: 'second',
+              usd: 0,
+              credits: 0,
+              waiver_applied: true,
+            },
+          },
+        },
+      ],
+    })
+
+    renderWithQueryClient(<ODConfigPage />)
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Live Pricing & Rates/i }))
+
+    await waitFor(() => {
+      expect(screen.getAllByText('$0.0000')).toHaveLength(2)
+      expect(screen.getAllByText('100.00%')).toHaveLength(2)
     })
   })
 })

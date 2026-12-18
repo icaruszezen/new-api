@@ -292,3 +292,60 @@ func TestSyncManagedMultiKeyAndDeleteDisabledProtection(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(0), deletedWithStaleSnap, "DeleteDisabledChannel must spare managed OD channel even with stale snapshot")
 }
+
+func TestSyncManagedChannelGroupColumnFitsVarchar64AndSubSecondCacheSync(t *testing.T) {
+	db := openODHubTestDB(t)
+
+	cfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.APIKeys = "sk-key-many-groups"
+	require.NoError(t, SaveConfig(db, cfg))
+
+	manyGroups := []string{
+		"alpha-enterprise-group",
+		"beta-production-group",
+		"gamma-video-studio",
+		"delta-partner-access",
+	}
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetGroups(manyGroups)
+	require.NoError(t, SaveModel(db, m))
+
+	res, err := SyncManagedResources(db)
+	require.NoError(t, err)
+	assert.Equal(t, len(manyGroups), res.AbilityCount)
+
+	// channels.group must fit within varchar(64) for MySQL/PostgreSQL compatibility
+	// while abilities retain every single group via abilityPairsForChannel.
+	var ch model.Channel
+	require.NoError(t, db.First(&ch, res.ManagedChannelID).Error)
+	assert.LessOrEqual(t, len(ch.Group), maxChannelGroupColumnLen)
+	assert.NotEmpty(t, ch.Group)
+
+	var abilities []model.Ability
+	require.NoError(t, db.Where("channel_id = ?", res.ManagedChannelID).Find(&abilities).Error)
+	require.Len(t, abilities, len(manyGroups))
+	gotGroups := make([]string, 0, len(abilities))
+	for _, a := range abilities {
+		gotGroups = append(gotGroups, a.Group)
+	}
+	assert.ElementsMatch(t, manyGroups, gotGroups)
+
+	// Sub-second multi-node sync: mutate site pricing in DB while keeping the exact same updated_at second.
+	snapBefore := GetSnapshot()
+	fixedTS := snapBefore.ModelsByUpstream[Kling45ModelID].UpdatedAt
+	newPricingJSON := `{"480p":0.0911,"1080p":0.3123}`
+	require.NoError(t, db.Model(&ODHubModel{}).
+		Where("upstream_model = ?", Kling45ModelID).
+		Updates(map[string]any{
+			"site_pricing_json": newPricingJSON,
+			"updated_at":        fixedTS,
+		}).Error)
+
+	assert.True(t, syncCacheOnce(db), "syncCacheOnce must detect content changes even within the same Unix second")
+	assert.InDelta(t, 0.3123, GetSnapshot().ModelsByUpstream[Kling45ModelID].GetSitePricing()["1080p"], 1e-9)
+	assert.False(t, syncCacheOnce(db), "second syncCacheOnce with no DB change should be a no-op")
+}

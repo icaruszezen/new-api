@@ -15,9 +15,27 @@ import (
 )
 
 const (
-	CreditsPerUSD        = 10000.0
-	defaultClientTimeout = 45 * time.Second
+	CreditsPerUSD           = 10000.0
+	defaultClientTimeout    = 45 * time.Second
+	defaultUploadPutTimeout = 120 * time.Second
 )
+
+type upstreamHTTPError struct {
+	Op         string
+	StatusCode int
+	Body       string
+}
+
+func (e *upstreamHTTPError) Error() string {
+	return fmt.Sprintf("%s HTTP %d: %s", e.Op, e.StatusCode, e.Body)
+}
+
+func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, d)
+}
 
 // Client talks to the OpenDesign Cloud Media API (amr-link.open-design.ai).
 type Client struct {
@@ -90,6 +108,9 @@ type upstreamModelsResponse struct {
 
 // ListMediaModels calls GET /api/v1/media/models?include_all=true.
 func (c *Client) ListMediaModels(ctx context.Context, apiKey string, includeAll bool) ([]UpstreamMediaModel, int, error) {
+	ctx, cancel := withDefaultTimeout(ctx, defaultClientTimeout)
+	defer cancel()
+
 	path := "/api/v1/media/models"
 	if includeAll {
 		path += "?include_all=true"
@@ -124,6 +145,9 @@ func (c *Client) ListMediaModels(ctx context.Context, apiKey string, includeAll 
 
 // GetModelSchema calls GET /api/v1/media/models/{model}/schema.
 func (c *Client) GetModelSchema(ctx context.Context, apiKey, modelID string) (map[string]any, error) {
+	ctx, cancel := withDefaultTimeout(ctx, defaultClientTimeout)
+	defer cancel()
+
 	path := "/api/v1/media/models/" + url.PathEscape(strings.TrimSpace(modelID)) + "/schema"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint(path), nil)
 	if err != nil {
@@ -211,6 +235,9 @@ func (r *UpstreamEstimateResponse) ResolvedUSD() float64 {
 
 // EstimatePricing calls POST /api/v1/media/pricing/estimate.
 func (c *Client) EstimatePricing(ctx context.Context, apiKey string, payload map[string]any) (*UpstreamEstimateResponse, error) {
+	ctx, cancel := withDefaultTimeout(ctx, defaultClientTimeout)
+	defer cancel()
+
 	reqBytes, err := common.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -254,6 +281,9 @@ type UploadInitResponse struct {
 
 // InitUpload executes Step 1 of the OpenDesign 3-step media upload flow.
 func (c *Client) InitUpload(ctx context.Context, apiKey, mimeType string, sizeBytes int64) (*UploadInitResponse, error) {
+	ctx, cancel := withDefaultTimeout(ctx, defaultClientTimeout)
+	defer cancel()
+
 	payload := map[string]any{
 		"mime_type":  mimeType,
 		"size_bytes": sizeBytes,
@@ -281,7 +311,7 @@ func (c *Client) InitUpload(ctx context.Context, apiKey, mimeType string, sizeBy
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		return nil, fmt.Errorf("upload init HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+		return nil, &upstreamHTTPError{Op: "upload init", StatusCode: resp.StatusCode, Body: truncateErrorBody(body)}
 	}
 
 	var parsed UploadInitResponse
@@ -297,6 +327,9 @@ func (c *Client) InitUpload(ctx context.Context, apiKey, mimeType string, sizeBy
 // UploadToSignedURL executes Step 2: PUT binary data to the presigned S3 URL.
 // It explicitly omits any Authorization header so S3 signature validation succeeds.
 func (c *Client) UploadToSignedURL(ctx context.Context, uploadURL string, uploadHeaders map[string]string, mimeType string, data []byte) error {
+	ctx, cancel := withDefaultTimeout(ctx, defaultUploadPutTimeout)
+	defer cancel()
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodPut, uploadURL, bytes.NewReader(data))
 	if err != nil {
 		return err
@@ -326,7 +359,7 @@ func (c *Client) UploadToSignedURL(ctx context.Context, uploadURL string, upload
 
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("upload PUT HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+		return &upstreamHTTPError{Op: "upload PUT", StatusCode: resp.StatusCode, Body: truncateErrorBody(body)}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil
@@ -334,6 +367,9 @@ func (c *Client) UploadToSignedURL(ctx context.Context, uploadURL string, upload
 
 // CommitUpload executes Step 3: POST /api/v1/media/uploads/{assetID}/commit.
 func (c *Client) CommitUpload(ctx context.Context, apiKey, assetID string) error {
+	ctx, cancel := withDefaultTimeout(ctx, defaultClientTimeout)
+	defer cancel()
+
 	path := "/api/v1/media/uploads/" + url.PathEscape(strings.TrimSpace(assetID)) + "/commit"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(path), bytes.NewReader([]byte("{}")))
 	if err != nil {
@@ -351,7 +387,7 @@ func (c *Client) CommitUpload(ctx context.Context, apiKey, assetID string) error
 
 	if resp.StatusCode/100 != 2 {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("upload commit HTTP %d: %s", resp.StatusCode, truncateErrorBody(body))
+		return &upstreamHTTPError{Op: "upload commit", StatusCode: resp.StatusCode, Body: truncateErrorBody(body)}
 	}
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 	return nil

@@ -740,3 +740,153 @@ func TestBuildOverviewStatsHistoricalAndReversedDateRange(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 1, stats2.TotalTasks)
 }
+
+func TestPartialModelAndConfigUpdatesPreserveDriftPricingAndKeys(t *testing.T) {
+	db := openODHubTestDB(t)
+
+	cfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.APIKeys = "sk-amr-key-1\nsk-amr-key-2"
+	require.NoError(t, SaveConfig(db, cfg))
+
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetGroups([]string{"default"})
+	m.SetSitePricing(map[string]float64{"480p": 0.08, "1080p": 0.28})
+	m.HasPriceDrift = true
+	m.SetPriceDrift(map[string]PriceDriftEntry{"1080p": {OldUSD: 0.20, NewUSD: 0.25, Pct: 25.0}})
+	require.NoError(t, SaveModel(db, m))
+
+	router := gin.New()
+	od := router.Group("/api/od-hub")
+	od.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleRootUser)
+		c.Next()
+	})
+	od.PUT("/config", handleUpdateConfig)
+	od.PUT("/models/:upstream_model", handleUpdateModel)
+
+	// 1. Updating only routing/groups on a model must NOT clear an existing price drift warning or site pricing.
+	routeOnlyBody, _ := common.Marshal(map[string]any{
+		"public_model": "kling-4.5-alias",
+		"enabled":      true,
+		"groups":       []string{"default", "vip"},
+	})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/od-hub/models/"+Kling45ModelID, bytes.NewReader(routeOnlyBody))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"success":true`)
+
+	afterRoute, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	assert.Equal(t, "kling-4.5-alias", afterRoute.PublicModel)
+	assert.Equal(t, []string{"default", "vip"}, afterRoute.GetGroups())
+	assert.True(t, afterRoute.HasPriceDrift, "routing-only model update must preserve unacknowledged price drift")
+	assert.InDelta(t, 0.28, afterRoute.GetSitePricing()["1080p"], 1e-9)
+
+	// 2. Updating only site_pricing must preserve public_model, groups, and enabled, and acknowledge drift.
+	priceOnlyBody, _ := common.Marshal(map[string]any{
+		"billing_mode":      "manual",
+		"markup_multiplier": 1.3,
+		"site_pricing":      map[string]float64{"480p": 0.09, "1080p": 0.30},
+	})
+	w = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPut, "/api/od-hub/models/"+Kling45ModelID, bytes.NewReader(priceOnlyBody))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"success":true`)
+
+	afterPrice, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	assert.Equal(t, "kling-4.5-alias", afterPrice.PublicModel)
+	assert.Equal(t, []string{"default", "vip"}, afterPrice.GetGroups())
+	assert.True(t, afterPrice.Enabled)
+	assert.False(t, afterPrice.HasPriceDrift, "saving site_pricing should acknowledge price drift")
+	assert.InDelta(t, 0.30, afterPrice.GetSitePricing()["1080p"], 1e-9)
+
+	// 3. Base URL with query string or fragment is rejected.
+	for _, badURL := range []string{
+		"https://amr-link.open-design.ai?foo=bar",
+		"https://amr-link.open-design.ai#frag",
+	} {
+		body, _ := common.Marshal(map[string]any{"base_url": badURL})
+		rw := httptest.NewRecorder()
+		r := httptest.NewRequest(http.MethodPut, "/api/od-hub/config", bytes.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		router.ServeHTTP(rw, r)
+		require.Equal(t, http.StatusOK, rw.Code)
+		assert.Contains(t, rw.Body.String(), `"success":false`)
+	}
+}
+
+func TestWaiverAppliedZeroUpstreamCostInSimulateAndOverview(t *testing.T) {
+	db := openODHubTestDB(t)
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+
+	cfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.APIKeys = "sk-amr-waiver-key"
+	require.NoError(t, SaveConfig(db, cfg))
+
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetGroups([]string{"default"})
+	m.SetSitePricing(map[string]float64{"480p": 0.05, "1080p": 0.20})
+	m.SetUpstreamPricing(map[string]UpstreamSpecPrice{
+		"480p":  {SpecKey: "480p", USD: 0, Credits: 0, WaiverApplied: true},
+		"1080p": {SpecKey: "1080p", USD: 0, Credits: 0, WaiverApplied: true},
+	})
+	require.NoError(t, SaveModel(db, m))
+
+	syncRes, err := SyncManagedResources(db)
+	require.NoError(t, err)
+
+	// SimulatePricing must treat plan-waived $0 upstream as $0 cost (100% margin), not fallback $0.2198/s.
+	sim, err := SimulatePricing(db, PriceSimulateRequest{
+		UpstreamModel: Kling45ModelID,
+		Resolution:    "1080p",
+		Duration:      10,
+		Group:         "default",
+	})
+	require.NoError(t, err)
+	assert.InDelta(t, 0.0, sim.UpstreamUnitUSD, 1e-9)
+	assert.InDelta(t, 0.0, sim.UpstreamCostUSD, 1e-9)
+	assert.InDelta(t, 2.0, sim.SiteChargeUSD, 1e-6)
+	assert.InDelta(t, 2.0, sim.ProfitUSD, 1e-6)
+	assert.InDelta(t, 100.0, sim.ProfitMarginPct, 1e-6)
+
+	// BuildOverviewStats must also estimate $0 upstream cost for waived specs.
+	now := common.GetTimestamp()
+	require.NoError(t, db.Create(&model.Task{
+		TaskID:     "task_waived_1",
+		ChannelId:  syncRes.ManagedChannelID,
+		Status:     model.TaskStatusSuccess,
+		Quota:      1_000_000, // $2.00
+		SubmitTime: now - 30,
+		FinishTime: now - 10,
+		Properties: model.Properties{OriginModelName: Kling45ModelID, UpstreamModelName: Kling45ModelID},
+		PrivateData: model.TaskPrivateData{
+			BillingContext: &model.TaskBillingContext{
+				BillingSpec: "1080p",
+				OtherRatios: map[string]float64{"seconds": 10, "resolution": 1.0},
+			},
+		},
+	}).Error)
+
+	stats, err := BuildOverviewStats(db, now-3600, now+60)
+	require.NoError(t, err)
+	assert.InDelta(t, 0.0, stats.EstimatedUpstreamCost, 1e-9)
+	assert.InDelta(t, 0.0, stats.MonthEstimatedCostUSD, 1e-9)
+	assert.InDelta(t, 2.0, stats.EstimatedProfitUSD, 1e-6)
+}

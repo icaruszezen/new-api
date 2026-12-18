@@ -10,6 +10,8 @@ import (
 // seeds built-in profiles, wires low-intrusion model hooks, and warms the cache.
 func Init(db *gorm.DB) error {
 	setDB(db)
+	model.RegisterChannelAbilityPairsHook(abilityPairsForChannel)
+	model.RegisterProtectedChannelIDsHook(protectedManagedChannelIDs)
 	if err := AutoMigrate(db); err != nil {
 		return err
 	}
@@ -19,7 +21,5 @@ func Init(db *gorm.DB) error {
 	if err := SeedBuiltInProfiles(db); err != nil {
 		return err
 	}
-	model.RegisterChannelAbilityPairsHook(abilityPairsForChannel)
-	model.RegisterProtectedChannelIDsHook(protectedManagedChannelIDs)
 	return ReloadCacheWithDB(db)
 }

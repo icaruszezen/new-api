@@ -128,6 +128,7 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 		})
 		s3PutAuthHeaders  []string
 		contentAuthHeader string
+		uploadInitHook    func(authHeader string) (int, string)
 		fakeMP4           = []byte("\x00\x00\x00\x18ftypmp42opendesign-e2e-mp4")
 	)
 
@@ -135,6 +136,17 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 	upstream = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/media/uploads":
+			mu.Lock()
+			hook := uploadInitHook
+			mu.Unlock()
+			if hook != nil {
+				if code, body := hook(r.Header.Get("Authorization")); code > 0 {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(code)
+					_, _ = w.Write([]byte(body))
+					return
+				}
+			}
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"asset_id":"ast_e2e_1","upload_url":"` + upstream.URL + `/s3/put-1","upload_headers":{"Content-Type":"image/png","Authorization":"must-be-stripped"}}`))
 		case r.Method == http.MethodPut && r.URL.Path == "/s3/put-1":
@@ -554,5 +566,85 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 		assert.InDelta(t, 0.32, stats.TotalRevenueUSD, 1e-6)           // 160,000 / 500,000
 		assert.InDelta(t, 0.0588*5, stats.EstimatedUpstreamCost, 1e-6) // 480p * 5s
 		require.NotEmpty(t, stats.Breakdown)
+	})
+
+	// -------------------------------------------------------------------------
+	// 7. Multi-key upload rotation: key returning 401 on Step 1 InitUpload rotates
+	//    to the healthy key; upstream 400 fails immediately without retrying and refunds quota.
+	// -------------------------------------------------------------------------
+	t.Run("Step 1 InitUpload 401 rotates to healthy key in multi-key pool and 400 stops without retry", func(t *testing.T) {
+		prevRetry := common.RetryTimes
+		common.RetryTimes = 2
+		t.Cleanup(func() {
+			common.RetryTimes = prevRetry
+			mu.Lock()
+			uploadInitHook = nil
+			mu.Unlock()
+		})
+
+		var triedAuths []string
+		mu.Lock()
+		uploadInitHook = func(authHeader string) (int, string) {
+			triedAuths = append(triedAuths, authHeader)
+			if len(triedAuths) == 1 {
+				return http.StatusUnauthorized, `{"error":"invalid api key"}`
+			}
+			return 0, ""
+		}
+		mu.Unlock()
+
+		// Arm wallet reminder latch before submit so background goroutine settles cleanly.
+		_, _ = model.ClaimWalletQuotaReminder(vipUser.Id, true)
+		pngDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(tinyPNGBytes())
+		rotReq := httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(`{"model":"kling-4.5","prompt":"rotate on upload 401","seconds":"3","images":["`+pngDataURI+`"]}`))
+		rotReq.Header.Set("Content-Type", "application/json")
+		rotReq.Header.Set("Authorization", "Bearer sk-"+vipToken.Key)
+		rw := httptest.NewRecorder()
+		engine.ServeHTTP(rw, rotReq)
+		require.Equal(t, http.StatusOK, rw.Code, rw.Body.String())
+
+		require.Eventually(t, func() bool {
+			rearmed, _ := model.ClaimWalletQuotaReminder(vipUser.Id, true)
+			if rearmed {
+				_ = model.ClearWalletQuotaReminder(vipUser.Id)
+				return true
+			}
+			return false
+		}, time.Second, time.Millisecond)
+
+		mu.Lock()
+		require.Len(t, triedAuths, 2, "must fail first key with 401 and rotate to second key")
+		assert.NotEqual(t, triedAuths[0], triedAuths[1], "retry must pick a different key from the multi-key pool")
+		expectedGoodKey := strings.TrimPrefix(triedAuths[1], "Bearer ")
+		mu.Unlock()
+
+		var rotResp struct {
+			ID string `json:"id"`
+		}
+		require.NoError(t, common.Unmarshal(rw.Body.Bytes(), &rotResp))
+		var rotTask model.Task
+		require.NoError(t, db.Where("task_id = ?", rotResp.ID).First(&rotTask).Error)
+		assert.Equal(t, expectedGoodKey, rotTask.PrivateData.Key, "healthy rotated key must be persisted on task")
+
+		// Upstream 400 on InitUpload must fail fast without retrying across keys and refund quota.
+		var bad400Attempts atomic.Int32
+		mu.Lock()
+		uploadInitHook = func(string) (int, string) {
+			bad400Attempts.Add(1)
+			return http.StatusBadRequest, `{"error":"unsupported image aspect ratio"}`
+		}
+		mu.Unlock()
+
+		quotaBefore400 := getUserQuota(vipUser.Id)
+		badReq := httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(`{"model":"kling-4.5","prompt":"bad aspect","seconds":"3","images":["`+pngDataURI+`"]}`))
+		badReq.Header.Set("Content-Type", "application/json")
+		badReq.Header.Set("Authorization", "Bearer sk-"+vipToken.Key)
+		bw := httptest.NewRecorder()
+		engine.ServeHTTP(bw, badReq)
+		assert.Equal(t, http.StatusBadRequest, bw.Code, bw.Body.String())
+		assert.Equal(t, int32(1), bad400Attempts.Load(), "upstream 400 on InitUpload must not retry across keys")
+		require.Eventually(t, func() bool {
+			return getUserQuota(vipUser.Id) == quotaBefore400
+		}, time.Second, time.Millisecond, "failed upload must refund pre-consumed quota")
 	})
 }

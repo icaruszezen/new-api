@@ -423,6 +423,10 @@ func SeedBuiltInProfiles(db *gorm.DB) error {
 		m.SetSitePricing(p.DefaultSitePricing())
 		m.SetCapabilities(p.DefaultCapabilities())
 		if err := db.Create(&m).Error; err != nil {
+			// Handle concurrent startup race across multi-node replicas gracefully.
+			if retryErr := db.Where("upstream_model = ?", p.UpstreamModelID()).First(&existing).Error; retryErr == nil {
+				continue
+			}
 			return err
 		}
 	}

@@ -112,7 +112,7 @@ func ReloadCacheWithDB(db *gorm.DB) error {
 	return nil
 }
 
-// SyncCacheLoop periodically checks whether DB timestamps changed on another node
+// SyncCacheLoop periodically checks whether DB state changed on another node
 // and reloads the in-memory snapshot if needed.
 func SyncCacheLoop(frequencySeconds int) {
 	if frequencySeconds <= 0 {
@@ -121,23 +121,54 @@ func SyncCacheLoop(frequencySeconds int) {
 	ticker := time.NewTicker(time.Duration(frequencySeconds) * time.Second)
 	defer ticker.Stop()
 	for range ticker.C {
-		db := getDB()
-		if db == nil {
-			continue
-		}
-		ver, err := GetCacheVersion(db)
-		if err != nil {
-			common.SysLog("odhub: failed to check cache version: " + err.Error())
-			continue
-		}
-		if ver != GetSnapshot().Version {
-			if err := ReloadCacheWithDB(db); err != nil {
-				common.SysError("odhub: failed to reload cache: " + err.Error())
-			} else if common.MemoryCacheEnabled && model.DB != nil {
-				model.InitChannelCache()
+		syncCacheOnce(getDB())
+	}
+}
+
+func syncCacheOnce(db *gorm.DB) bool {
+	if db == nil {
+		return false
+	}
+	cfg, err := GetOrCreateConfig(db)
+	if err != nil {
+		common.SysLog("odhub: failed to reload config during sync: " + err.Error())
+		return false
+	}
+	models, err := ListModels(db)
+	if err != nil {
+		common.SysLog("odhub: failed to reload models during sync: " + err.Error())
+		return false
+	}
+	next := buildSnapshot(cfg, models)
+	if snapshotsEqual(GetSnapshot(), next) {
+		return false
+	}
+	setSnapshot(next)
+	if common.MemoryCacheEnabled && model.DB != nil {
+		model.InitChannelCache()
+	}
+	return true
+}
+
+func snapshotsEqual(a, b *Snapshot) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	if a.Config != b.Config || len(a.Models) != len(b.Models) {
+		return false
+	}
+	for i := range a.Models {
+		if a.Models[i] == nil || b.Models[i] == nil {
+			if a.Models[i] != b.Models[i] {
+				return false
 			}
+			continue
+		}
+		if *a.Models[i] != *b.Models[i] {
+			return false
 		}
 	}
+	return true
 }
 
 // GetCachedModelByPublicOrUpstream resolves a public model alias or upstream ID from cache,
@@ -237,12 +268,8 @@ func abilityPairsForChannel(channel *model.Channel) ([]model.AbilityPair, bool) 
 		return nil, false
 	}
 	snap := GetSnapshot()
-	var isManaged bool
-	if snap.ManagedChannelID > 0 {
-		isManaged = channel.Id == snap.ManagedChannelID
-	} else {
-		isManaged = strings.TrimSpace(channel.GetTag()) == ManagedChannelTag
-	}
+	isManaged := (snap.ManagedChannelID > 0 && channel.Id == snap.ManagedChannelID) ||
+		strings.TrimSpace(channel.GetTag()) == ManagedChannelTag
 	if !isManaged {
 		return nil, false
 	}

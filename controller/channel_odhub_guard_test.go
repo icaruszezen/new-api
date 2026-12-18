@@ -370,4 +370,57 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 	require.Equal(t, http.StatusOK, w2.Code)
 	assert.Equal(t, "Bearer sk-fallback-first", receivedAuth)
 	assert.Equal(t, "/api/v1/media/videos/tasks/vwt_upstream_fallback/content", receivedPath)
+
+	// 302 redirect to a presigned CDN/S3 URL must follow cleanly and strip Authorization header.
+	var cdnAuth string
+	cdnServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cdnAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "video/mp4")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(fakeMP4)
+	}))
+	defer cdnServer.Close()
+
+	var apiAuthOnRedirect string
+	redirectAPI := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		apiAuthOnRedirect = r.Header.Get("Authorization")
+		http.Redirect(w, r, cdnServer.URL+"/signed/video.mp4?X-Amz-Signature=deadbeef", http.StatusFound)
+	}))
+	defer redirectAPI.Close()
+
+	redirectBase := redirectAPI.URL
+	redirectCh := model.Channel{
+		Type:    constant.ChannelTypeOpenDesign,
+		Name:    odhub.ManagedChannelName + "-redir",
+		Key:     "sk-key-redir",
+		BaseURL: &redirectBase,
+		Status:  common.ChannelStatusEnabled,
+		Models:  odhub.Kling45ModelID,
+		Group:   "default",
+	}
+	require.NoError(t, db.Create(&redirectCh).Error)
+	redirectTask := model.Task{
+		TaskID:    "task_od_proxy_redirect",
+		UserId:    7,
+		ChannelId: redirectCh.Id,
+		Status:    model.TaskStatusSuccess,
+		PrivateData: model.TaskPrivateData{
+			Key:            "sk-key-redir",
+			UpstreamTaskID: "vwt_upstream_redir",
+		},
+	}
+	require.NoError(t, db.Create(&redirectTask).Error)
+
+	w3 := httptest.NewRecorder()
+	c3, _ := gin.CreateTestContext(w3)
+	c3.Set("id", 7)
+	c3.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_redirect"}}
+	c3.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_redirect/content", nil)
+
+	VideoProxy(c3)
+
+	require.Equal(t, http.StatusOK, w3.Code)
+	assert.Equal(t, "Bearer sk-key-redir", apiAuthOnRedirect)
+	assert.Empty(t, cdnAuth, "Authorization header must be stripped when OpenDesign /content 302-redirects to presigned CDN/S3 URL")
+	assert.Equal(t, fakeMP4, w3.Body.Bytes())
 }

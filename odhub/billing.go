@@ -53,6 +53,10 @@ func RefreshUpstreamCatalog(ctx context.Context, db *gorm.DB, clientOverride *Cl
 	activeKey := keys[0]
 	var listErr error
 	for _, k := range keys {
+		if ctx.Err() != nil {
+			listErr = ctx.Err()
+			break
+		}
 		upstreamModels, _, listErr = client.ListMediaModels(ctx, k, true)
 		if listErr == nil {
 			activeKey = k
@@ -272,6 +276,10 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 			var est *UpstreamEstimateResponse
 			var estErr error
 			for _, k := range keys {
+				if ctx.Err() != nil {
+					estErr = ctx.Err()
+					break
+				}
 				est, estErr = client.EstimatePricing(ctx, k, spec.Payload)
 				if estErr == nil {
 					break
@@ -509,7 +517,7 @@ func SimulatePricing(db *gorm.DB, req PriceSimulateRequest) (*PriceSimulateRespo
 
 	upstreamPricing := working.GetUpstreamPricing()
 	upstreamUnitUSD := 0.0
-	if upSpec, ok := upstreamPricing[normReq.Resolution]; ok && upSpec.USD > 0 {
+	if upSpec, ok := upstreamPricing[normReq.Resolution]; ok && (upSpec.USD > 0 || upSpec.WaiverApplied) {
 		upstreamUnitUSD = upSpec.USD
 	} else {
 		upstreamUnitUSD = profile.DefaultSitePricing()[normReq.Resolution]
@@ -858,18 +866,14 @@ func inferTaskSpec(t *model.Task) (resolution string, seconds int) {
 }
 
 func estimateTaskUpstreamCost(up map[string]UpstreamSpecPrice, resolution string, seconds int) float64 {
-	unitUSD := 0.0
 	if len(up) > 0 {
-		if spec, ok := up[resolution]; ok && spec.USD > 0 {
-			unitUSD = spec.USD
+		if spec, ok := up[resolution]; ok && (spec.USD > 0 || spec.WaiverApplied) {
+			return spec.USD * float64(seconds)
 		}
 	}
-	if unitUSD <= 0 {
-		if resolution == "480p" {
-			unitUSD = Kling45Default480pUSD
-		} else {
-			unitUSD = Kling45Default1080pUSD
-		}
+	unitUSD := Kling45Default1080pUSD
+	if resolution == "480p" {
+		unitUSD = Kling45Default480pUSD
 	}
 	return unitUSD * float64(seconds)
 }

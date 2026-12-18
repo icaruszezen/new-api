@@ -3,6 +3,7 @@ package odhub
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -88,13 +89,13 @@ func ResolveAndUploadImages(ctx context.Context, client *Client, apiKey string, 
 
 		initResp, err := client.InitUpload(ctx, apiKey, detectedMIME, int64(len(data)))
 		if err != nil {
-			return nil, service.TaskErrorWrapper(fmt.Errorf("opendesign upload init failed: %w", err), "upload_init_failed", http.StatusBadGateway)
+			return nil, wrapUploadStepError(err, "upload_init_failed", "upload init")
 		}
 		if err := client.UploadToSignedURL(ctx, initResp.UploadURL, initResp.UploadHeaders, detectedMIME, data); err != nil {
-			return nil, service.TaskErrorWrapper(fmt.Errorf("opendesign upload put failed: %w", err), "upload_put_failed", http.StatusBadGateway)
+			return nil, wrapUploadStepError(err, "upload_put_failed", "upload put")
 		}
 		if err := client.CommitUpload(ctx, apiKey, initResp.AssetID); err != nil {
-			return nil, service.TaskErrorWrapper(fmt.Errorf("opendesign upload commit failed: %w", err), "upload_commit_failed", http.StatusBadGateway)
+			return nil, wrapUploadStepError(err, "upload_commit_failed", "upload commit")
 		}
 
 		uploaded = append(uploaded, UploadedAsset{
@@ -103,6 +104,19 @@ func ResolveAndUploadImages(ctx context.Context, client *Client, apiKey string, 
 		})
 	}
 	return uploaded, nil
+}
+
+func wrapUploadStepError(err error, code, step string) *dto.TaskError {
+	statusCode := http.StatusBadGateway
+	upstreamStatus := 0
+	var httpErr *upstreamHTTPError
+	if errors.As(err, &httpErr) && httpErr != nil && httpErr.StatusCode >= 400 && httpErr.StatusCode < 600 {
+		statusCode = httpErr.StatusCode
+		upstreamStatus = httpErr.StatusCode
+	}
+	taskErr := service.TaskErrorWrapper(fmt.Errorf("opendesign %s failed: %w", step, err), code, statusCode)
+	taskErr.UpstreamStatusCode = upstreamStatus
+	return taskErr
 }
 
 func loadImageBytes(img InputImage) ([]byte, *dto.TaskError) {

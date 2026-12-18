@@ -141,6 +141,31 @@ func VideoProxy(c *gin.Context) {
 		}
 		videoURL = fmt.Sprintf("%s/api/v1/media/videos/tasks/%s/content", odBaseURL, url.PathEscape(upstreamTaskID))
 		req.Header.Set("Authorization", "Bearer "+apiKey)
+		// OpenDesign /content may 302-redirect to a presigned CDN/S3 URL (potentially
+		// on a subdomain). Strip Authorization on any host/scheme change or signed URL
+		// redirect while preserving the underlying client's SSRF redirect checks.
+		clientCopy := *client
+		baseCheckRedirect := client.CheckRedirect
+		clientCopy.CheckRedirect = func(redirectReq *http.Request, via []*http.Request) error {
+			if baseCheckRedirect != nil {
+				if err := baseCheckRedirect(redirectReq, via); err != nil {
+					return err
+				}
+			} else if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if len(via) > 0 && via[0].URL != nil && redirectReq.URL != nil {
+				q := redirectReq.URL.Query()
+				hasPresignedSig := q.Has("X-Amz-Signature") || q.Has("X-Amz-Credential") || q.Has("Signature")
+				if !strings.EqualFold(redirectReq.URL.Host, via[0].URL.Host) ||
+					!strings.EqualFold(redirectReq.URL.Scheme, via[0].URL.Scheme) ||
+					hasPresignedSig {
+					redirectReq.Header.Del("Authorization")
+				}
+			}
+			return nil
+		}
+		client = &clientCopy
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
 		videoURL = task.GetResultURL()

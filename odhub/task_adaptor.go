@@ -20,6 +20,7 @@ import (
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
@@ -262,7 +263,23 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		var taskErr *taskdto.TaskError
 		uploaded, taskErr = ResolveAndUploadImages(c.Request.Context(), client, a.apiKey, normReq.Images)
 		if taskErr != nil {
-			return nil, fmt.Errorf("%s: %s", taskErr.Code, taskErr.Message)
+			statusCode := taskErr.StatusCode
+			if statusCode <= 0 {
+				statusCode = http.StatusBadGateway
+			}
+			opts := make([]types.NewAPIErrorOptions, 0, 2)
+			if taskErr.UpstreamStatusCode > 0 {
+				opts = append(opts, types.ErrOptionWithUpstreamStatusCode(taskErr.UpstreamStatusCode))
+			}
+			if taskErr.LocalError {
+				opts = append(opts, types.ErrOptionWithSkipRetry())
+			}
+			return nil, types.NewErrorWithStatusCode(
+				fmt.Errorf("%s: %s", taskErr.Code, taskErr.Message),
+				types.ErrorCode(taskErr.Code),
+				statusCode,
+				opts...,
+			)
 		}
 	}
 
@@ -436,10 +453,14 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, erro
 	if originTask.Status == model.TaskStatusFailure {
 		msg := originTask.PublicFailReason()
 		if msg == "" {
+			publicData := originTask.PublicData()
 			var parsed upstreamTaskStatusResponse
-			if len(originTask.Data) > 0 && common.Unmarshal(originTask.Data, &parsed) == nil {
-				msg = extractUpstreamErrorMessage(parsed.Error, parsed.Message, "task failed")
+			if len(publicData) > 0 && common.Unmarshal(publicData, &parsed) == nil {
+				msg = common.PublicErrorText(extractUpstreamErrorMessage(parsed.Error, parsed.Message, "task failed"))
 			}
+		}
+		if msg == "" {
+			msg = "task failed"
 		}
 		ov.Error = &dto.OpenAIVideoError{
 			Message: msg,
@@ -633,24 +654,60 @@ func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *ta
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid JSON request body: %w", err), "invalid_json", http.StatusBadRequest)
 	}
 
+	modelVal, taskErr := optionalStringField(rawMap, "model", "invalid_request")
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	if modelVal == "" {
+		modelVal, taskErr = optionalStringField(rawMap, "model_name", "invalid_request")
+		if taskErr != nil {
+			return nil, taskErr
+		}
+	}
+	promptVal, taskErr := optionalStringField(rawMap, "prompt", "invalid_request")
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	resolutionVal, taskErr := optionalStringField(rawMap, "resolution", "invalid_resolution")
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	modeVal, taskErr := optionalStringField(rawMap, "mode", "invalid_request")
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	sizeVal, taskErr := optionalStringField(rawMap, "size", "invalid_request")
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	ratioVal, taskErr := optionalStringField(rawMap, "ratio", "invalid_ratio")
+	if taskErr != nil {
+		return nil, taskErr
+	}
+	if ratioVal == "" {
+		ratioVal, taskErr = optionalStringField(rawMap, "aspect_ratio", "invalid_ratio")
+		if taskErr != nil {
+			return nil, taskErr
+		}
+	}
+
 	input := &UnifiedInput{
-		Model:          stringField(rawMap, "model"),
-		Prompt:         stringField(rawMap, "prompt"),
-		Resolution:     stringField(rawMap, "resolution"),
-		Mode:           stringField(rawMap, "mode"),
-		Size:           stringField(rawMap, "size"),
-		Ratio:          stringField(rawMap, "ratio"),
+		Model:          modelVal,
+		Prompt:         promptVal,
+		Resolution:     resolutionVal,
+		Mode:           modeVal,
+		Size:           sizeVal,
+		Ratio:          ratioVal,
 		IdempotencyKey: idempotencyKey,
-	}
-	if input.Model == "" {
-		input.Model = stringField(rawMap, "model_name")
-	}
-	if input.Ratio == "" {
-		input.Ratio = stringField(rawMap, "aspect_ratio")
 	}
 
 	durVal, hasDurKey := rawMap["duration"]
 	hasDur := hasDurKey && durVal != nil
+	if hasDur {
+		if str, isStr := durVal.(string); isStr && strings.TrimSpace(str) == "" {
+			hasDur = false
+		}
+	}
 	secVal, hasSecKey := rawMap["seconds"]
 	hasSec := hasSecKey && secVal != nil
 	if hasSec {
@@ -712,19 +769,39 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.Task
 		return nil
 	}
 	if input.Resolution == "" {
-		input.Resolution = stringField(meta, "resolution")
+		res, taskErr := optionalStringField(meta, "resolution", "invalid_resolution")
+		if taskErr != nil {
+			return taskErr
+		}
+		input.Resolution = res
 	}
 	if input.Mode == "" {
-		input.Mode = stringField(meta, "mode")
+		mode, taskErr := optionalStringField(meta, "mode", "invalid_request")
+		if taskErr != nil {
+			return taskErr
+		}
+		input.Mode = mode
 	}
 	if input.Size == "" {
-		input.Size = stringField(meta, "size")
+		size, taskErr := optionalStringField(meta, "size", "invalid_request")
+		if taskErr != nil {
+			return taskErr
+		}
+		input.Size = size
 	}
 	if input.Ratio == "" {
-		input.Ratio = stringField(meta, "ratio")
+		ratio, taskErr := optionalStringField(meta, "ratio", "invalid_ratio")
+		if taskErr != nil {
+			return taskErr
+		}
+		input.Ratio = ratio
 	}
 	if input.Ratio == "" {
-		input.Ratio = stringField(meta, "aspect_ratio")
+		ratio, taskErr := optionalStringField(meta, "aspect_ratio", "invalid_ratio")
+		if taskErr != nil {
+			return taskErr
+		}
+		input.Ratio = ratio
 	}
 	metaDurVal, hasMetaDurKey := meta["duration"]
 	hasMetaDur := hasMetaDurKey && metaDurVal != nil
@@ -772,14 +849,17 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.Task
 	}
 
 	// Merge metadata images even when top-level images exist (e.g. top-level image +
-	// metadata.image_tail), skipping exact (source, role) duplicates.
+	// metadata.image_tail), skipping exact (source, role) duplicates against top-level
+	// images while preserving intentional identical loop frames within metadata.images.
 	metaImages := &UnifiedInput{}
 	if taskErr := appendImagesFromMap(metaImages, meta); taskErr != nil {
 		return taskErr
 	}
+	topLevelCount := len(input.Images)
 	for _, mImg := range metaImages.Images {
 		duplicate := false
-		for _, existing := range input.Images {
+		for i := 0; i < topLevelCount; i++ {
+			existing := input.Images[i]
 			if existing.Source == mImg.Source && existing.Role == mImg.Role {
 				duplicate = true
 				break
@@ -793,20 +873,24 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.Task
 }
 
 func appendImagesFromMap(input *UnifiedInput, m map[string]any) *taskdto.TaskError {
-	if ref := stringField(m, "input_reference"); ref != "" {
-		input.Images = append(input.Images, InputImage{Source: ref, Role: "first_frame"})
+	singleFields := []struct {
+		key  string
+		role string
+	}{
+		{"input_reference", "first_frame"},
+		{"first_frame", "first_frame"},
+		{"image", "first_frame"},
+		{"last_frame", "last_frame"},
+		{"image_tail", "last_frame"},
 	}
-	if first := stringField(m, "first_frame"); first != "" {
-		input.Images = append(input.Images, InputImage{Source: first, Role: "first_frame"})
-	}
-	if img := stringField(m, "image"); img != "" {
-		input.Images = append(input.Images, InputImage{Source: img, Role: "first_frame"})
-	}
-	if last := stringField(m, "last_frame"); last != "" {
-		input.Images = append(input.Images, InputImage{Source: last, Role: "last_frame"})
-	}
-	if tail := stringField(m, "image_tail"); tail != "" {
-		input.Images = append(input.Images, InputImage{Source: tail, Role: "last_frame"})
+	for _, f := range singleFields {
+		src, taskErr := optionalStringField(m, f.key, "invalid_images")
+		if taskErr != nil {
+			return taskErr
+		}
+		if src != "" {
+			input.Images = append(input.Images, InputImage{Source: src, Role: f.role})
+		}
 	}
 	if rawList, ok := m["images"]; ok && rawList != nil {
 		arr, okArr := rawList.([]any)
@@ -859,6 +943,22 @@ func appendImagesFromMap(input *UnifiedInput, m map[string]any) *taskdto.TaskErr
 		}
 	}
 	return nil
+}
+
+func optionalStringField(m map[string]any, key, errCode string) (string, *taskdto.TaskError) {
+	v, ok := m[key]
+	if !ok || v == nil {
+		return "", nil
+	}
+	s, ok := v.(string)
+	if !ok {
+		return "", service.TaskErrorWrapperLocal(
+			fmt.Errorf("%s must be a string", key),
+			errCode,
+			http.StatusBadRequest,
+		)
+	}
+	return strings.TrimSpace(s), nil
 }
 
 func stringField(m map[string]any, key string) string {

@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -20,6 +21,8 @@ import (
 )
 
 const maxODChannelWeight uint = 100000
+
+var configMu sync.Mutex
 
 // RegisterAdminRoutes mounts all OpenDesign Hub management endpoints under /api/od-hub.
 func RegisterAdminRoutes(apiRouter *gin.RouterGroup) {
@@ -34,7 +37,7 @@ func RegisterAdminRoutes(apiRouter *gin.RouterGroup) {
 		odRoute.PUT("/models/:upstream_model", middleware.RequirePermission(authz.ChannelWrite), handleUpdateModel)
 		odRoute.POST("/pricing/probe", middleware.RequirePermission(authz.ChannelOperate), handleProbePricing)
 		odRoute.GET("/pricing/snapshots", middleware.RequirePermission(authz.ChannelRead), handleListPriceSnapshots)
-		odRoute.POST("/pricing/simulate", middleware.RequirePermission(authz.ChannelOperate), handleSimulatePricing)
+		odRoute.POST("/pricing/simulate", middleware.RequirePermission(authz.ChannelRead), handleSimulatePricing)
 		odRoute.GET("/overview", middleware.RequirePermission(authz.ChannelRead), handleGetOverview)
 		odRoute.POST("/sync", middleware.RequirePermission(authz.ChannelOperate), handleManualSync)
 	}
@@ -149,14 +152,24 @@ func handleUpdateConfig(c *gin.Context) {
 	}
 
 	db := getDB()
+	configMu.Lock()
+	configLocked := true
+	defer func() {
+		if configLocked {
+			configMu.Unlock()
+		}
+	}()
+
 	cfg, err := GetOrCreateConfig(db)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
+	updates := make(map[string]any)
 	if req.Enabled != nil {
 		cfg.Enabled = *req.Enabled
+		updates["enabled"] = cfg.Enabled
 	}
 
 	sensitiveChanged := false
@@ -176,6 +189,7 @@ func handleUpdateConfig(c *gin.Context) {
 			sensitiveChanged = true
 		}
 		cfg.BaseURL = effectiveBaseURL
+		updates["base_url"] = cfg.BaseURL
 	}
 	if req.Proxy != nil {
 		trimmedProxy := strings.TrimSpace(*req.Proxy)
@@ -193,6 +207,7 @@ func handleUpdateConfig(c *gin.Context) {
 			sensitiveChanged = true
 		}
 		cfg.Proxy = trimmedProxy
+		updates["proxy"] = cfg.Proxy
 	}
 	resetKeyStatuses := req.ResetKeyStatus
 	if req.APIKeys != nil {
@@ -213,6 +228,7 @@ func handleUpdateConfig(c *gin.Context) {
 				// previously auto-disabled keys after fixing/recharging them.
 				resetKeyStatuses = true
 			}
+			updates["api_keys"] = cfg.APIKeys
 		}
 	}
 	if sensitiveChanged && !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
@@ -221,6 +237,7 @@ func handleUpdateConfig(c *gin.Context) {
 	}
 	if req.ChannelPriority != nil {
 		cfg.ChannelPriority = *req.ChannelPriority
+		updates["channel_priority"] = cfg.ChannelPriority
 	}
 	if req.ChannelWeight != nil {
 		if *req.ChannelWeight > maxODChannelWeight {
@@ -231,9 +248,11 @@ func handleUpdateConfig(c *gin.Context) {
 			return
 		}
 		cfg.ChannelWeight = *req.ChannelWeight
+		updates["channel_weight"] = cfg.ChannelWeight
 	}
 	if req.DriftCheckEnabled != nil {
 		cfg.DriftCheckEnabled = *req.DriftCheckEnabled
+		updates["drift_check_enabled"] = cfg.DriftCheckEnabled
 	}
 	if req.DriftCheckIntervalMin != nil {
 		if *req.DriftCheckIntervalMin < MinDriftIntervalMin || *req.DriftCheckIntervalMin > MaxDriftIntervalMin {
@@ -244,6 +263,7 @@ func handleUpdateConfig(c *gin.Context) {
 			return
 		}
 		cfg.DriftCheckIntervalMin = *req.DriftCheckIntervalMin
+		updates["drift_check_interval_min"] = cfg.DriftCheckIntervalMin
 	}
 	if req.DriftThresholdPct != nil {
 		if !isPositiveFinite(*req.DriftThresholdPct) || *req.DriftThresholdPct > 1000 {
@@ -254,27 +274,21 @@ func handleUpdateConfig(c *gin.Context) {
 			return
 		}
 		cfg.DriftThresholdPct = *req.DriftThresholdPct
+		updates["drift_threshold_pct"] = cfg.DriftThresholdPct
 	}
 
-	cfg.Normalize()
-	now := common.GetTimestamp()
-	// Update only editable config fields so concurrent managed_channel_id or
-	// background sync/drift timestamps are never clobbered.
-	if err := db.Model(&ODHubConfig{}).Where("id = ?", SingletonConfigID).Updates(map[string]any{
-		"enabled":                  cfg.Enabled,
-		"base_url":                 cfg.BaseURL,
-		"api_keys":                 cfg.APIKeys,
-		"proxy":                    cfg.Proxy,
-		"channel_priority":         cfg.ChannelPriority,
-		"channel_weight":           cfg.ChannelWeight,
-		"drift_check_enabled":      cfg.DriftCheckEnabled,
-		"drift_check_interval_min": cfg.DriftCheckIntervalMin,
-		"drift_threshold_pct":      cfg.DriftThresholdPct,
-		"updated_at":               now,
-	}).Error; err != nil {
-		common.ApiError(c, err)
-		return
+	// Update only fields explicitly provided in this request so concurrent partial
+	// updates (such as reset_key_status or key append) and background sync/drift
+	// timestamps are never clobbered.
+	if len(updates) > 0 {
+		updates["updated_at"] = common.GetTimestamp()
+		if err := db.Model(&ODHubConfig{}).Where("id = ?", SingletonConfigID).Updates(updates).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
+	configLocked = false
+	configMu.Unlock()
 
 	syncResult, err := SyncManagedResourcesWithOptions(db, resetKeyStatuses)
 	if err != nil {
@@ -549,6 +563,14 @@ func handleUpdateModel(c *gin.Context) {
 	}
 
 	db := getDB()
+	configMu.Lock()
+	configLocked := true
+	defer func() {
+		if configLocked {
+			configMu.Unlock()
+		}
+	}()
+
 	m, err := GetModelByUpstream(db, upstreamModel)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "未找到模型: " + upstreamModel})
@@ -560,6 +582,7 @@ func handleUpdateModel(c *gin.Context) {
 		return
 	}
 
+	modelUpdates := make(map[string]any)
 	if req.PublicModel != nil {
 		pub := strings.TrimSpace(*req.PublicModel)
 		if pub == "" {
@@ -575,9 +598,11 @@ func handleUpdateModel(c *gin.Context) {
 			return
 		}
 		m.PublicModel = pub
+		modelUpdates["public_model"] = pub
 	}
 	if req.Enabled != nil {
 		m.Enabled = *req.Enabled
+		modelUpdates["enabled"] = m.Enabled
 	}
 	if req.Groups != nil {
 		cleaned := normalizeStringSlice(req.Groups)
@@ -592,13 +617,14 @@ func handleUpdateModel(c *gin.Context) {
 			}
 		}
 		m.SetGroups(cleaned)
+		modelUpdates["groups_json"] = m.GroupsJSON
 	}
 	if m.Enabled && len(m.GetGroups()) == 0 {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "启用模型时至少需要选择一个站内分组"})
 		return
 	}
 
-	// Ensure no public_model collision among enabled OD models.
+	// Ensure no public_model collision among enabled OD models (serialized under configMu).
 	if m.Enabled {
 		allModels, err := ListModels(db)
 		if err != nil {
@@ -623,6 +649,7 @@ func handleUpdateModel(c *gin.Context) {
 			return
 		}
 		m.BillingMode = bm
+		modelUpdates["billing_mode"] = bm
 	}
 	if req.MarkupMultiplier != nil {
 		if !isPositiveFinite(*req.MarkupMultiplier) || *req.MarkupMultiplier > 1000 {
@@ -630,6 +657,7 @@ func handleUpdateModel(c *gin.Context) {
 			return
 		}
 		m.MarkupMultiplier = *req.MarkupMultiplier
+		modelUpdates["markup_multiplier"] = m.MarkupMultiplier
 	}
 	if req.SitePricing != nil {
 		validated := make(map[string]float64, len(req.SitePricing))
@@ -659,43 +687,34 @@ func handleUpdateModel(c *gin.Context) {
 			}
 		}
 		m.SetSitePricing(validated)
+		modelUpdates["site_pricing_json"] = m.SitePricingJSON
 		// Saving updated site pricing acknowledges any prior upstream drift warning.
-		m.HasPriceDrift = false
-		m.PriceDriftSummary = ""
+		modelUpdates["has_price_drift"] = false
+		modelUpdates["price_drift_summary"] = ""
 	}
 	if req.ClearPriceDrift {
-		m.HasPriceDrift = false
-		m.PriceDriftSummary = ""
+		modelUpdates["has_price_drift"] = false
+		modelUpdates["price_drift_summary"] = ""
 	}
 
 	m.AdapterSupported = IsProfileSupported(m.UpstreamModel)
 	if !m.AdapterSupported {
-		m.Enabled = false
+		modelUpdates["adapter_supported"] = false
+		modelUpdates["enabled"] = false
 	}
-	if m.BillingMode != BillingModeManual && m.BillingMode != BillingModeMarkup {
-		m.BillingMode = BillingModeMarkup
+
+	// Update only fields present in this request so concurrent partial edits
+	// (e.g. Tab 2 routing vs Tab 3 pricing) and background price drift alerts
+	// or upstream catalog refreshes are never clobbered.
+	if len(modelUpdates) > 0 {
+		modelUpdates["updated_at"] = common.GetTimestamp()
+		if err := db.Model(&ODHubModel{}).Where("id = ?", m.ID).Updates(modelUpdates).Error; err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
-	if !isPositiveFinite(m.MarkupMultiplier) {
-		m.MarkupMultiplier = DefaultMarkupMultiplier
-	}
-	// Update only admin-editable model fields so concurrent upstream catalog
-	// refreshes or live pricing probes are never clobbered.
-	modelUpdates := map[string]any{
-		"public_model":        m.PublicModel,
-		"adapter_supported":   m.AdapterSupported,
-		"enabled":             m.Enabled,
-		"groups_json":         m.GroupsJSON,
-		"billing_mode":        m.BillingMode,
-		"markup_multiplier":   m.MarkupMultiplier,
-		"site_pricing_json":   m.SitePricingJSON,
-		"has_price_drift":     m.HasPriceDrift,
-		"price_drift_summary": m.PriceDriftSummary,
-		"updated_at":          common.GetTimestamp(),
-	}
-	if err := db.Model(&ODHubModel{}).Where("id = ?", m.ID).Updates(modelUpdates).Error; err != nil {
-		common.ApiError(c, err)
-		return
-	}
+	configLocked = false
+	configMu.Unlock()
 
 	syncResult, err := SyncManagedResources(db)
 	if err != nil {
@@ -822,8 +841,11 @@ func validateODBaseURL(raw string) error {
 		return errors.New("Base URL 长度不能超过 255 个字符")
 	}
 	parsed, err := url.Parse(raw)
-	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || strings.TrimSpace(parsed.Hostname()) == "" {
 		return errors.New("Base URL 必须为有效的 http:// 或 https:// 地址")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return errors.New("Base URL 不能包含查询参数或锚点")
 	}
 	return nil
 }

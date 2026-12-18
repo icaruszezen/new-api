@@ -149,55 +149,18 @@ export function PricingTab(props: PricingTabProps) {
   })
 
   const savePricingMutation = useMutation({
-    mutationFn: () => {
-      if (!activeModel) {
-        return Promise.reject(new Error(t('No model selected')))
-      }
-      const parsedPrices: Record<string, number> = {}
-      const requiredKeys = new Set<string>([
-        ...(activeModel.probe_specs ?? []).map((s) => s.spec_key),
-        ...Object.keys(draftInputs),
-      ])
-      for (const k of requiredKeys) {
-        const raw = (draftInputs[k] ?? '').trim()
-        const num = raw === '' ? Number.NaN : Number(raw)
-        if (!Number.isFinite(num) || num <= 0) {
-          return Promise.reject(
-            new Error(
-              t('Spec "{{spec}}" price must be greater than 0', { spec: k })
-            )
-          )
-        }
-        if (num > 10000) {
-          return Promise.reject(
-            new Error(
-              t('Spec "{{spec}}" price must be at most 10000', { spec: k })
-            )
-          )
-        }
-        parsedPrices[k] = num
-      }
-      const trimmedMultiplier = markupMultiplier.trim()
-      const parsedMultiplier =
-        trimmedMultiplier === '' ? Number.NaN : Number(trimmedMultiplier)
-      if (
-        !Number.isFinite(parsedMultiplier) ||
-        parsedMultiplier <= 0 ||
-        parsedMultiplier > 1000
-      ) {
-        return Promise.reject(
-          new Error(
-            t('Markup multiplier must be greater than 0 and at most 1000')
-          )
-        )
-      }
-      return updateODModel(activeModel.upstream_model, {
-        billing_mode: billingMode,
-        markup_multiplier: parsedMultiplier,
-        site_pricing: parsedPrices,
+    mutationFn: (vars: {
+      upstreamModel: string
+      billingMode: 'markup' | 'manual'
+      markupMultiplier: number
+      sitePricing: Record<string, number>
+    }) =>
+      updateODModel(vars.upstreamModel, {
+        billing_mode: vars.billingMode,
+        markup_multiplier: vars.markupMultiplier,
+        site_pricing: vars.sitePricing,
         clear_price_drift: true,
-      })
-    },
+      }),
     onSuccess: (res) => {
       if (!res.success) {
         toast.error(res.message || t('Failed to save pricing'))
@@ -206,14 +169,56 @@ export function PricingTab(props: PricingTabProps) {
       toast.success(t('Site pricing saved and synced to ModelPrice'))
       void queryClient.invalidateQueries({ queryKey: odConfigQueryKeys.all })
     },
-    onError: (err) => {
-      if (err instanceof Error) {
-        toast.error(err.message)
-      } else {
-        handleServerError(err)
-      }
-    },
+    onError: handleServerError,
   })
+
+  const handleSavePricing = () => {
+    if (!activeModel) {
+      toast.error(t('No model selected'))
+      return
+    }
+    const parsedPrices: Record<string, number> = {}
+    const requiredKeys = new Set<string>([
+      ...(activeModel.probe_specs ?? []).map((s) => s.spec_key),
+      ...Object.keys(draftInputs),
+    ])
+    for (const k of requiredKeys) {
+      const raw = (draftInputs[k] ?? '').trim()
+      const num = raw === '' ? Number.NaN : Number(raw)
+      if (!Number.isFinite(num) || num <= 0) {
+        toast.error(
+          t('Spec "{{spec}}" price must be greater than 0', { spec: k })
+        )
+        return
+      }
+      if (num > 10000) {
+        toast.error(
+          t('Spec "{{spec}}" price must be at most 10000', { spec: k })
+        )
+        return
+      }
+      parsedPrices[k] = num
+    }
+    const trimmedMultiplier = markupMultiplier.trim()
+    const parsedMultiplier =
+      trimmedMultiplier === '' ? Number.NaN : Number(trimmedMultiplier)
+    if (
+      !Number.isFinite(parsedMultiplier) ||
+      parsedMultiplier <= 0 ||
+      parsedMultiplier > 1000
+    ) {
+      toast.error(
+        t('Markup multiplier must be greater than 0 and at most 1000')
+      )
+      return
+    }
+    savePricingMutation.mutate({
+      upstreamModel: activeModel.upstream_model,
+      billingMode,
+      markupMultiplier: parsedMultiplier,
+      sitePricing: parsedPrices,
+    })
+  }
 
   const draftNumericPricing = useMemo(() => {
     const out: Record<string, number> = {}
@@ -373,8 +378,11 @@ export function PricingTab(props: PricingTabProps) {
                     activeModel.site_pricing[spec.spec_key] ??
                     0
                   const liveUSD = upstream?.usd ?? 0
+                  const hasProbedRate = Boolean(
+                    upstream && (liveUSD > 0 || upstream.waiver_applied)
+                  )
                   const marginPct =
-                    liveUSD > 0 && sitePrice > 0
+                    hasProbedRate && sitePrice > 0
                       ? ((sitePrice - liveUSD) / sitePrice) * 100
                       : null
 
@@ -415,11 +423,11 @@ export function PricingTab(props: PricingTabProps) {
                         )}
                       </TableCell>
                       <TableCell className='font-mono text-xs'>
-                        {liveUSD > 0 ? `$${liveUSD.toFixed(4)}` : '-'}
+                        {hasProbedRate ? `$${liveUSD.toFixed(4)}` : '-'}
                       </TableCell>
                       <TableCell className='font-mono text-xs'>
-                        {upstream?.credits
-                          ? formatNumber(upstream.credits)
+                        {hasProbedRate
+                          ? formatNumber(upstream?.credits ?? 0)
                           : '-'}
                       </TableCell>
                       <TableCell>{planStatusBadge}</TableCell>
@@ -654,7 +662,7 @@ export function PricingTab(props: PricingTabProps) {
 
           <Button
             type='button'
-            onClick={() => savePricingMutation.mutate()}
+            onClick={handleSavePricing}
             disabled={savePricingMutation.isPending}
           >
             {savePricingMutation.isPending ? (

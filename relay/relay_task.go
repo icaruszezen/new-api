@@ -222,6 +222,25 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 8. 构建请求体
 	requestBody, err := adaptor.BuildRequestBody(c, info)
 	if err != nil {
+		var apiErr *types.NewAPIError
+		if errors.As(err, &apiErr) && apiErr != nil {
+			code := string(apiErr.GetErrorCode())
+			if code == "" {
+				code = "build_request_failed"
+			}
+			statusCode := apiErr.StatusCode
+			if statusCode <= 0 {
+				statusCode = http.StatusInternalServerError
+			}
+			var taskErr *dto.TaskError
+			if types.IsSkipRetryError(apiErr) {
+				taskErr = service.TaskErrorWrapperLocal(apiErr.Err, code, statusCode)
+			} else {
+				taskErr = service.TaskErrorWrapper(apiErr.Err, code, statusCode)
+			}
+			taskErr.UpstreamStatusCode = apiErr.UpstreamStatusCode()
+			return nil, taskErr
+		}
 		return nil, service.TaskErrorWrapper(err, "build_request_failed", http.StatusInternalServerError)
 	}
 

@@ -54,10 +54,33 @@ func InitChannelCache() {
 		if channel.Status != common.ChannelStatusEnabled {
 			continue // skip disabled channels
 		}
+		if pairs, ok := getCustomChannelAbilityPairs(channel); ok {
+			seen := make(map[string]struct{}, len(pairs))
+			for _, pair := range pairs {
+				group := strings.TrimSpace(pair.Group)
+				modelName := strings.TrimSpace(pair.Model)
+				if group == "" || modelName == "" {
+					continue
+				}
+				key := group + "|" + modelName
+				if _, exists := seen[key]; exists {
+					continue
+				}
+				seen[key] = struct{}{}
+				if _, ok := newGroup2model2channels[group]; !ok {
+					newGroup2model2channels[group] = make(map[string][]int)
+				}
+				newGroup2model2channels[group][modelName] = append(newGroup2model2channels[group][modelName], channel.Id)
+			}
+			continue
+		}
 		groups := strings.Split(channel.Group, ",")
 		for _, group := range groups {
 			models := strings.Split(channel.Models, ",")
 			for _, model := range models {
+				if _, ok := newGroup2model2channels[group]; !ok {
+					newGroup2model2channels[group] = make(map[string][]int)
+				}
 				if _, ok := newGroup2model2channels[group][model]; !ok {
 					newGroup2model2channels[group][model] = make([]int, 0)
 				}

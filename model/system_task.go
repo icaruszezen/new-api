@@ -24,6 +24,8 @@ const (
 	SystemTaskTypeChannelMonitorProbe = "channel_monitor_probe"
 	// SystemTaskTypeBillingCorrectionCheck 到上游 new-api 核对 0 输出请求是否扣费，按规则自动返还。
 	SystemTaskTypeBillingCorrectionCheck = "billing_correction_check"
+	// SystemTaskTypeODPriceDriftCheck 巡检 OpenDesign 上游模型实时报价漂移（仅告警不自动改价）。
+	SystemTaskTypeODPriceDriftCheck = "od_price_drift_check"
 )
 
 var ErrSystemTaskLockLost = errors.New("system task lock lost")

@@ -17,10 +17,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
 import {
   MoreHorizontal,
   Boxes,
+  ExternalLink,
   Pencil,
   PlugZap,
   Gauge,
@@ -67,6 +69,7 @@ import {
   handleToggleChannelStatus,
   isChannelEnabled,
   isMultiKeyChannel,
+  isODManagedChannel,
 } from '../lib'
 import { parseUpstreamUpdateMeta } from '../lib/upstream-update-utils'
 import type { Channel } from '../types'
@@ -90,11 +93,38 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
 
   const isEnabled = isChannelEnabled(channel)
   const isMultiKey = isMultiKeyChannel(channel)
+  const isODManaged = isODManagedChannel(channel)
   const canEditSensitive = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
     ADMIN_PERMISSION_ACTIONS.SENSITIVE_WRITE
   )
+
+  if (isODManaged) {
+    return (
+      <div className='-ml-1.5 flex items-center gap-1'>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='outline'
+                size='sm'
+                render={<Link to='/od-config' />}
+                onClick={(e) => e.stopPropagation()}
+                className='h-7 gap-1 px-2 text-xs'
+              />
+            }
+          >
+            <ExternalLink className='size-3.5' />
+            {t('Go to OD Config')}
+          </TooltipTrigger>
+          <TooltipContent>
+            {t('Managed by OD Config (read-only here)')}
+          </TooltipContent>
+        </Tooltip>
+      </div>
+    )
+  }
 
   const handleEdit = () => {
     setCurrentRow(channel)

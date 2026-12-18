@@ -954,8 +954,31 @@ func DeleteChannelByStatus(status int64) (int64, error) {
 	return result.RowsAffected, result.Error
 }
 
+var (
+	protectedChannelIDsHookMu sync.RWMutex
+	protectedChannelIDsHook   func() []int
+)
+
+// RegisterProtectedChannelIDsHook registers a callback returning channel IDs
+// managed by external modules (such as odhub) that must not be purged by bulk
+// cleanup operations like DeleteDisabledChannel.
+func RegisterProtectedChannelIDsHook(fn func() []int) {
+	protectedChannelIDsHookMu.Lock()
+	protectedChannelIDsHook = fn
+	protectedChannelIDsHookMu.Unlock()
+}
+
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
+	query := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled)
+	protectedChannelIDsHookMu.RLock()
+	hook := protectedChannelIDsHook
+	protectedChannelIDsHookMu.RUnlock()
+	if hook != nil {
+		if protectedIDs := hook(); len(protectedIDs) > 0 {
+			query = query.Where("id NOT IN ?", protectedIDs)
+		}
+	}
+	result := query.Delete(&Channel{})
 	if result.Error != nil {
 		return 0, result.Error
 	}

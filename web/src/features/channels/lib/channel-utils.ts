@@ -104,6 +104,7 @@ export function getChannelTypeIcon(type: number): string {
     55: 'OpenAI', // Sora
     54: 'Doubao', // DoubaoVideo
     56: 'Replicate', // Replicate
+    61: 'Kling', // OpenDesign
 
     // Tools & Platforms
     37: 'Dify', // Dify
@@ -121,6 +122,13 @@ export function getChannelTypeIcon(type: number): string {
   }
 
   return TYPE_TO_ICON[type] || 'OpenAI'
+}
+
+export function isODManagedChannel(channel: {
+  type?: number
+  tag?: string | null
+}): boolean {
+  return channel.type === 61 && channel.tag === 'od-hub-managed'
 }
 
 // ============================================================================

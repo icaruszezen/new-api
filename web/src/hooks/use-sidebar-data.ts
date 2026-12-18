@@ -20,6 +20,7 @@ import {
   Activity,
   Box,
   Brain,
+  Clapperboard,
   CreditCard,
   FileText,
   FlaskConical,
@@ -154,6 +155,11 @@ export function useSidebarData(): SidebarData {
                 },
               ]
             : []),
+          {
+            title: t('OD Config'),
+            url: '/od-config',
+            icon: Clapperboard,
+          },
           {
             title: t('Error Message Override'),
             url: '/error-message-overrides',

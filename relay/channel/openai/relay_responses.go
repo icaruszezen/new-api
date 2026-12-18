@@ -301,6 +301,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	}
 
+	if bufferPreOutput && !deliveredSubstantiveOrTerminal && postCommitForwardedErr != nil && !firstTokenScan.sawTrueCompleted {
+		if info != nil {
+			info.StreamStatus.MarkEmptyFailure()
+		}
+		resetResponsesUsage(usage)
+		imageCounter.Reset()
+		return usage, postCommitForwardedErr
+	}
+
 	upstreamCompletion := usage.CompletionTokens
 	estimatedCompletion := 0
 	if upstreamCompletion == 0 {
@@ -334,15 +343,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			resetResponsesUsage(usage)
 			return usage, types.NewError(fmt.Errorf("%s", decision.ErrorMessage), types.ErrorCodeBadResponse, types.ErrOptionWithSkipRetry())
 		}
-	}
-
-	if bufferPreOutput && !deliveredSubstantiveOrTerminal && postCommitForwardedErr != nil && usage.CompletionTokens == 0 && estimatedCompletion == 0 {
-		if info != nil {
-			info.StreamStatus.MarkEmptyFailure()
-		}
-		resetResponsesUsage(usage)
-		imageCounter.Reset()
-		return usage, postCommitForwardedErr
 	}
 
 	if usage.CompletionTokens == 0 && !(firstTokenScan.actualError && estimatedCompletion != 1) {

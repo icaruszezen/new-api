@@ -222,3 +222,57 @@ func TestStreamStatus_MarkDrainedKeepsUpstreamEnd(t *testing.T) {
 	assert.False(t, nilStatus.MarkDrained(time.Second))
 	assert.Equal(t, StreamEndReasonNone, nilStatus.UpstreamEndReason())
 }
+
+func TestStreamStatus_NoEventEmptyFailureAndErrorForwarded(t *testing.T) {
+	t.Parallel()
+
+	t.Run("nil receiver is safe", func(t *testing.T) {
+		var nilStatus *StreamStatus
+		nilStatus.MarkNoEvent("ignored")
+		nilStatus.MarkEmptyFailure()
+		nilStatus.MarkErrorEventForwarded()
+
+		assert.False(t, nilStatus.EndedWithoutEvent())
+		assert.Empty(t, nilStatus.NonEventText())
+		assert.False(t, nilStatus.IsEmptyFailure())
+		assert.False(t, nilStatus.ErrorEventForwarded())
+	})
+
+	t.Run("MarkNoEvent respects end reason exclusions", func(t *testing.T) {
+		for _, tc := range []struct {
+			reason    StreamEndReason
+			wantEmpty bool
+		}{
+			{StreamEndReasonEOF, true},
+			{StreamEndReasonDone, true},
+			{StreamEndReasonTimeout, true},
+			{StreamEndReasonScannerErr, true},
+			{StreamEndReasonDrained, true},
+			{StreamEndReasonClientGone, false},
+			{StreamEndReasonPingFail, false},
+		} {
+			s := NewStreamStatus()
+			s.SetEndReason(tc.reason, nil)
+			s.MarkNoEvent("upstream text")
+
+			assert.Equal(t, "upstream text", s.NonEventText(), "reason=%s", tc.reason)
+			assert.Equal(t, tc.wantEmpty, s.EndedWithoutEvent(), "reason=%s", tc.reason)
+			assert.Equal(t, tc.wantEmpty, s.IsEmptyFailure(), "reason=%s", tc.reason)
+		}
+	})
+
+	t.Run("explicit empty failure and forwarded error flags", func(t *testing.T) {
+		s := NewStreamStatus()
+		s.SetEndReason(StreamEndReasonEOF, nil)
+
+		assert.False(t, s.IsEmptyFailure())
+		assert.False(t, s.ErrorEventForwarded())
+
+		s.MarkEmptyFailure()
+		s.MarkErrorEventForwarded()
+
+		assert.False(t, s.EndedWithoutEvent())
+		assert.True(t, s.IsEmptyFailure())
+		assert.True(t, s.ErrorEventForwarded())
+	})
+}

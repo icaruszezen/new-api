@@ -92,6 +92,13 @@ describe('retry error log type support', () => {
       color: 'amber',
     })
     expect(
+      getLogTypeConfig(LOG_TYPE_ENUM.REFUND, { empty_failure: true })
+    ).toEqual({
+      value: 6,
+      label: 'Refund',
+      color: 'blue',
+    })
+    expect(
       isRetryEmptyFailureLog(LOG_TYPE_ENUM.RETRY, { empty_failure: true })
     ).toBe(true)
     expect(

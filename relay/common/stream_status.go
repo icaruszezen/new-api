@@ -52,7 +52,6 @@ type StreamStatus struct {
 	ErrorCount          int
 	noEvent             bool
 	nonEventText        string
-	noEventWritten      int
 	emptyFailure        bool
 	errorEventForwarded bool
 }
@@ -145,10 +144,10 @@ func (s *StreamStatus) TotalErrorCount() int {
 	return s.ErrorCount
 }
 
-// MarkNoEvent records that the stream carried no data event, with the start
-// of any non-SSE text the upstream sent (such as a bare JSON/HTML error body),
-// and the size of the client response when the stream ended.
-func (s *StreamStatus) MarkNoEvent(nonEventText string, written int) {
+// MarkNoEvent records that the stream carried no data event, along with the
+// start of any non-SSE text the upstream sent (such as a bare JSON/HTML error
+// body).
+func (s *StreamStatus) MarkNoEvent(nonEventText string) {
 	if s == nil {
 		return
 	}
@@ -156,19 +155,6 @@ func (s *StreamStatus) MarkNoEvent(nonEventText string, written int) {
 	defer s.mu.Unlock()
 	s.noEvent = true
 	s.nonEventText = nonEventText
-	s.noEventWritten = written
-}
-
-// WroteAfterNoEvent reports whether the client response grew after a stream
-// without events ended, as when a converting handler closes the client's
-// stream with its own final chunk.
-func (s *StreamStatus) WroteAfterNoEvent(written int) bool {
-	if s == nil {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.noEvent && written > s.noEventWritten
 }
 
 // EndedWithoutEvent reports whether the upstream ended the stream before

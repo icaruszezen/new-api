@@ -1374,7 +1374,6 @@ func TestStreamScannerHandler_WithDeferEventStreamHeaders(t *testing.T) {
 		assert.True(t, info.StreamStatus.EndedWithoutEvent())
 		assert.True(t, info.StreamStatus.IsEmptyFailure())
 		assert.Equal(t, "{\n\"error\":{\"message\":\"bad\"}\n}", info.StreamStatus.NonEventText())
-		assert.False(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()))
 	})
 }
 
@@ -1476,19 +1475,4 @@ func TestStreamScannerHandler_ClientGoneIsNotEndedWithoutEvent(t *testing.T) {
 	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
 	assert.False(t, info.StreamStatus.EndedWithoutEvent())
 	assert.False(t, info.StreamStatus.IsEmptyFailure())
-}
-
-func TestStreamScannerHandler_WroteAfterNoEvent(t *testing.T) {
-	gin.SetMode(gin.TestMode)
-
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
-
-	StreamScannerHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(""))}, info, func(string, *StreamResult) {})
-	assert.False(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()))
-
-	Done(c)
-	assert.True(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()))
 }

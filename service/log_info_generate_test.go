@@ -12,7 +12,7 @@ func TestAppendStreamStatusEmptyFailure(t *testing.T) {
 	t.Run("zero-event EOF marks empty_failure and error stream status", func(t *testing.T) {
 		ss := relaycommon.NewStreamStatus()
 		ss.SetEndReason(relaycommon.StreamEndReasonEOF, nil)
-		ss.MarkNoEvent("", -1)
+		ss.MarkNoEvent("")
 
 		other := map[string]interface{}{}
 		appendStreamStatus(&relaycommon.RelayInfo{IsStream: true, StreamStatus: ss}, other)
@@ -40,7 +40,7 @@ func TestAppendStreamStatusEmptyFailure(t *testing.T) {
 	t.Run("client disconnect with zero events is not empty_failure", func(t *testing.T) {
 		ss := relaycommon.NewStreamStatus()
 		ss.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
-		ss.MarkNoEvent("", -1)
+		ss.MarkNoEvent("")
 
 		other := map[string]interface{}{}
 		appendStreamStatus(&relaycommon.RelayInfo{IsStream: true, StreamStatus: ss}, other)

@@ -492,7 +492,7 @@ func TestRelayResponsesPreOutputPostPingFallbackThroughController(t *testing.T) 
 		setupPing(t)
 		db := setupCrossChannelRetryLogEnv(t, 1, false)
 		prevFirstToken := common.FirstTokenErrorCorrectionEnabled
-		common.FirstTokenErrorCorrectionEnabled = false
+		common.FirstTokenErrorCorrectionEnabled = true
 		t.Cleanup(func() { common.FirstTokenErrorCorrectionEnabled = prevFirstToken })
 
 		first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -503,7 +503,7 @@ func TestRelayResponsesPreOutputPostPingFallbackThroughController(t *testing.T) 
 				flusher.Flush()
 			}
 			time.Sleep(1500 * time.Millisecond)
-			_, _ = io.WriteString(w, "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_pf\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n")
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_pf\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"},\"usage\":{\"input_tokens\":12,\"output_tokens\":1,\"total_tokens\":13}}}\n\n")
 			if flusher, ok := w.(http.Flusher); ok {
 				flusher.Flush()
 			}
@@ -524,17 +524,77 @@ func TestRelayResponsesPreOutputPostPingFallbackThroughController(t *testing.T) 
 		assert.Equal(t, 0, second.attemptCount(), "must not retry after ping committed SSE stream")
 		assert.Contains(t, body, `"type":"response.failed"`)
 		assert.Equal(t, 0, strings.Count(body, "event: error\n"), "must not append duplicate SSE error frame after response.failed")
+		assert.Empty(t, channelRetryConsumeLogs(t, db))
 
 		errLogs, errTotal, err := model.GetUserLogs(1, model.LogTypeError, 0, 0, "", "", 0, 20, "", "req-post-ping-failed", "")
 		require.NoError(t, err)
 		require.Equal(t, int64(1), errTotal)
+		assert.Equal(t, ch1.Id, errLogs[0].ChannelId)
+		assert.Contains(t, errLogs[0].Content, "upstream crashed")
 		var other map[string]any
 		require.NoError(t, common.UnmarshalJsonStr(errLogs[0].Other, &other))
 		assert.Equal(t, true, other["empty_failure"])
 
-		require.Eventually(t, func() bool {
-			userQuota, tokenQuota := channelRetryUserAndTokenQuota(t, db)
-			return userQuota == channelRetryTestQuota && tokenQuota == channelRetryTestQuota
-		}, 5*time.Second, 10*time.Millisecond)
+		waitForChannelRetryRefund(t, db)
+	})
+
+	t.Run("cross-channel retry then post-ping response.failed records channel 1 as type 8 and channel 2 directly as final type 5 without masking", func(t *testing.T) {
+		setupPing(t)
+		db := setupCrossChannelRetryLogEnv(t, 2, false)
+		prevFirstToken := common.FirstTokenErrorCorrectionEnabled
+		common.FirstTokenErrorCorrectionEnabled = true
+		t.Cleanup(func() { common.FirstTokenErrorCorrectionEnabled = prevFirstToken })
+
+		first := newScriptedResponsesSSEUpstream(t, responsesStreamFake200RateLimitSSE)
+		second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_pf2\",\"status\":\"in_progress\"}}\n\n")
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+			time.Sleep(1500 * time.Millisecond)
+			_, _ = io.WriteString(w, "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_pf2\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"},\"usage\":{\"input_tokens\":50,\"output_tokens\":8,\"total_tokens\":58}}}\n\n")
+			if flusher, ok := w.(http.Flusher); ok {
+				flusher.Flush()
+			}
+		}))
+		t.Cleanup(second.Close)
+
+		ch1 := createChannelRetryTestChannel(t, db, 124, constant.ChannelTypeOpenAI, first.server.URL, `{"responses_stream_pre_output_retry_enabled":true,"responses_stream_pre_output_retry_keywords":["rate limit"]}`, "")
+		ch2 := createChannelRetryTestChannel(t, db, 125, constant.ChannelTypeOpenAI, second.URL, `{"responses_stream_pre_output_retry_enabled":true,"responses_stream_pre_output_retry_keywords":["crashed"]}`, "")
+		createCrossChannelAbility(t, db, ch1)
+		createCrossChannelAbility(t, db, ch2)
+
+		c, recorder := newChannelRetryRelayContext(t, "/v1/responses", ch1, responsesPreOutputStreamReq)
+		c.Set(common.RequestIdKey, "req-cross-then-post-ping-failed")
+		Relay(c, types.RelayFormatOpenAIResponses)
+
+		body := recorder.Body.String()
+		assert.Equal(t, 1, first.attemptCount())
+		assert.Equal(t, []string{"124", "125"}, c.GetStringSlice("use_channel"))
+		assert.Contains(t, body, `"type":"response.failed"`)
+		assert.Equal(t, 0, strings.Count(body, "event: error\n"), "must not append duplicate SSE error frame after response.failed")
+		assert.Empty(t, channelRetryConsumeLogs(t, db))
+
+		retryLogs, retryTotal, err := model.GetAllLogs(model.LogTypeRetry, 0, 0, "", "", "", 0, 20, 0, "", "req-cross-then-post-ping-failed", "")
+		require.NoError(t, err)
+		require.Equal(t, int64(1), retryTotal, "only channel 1 retry attempt must be recorded as type=8")
+		assert.Equal(t, ch1.Id, retryLogs[0].ChannelId)
+		var retryOther map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(retryLogs[0].Other, &retryOther))
+		assert.Equal(t, true, retryOther["empty_failure"])
+
+		userErrLogs, errTotal, err := model.GetUserLogs(1, model.LogTypeError, 0, 0, "", "", 0, 20, "", "req-cross-then-post-ping-failed", "")
+		require.NoError(t, err)
+		require.Equal(t, int64(1), errTotal)
+		assert.Equal(t, ch2.Id, userErrLogs[0].ChannelId, "committed channel 2 failure must keep its real channel attribution")
+		assert.Contains(t, userErrLogs[0].Content, "upstream crashed")
+		assert.NotContains(t, userErrLogs[0].Content, operation_setting.DefaultRetryFailureErrorMessage)
+		var finalOther map[string]any
+		require.NoError(t, common.UnmarshalJsonStr(userErrLogs[0].Other, &finalOther))
+		assert.Equal(t, true, finalOther["empty_failure"])
+
+		waitForChannelRetryRefund(t, db)
 	})
 }

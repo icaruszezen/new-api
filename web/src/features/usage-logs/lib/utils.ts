@@ -75,7 +75,10 @@ export function getLogTypeConfig(
   type: number,
   other?: LogOtherData | null
 ): { label: string; color: string } {
-  if (other?.empty_failure && type !== LOG_TYPE_ENUM.RETRY) {
+  if (
+    other?.empty_failure &&
+    (type === LOG_TYPE_ENUM.ERROR || type === LOG_TYPE_ENUM.CONSUME)
+  ) {
     return EMPTY_FAILURE_LOG_DISPLAY
   }
   return LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]

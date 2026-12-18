@@ -370,7 +370,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		if !crossChannelRetried ||
 			newAPIError.GetErrorCode() == types.ErrorCodeViolationFeeGrokCSAM ||
-			(relayInfo.FirstTokenErrorHandled && c.Writer != nil && c.Writer.Written()) ||
+			(relayFormat != types.RelayFormatOpenAIRealtime && c.Writer != nil && c.Writer.Written()) ||
 			operation_setting.ShouldReturnRealErrorOnRetryFailure(tokenGroup, usingGroup) {
 			processChannelError(c, relayInfo, channelErrInfo, newAPIError, false)
 			break
@@ -704,11 +704,15 @@ func restoreFailureChannelContext(c *gin.Context, relayInfo *relaycommon.RelayIn
 	if relayInfo != nil && snap.usingGroup != "" {
 		relayInfo.UsingGroup = snap.usingGroup
 	}
-	if relayInfo != nil && snap.emptyFailure {
-		if relayInfo.StreamStatus == nil {
-			relayInfo.StreamStatus = relaycommon.NewStreamStatus()
+	if relayInfo != nil {
+		if snap.emptyFailure {
+			if relayInfo.StreamStatus == nil {
+				relayInfo.StreamStatus = relaycommon.NewStreamStatus()
+			}
+			relayInfo.StreamStatus.MarkEmptyFailure()
+		} else {
+			relayInfo.StreamStatus = nil
 		}
-		relayInfo.StreamStatus.MarkEmptyFailure()
 	}
 }
 

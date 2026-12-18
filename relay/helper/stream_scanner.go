@@ -564,11 +564,7 @@ waitLoop:
 
 	cleanup()
 	if info.ReceivedResponseCount == receivedBefore {
-		writerSize := 0
-		if c != nil && c.Writer != nil {
-			writerSize = c.Writer.Size()
-		}
-		info.StreamStatus.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), writerSize)
+		info.StreamStatus.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""))
 	}
 	drained := draining && info.StreamStatus.MarkDrained(time.Since(drainStart))
 	if drained {

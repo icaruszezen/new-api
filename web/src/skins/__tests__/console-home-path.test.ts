@@ -146,6 +146,7 @@ describe('isNextConsolePath', () => {
     '/chat/abc',
     '/chat2link',
     '/channels',
+    '/od-config',
     '/channel-monitoring-settings',
     '/iq-check-settings',
     '/error-message-overrides',

@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 /* eslint-disable react-refresh/only-export-components */
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import type { ColumnDef } from '@tanstack/react-table'
 import {
   AlertTriangle,
@@ -56,13 +57,18 @@ import { formatTimestampToDate } from '@/lib/format'
 import { truncateText } from '@/lib/utils'
 
 import { getCodexUsage, updateChannelBalance } from '../api'
-import { CHANNEL_STATUS_CONFIG, MODEL_FETCHABLE_TYPES } from '../constants'
+import {
+  CHANNEL_STATUS_CONFIG,
+  MODEL_FETCHABLE_TYPES,
+  OD_HUB_MANAGED_TAG,
+} from '../constants'
 import {
   formatRelativeTime,
   formatResponseTime,
   getBalanceVariant,
   getChannelTypeIcon,
   getChannelTypeLabel,
+  isODManagedChannel,
   getResponseTimeConfig,
   isMultiKeyChannel,
   parseModelsList,
@@ -177,6 +183,13 @@ function PriorityCell({ channel }: { channel: Channel }) {
   if (isTagAggregateRow(channel)) {
     return <TagPriorityCell channel={channel} />
   }
+  if (isODManagedChannel(channel)) {
+    return (
+      <span className='text-muted-foreground font-mono text-xs'>
+        {channel.priority ?? 0}
+      </span>
+    )
+  }
 
   return (
     <ChannelFieldCell
@@ -196,6 +209,14 @@ function TagPriorityCell({ channel }: { channel: TagRow }) {
   const [pendingValue, setPendingValue] = useState<number | null>(null)
   const tag = channel.tag || ''
   const channelCount = channel.children?.length || 0
+
+  if (tag === OD_HUB_MANAGED_TAG) {
+    return (
+      <span className='text-muted-foreground font-mono text-xs'>
+        {priority ?? 0}
+      </span>
+    )
+  }
 
   return (
     <>
@@ -266,6 +287,13 @@ function WeightCell({ channel }: { channel: Channel }) {
   if (isTagAggregateRow(channel)) {
     return <TagWeightCell channel={channel} />
   }
+  if (isODManagedChannel(channel)) {
+    return (
+      <span className='text-muted-foreground font-mono text-xs'>
+        {channel.weight ?? 0}
+      </span>
+    )
+  }
 
   return (
     <ChannelFieldCell
@@ -285,6 +313,14 @@ function TagWeightCell({ channel }: { channel: TagRow }) {
   const [pendingValue, setPendingValue] = useState<number | null>(null)
   const tag = channel.tag || ''
   const channelCount = channel.children?.length || 0
+
+  if (tag === OD_HUB_MANAGED_TAG) {
+    return (
+      <span className='text-muted-foreground font-mono text-xs'>
+        {weight ?? 0}
+      </span>
+    )
+  }
 
   return (
     <>
@@ -617,8 +653,8 @@ export function useChannelsColumns(
               cell: ({ row }) => {
                 const isTagRow = isTagAggregateRow(row.original)
 
-                // Don't show checkbox for tag rows
-                if (isTagRow) {
+                // Don't show checkbox for tag rows or locked OD-managed channels
+                if (isTagRow || isODManagedChannel(row.original)) {
                   return null
                 }
 
@@ -705,6 +741,20 @@ export function useChannelsColumns(
                     className='font-medium'
                     maxWidth='max-w-full'
                   />
+                  {isODManagedChannel(channel) && (
+                    <Link
+                      to='/od-config'
+                      onClick={(e) => e.stopPropagation()}
+                      className='shrink-0'
+                    >
+                      <StatusBadge
+                        label={t('OD Managed')}
+                        variant='info'
+                        size='sm'
+                        copyable={false}
+                      />
+                    </Link>
+                  )}
                   {isPassThrough && (
                     <TooltipProvider delay={100}>
                       <Tooltip>

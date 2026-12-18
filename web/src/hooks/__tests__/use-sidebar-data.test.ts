@@ -95,4 +95,13 @@ describe('useSidebarData ticket management', () => {
       expect(adminItemUrls()).toContain('/ticket-management')
     }
   )
+
+  test.each(['classic', 'next'])(
+    'lists OD Config in the admin group when the site skin is %s',
+    (uiSkin) => {
+      setUiSkin(uiSkin)
+
+      expect(adminItemUrls()).toContain('/od-config')
+    }
+  )
 })

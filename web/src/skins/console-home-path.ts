@@ -79,6 +79,7 @@ const NEXT_CONSOLE_PATH_PREFIXES = [
   '/chat',
   '/chat2link',
   '/channels',
+  '/od-config',
   '/channel-monitoring-settings',
   '/iq-check-settings',
   '/error-message-overrides',

@@ -1099,6 +1099,10 @@ type TaskRelayInfo struct {
 	// 供 DoResponse 在返回给客户端时使用（避免暴露上游真实 ID）。
 	PublicTaskID string
 
+	// BillingSpec 记录本次任务实际选中的计费规格键（如 "480p"、"1080p"），
+	// 用于在多规格同价或扩展规格时无歧义还原规格与上游成本估算。
+	BillingSpec string
+
 	ConsumeQuota bool
 
 	// LockedChannel holds the full channel object when the request is bound to

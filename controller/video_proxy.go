@@ -80,7 +80,7 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "", nil)
 	if err != nil {
@@ -114,6 +114,17 @@ func VideoProxy(c *gin.Context) {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeSora:
 		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
 		req.Header.Set("Authorization", "Bearer "+channel.Key)
+	case constant.ChannelTypeOpenDesign:
+		odBaseURL := strings.TrimRight(channel.GetBaseURL(), "/")
+		if odBaseURL == "" {
+			odBaseURL = constant.ChannelBaseURLs[constant.ChannelTypeOpenDesign]
+		}
+		apiKey := strings.TrimSpace(task.PrivateData.Key)
+		if apiKey == "" {
+			apiKey = strings.TrimSpace(strings.Split(channel.Key, "\n")[0])
+		}
+		videoURL = fmt.Sprintf("%s/api/v1/media/videos/tasks/%s/content", odBaseURL, url.PathEscape(task.GetUpstreamTaskID()))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
 		videoURL = task.GetResultURL()

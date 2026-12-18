@@ -210,7 +210,8 @@ func shouldSkipChannelMonitorSyntheticProbe(channel *model.Channel, modelName st
 		constant.ChannelTypeKling,
 		constant.ChannelTypeJimeng,
 		constant.ChannelTypeDoubaoVideo,
-		constant.ChannelTypeVidu:
+		constant.ChannelTypeVidu,
+		constant.ChannelTypeOpenDesign:
 		return true
 	default:
 		return false

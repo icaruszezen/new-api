@@ -56,6 +56,7 @@ import {
   channelsQueryKeys,
   aggregateChannelsByTag,
   getChannelTableRowId,
+  isODManagedChannel,
   isTagAggregateRow,
   getChannelTypeIcon,
   getChannelTypeLabel,
@@ -325,7 +326,8 @@ export function ChannelsTable() {
     pagination,
     globalFilter,
     enableRowSelection: batchMode
-      ? (row: Row<Channel>) => !isTagAggregateRow(row.original)
+      ? (row: Row<Channel>) =>
+          !isTagAggregateRow(row.original) && !isODManagedChannel(row.original)
       : false,
     onSortingChange: handleSortingChange,
     onColumnFiltersChange: handleColumnFiltersChange,

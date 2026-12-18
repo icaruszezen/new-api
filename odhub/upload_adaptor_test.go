@@ -1,0 +1,239 @@
+package odhub
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestThreeStepUploadNoAuthOnPutAndSameKeyBinding(t *testing.T) {
+	const selectedKey = "sk-amr-pool-key-2"
+	pngBytes := tinyValidPNG()
+
+	var step1Auth, step2Auth, step2ContentType, step2CustomHeader, step3Auth string
+	var putBody []byte
+	var submitAuth, submitIdempotency, pollAuth string
+	var submitPayload map[string]any
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/media/uploads":
+			step1Auth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"asset_id":"ast_123","upload_url":"` + srv.URL + `/s3-signed-put?sig=xyz","upload_headers":{"Content-Type":"image/png","X-Amz-Meta-Test":"ok","Authorization":"should-be-stripped"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/s3-signed-put":
+			step2Auth = r.Header.Get("Authorization")
+			step2ContentType = r.Header.Get("Content-Type")
+			step2CustomHeader = r.Header.Get("X-Amz-Meta-Test")
+			putBody, _ = io.ReadAll(r.Body)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/media/uploads/ast_123/commit":
+			step3Auth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"asset_id":"ast_123","status":"committed"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/media/videos/tasks":
+			submitAuth = r.Header.Get("Authorization")
+			submitIdempotency = r.Header.Get("Idempotency-Key")
+			raw, _ := io.ReadAll(r.Body)
+			_ = common.Unmarshal(raw, &submitPayload)
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"task_id":"vwt_abc","status":"queued"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/media/videos/tasks/vwt_abc":
+			pollAuth = r.Header.Get("Authorization")
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"task_id":"vwt_abc","status":"succeeded","content":{}}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	// Build request context through TaskAdaptor -> BuildRequestBody -> submit -> FetchTask -> ParseTaskResult.
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	bodyJSON := `{"model":"kling-4.5-preview","prompt":"cinematic lake","duration":4,"resolution":"480p","images":["` + tinyValidPNGDataURI() + `"]}`
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(bodyJSON))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeOpenDesign,
+			ChannelBaseUrl: srv.URL,
+			ApiKey:         selectedKey,
+		},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{
+			PublicTaskID: "task_public_001",
+		},
+	}
+
+	adaptor := &TaskAdaptor{}
+	adaptor.Init(info)
+
+	require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+
+	bodyReader, err := adaptor.BuildRequestBody(c, info)
+	require.NoError(t, err)
+
+	reqURL, err := adaptor.BuildRequestURL(info)
+	require.NoError(t, err)
+	httpReq, err := http.NewRequest(http.MethodPost, reqURL, bodyReader)
+	require.NoError(t, err)
+	require.NoError(t, adaptor.BuildRequestHeader(c, httpReq, info))
+
+	resp, err := srv.Client().Do(httpReq)
+	require.NoError(t, err)
+	upstreamID, _, taskErr := adaptor.DoResponse(c, resp, info)
+	require.Nil(t, taskErr)
+	assert.Equal(t, "vwt_abc", upstreamID)
+
+	// Verify Step 1, Step 3, Submit all used the exact same key; Step 2 MUST NOT send Authorization.
+	assert.Equal(t, "Bearer "+selectedKey, step1Auth)
+	assert.Empty(t, step2Auth, "presigned S3 PUT must never carry an Authorization header")
+	assert.Equal(t, "image/png", step2ContentType)
+	assert.Equal(t, "ok", step2CustomHeader)
+	assert.Equal(t, pngBytes, putBody)
+	assert.Equal(t, "Bearer "+selectedKey, step3Auth)
+	assert.Equal(t, "Bearer "+selectedKey, submitAuth)
+	assert.Equal(t, "task_public_001", submitIdempotency)
+	assert.Equal(t, "adaptive", submitPayload["ratio"])
+
+	// Verify InitTask persists the exact selected key onto PrivateData.Key.
+	task := model.InitTask(constant.TaskPlatform("61"), info)
+	assert.Equal(t, selectedKey, task.PrivateData.Key)
+
+	// Verify FetchTask polls using task.PrivateData.Key and ParseTaskResult leaves Url empty for proxy.
+	pollResp, err := adaptor.FetchTask(srv.URL, task.PrivateData.Key, map[string]any{"task_id": upstreamID}, "")
+	require.NoError(t, err)
+	defer pollResp.Body.Close()
+	pollBody, err := io.ReadAll(pollResp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer "+selectedKey, pollAuth)
+
+	taskInfo, err := adaptor.ParseTaskResult(pollBody)
+	require.NoError(t, err)
+	assert.Equal(t, string(model.TaskStatusSuccess), taskInfo.Status)
+	assert.Empty(t, taskInfo.Url, "Url must be empty so task_polling constructs authenticated proxy URL")
+}
+
+func TestUploadRejectsInvalidMIMEAndOversizedImageLocally(t *testing.T) {
+	upstreamHit := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHit = true
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer srv.Close()
+
+	client := &Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+	t.Run("plain text disguised as png data URI rejected before hitting upstream", func(t *testing.T) {
+		fake := "data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte("<html>not an image</html>"))
+		_, taskErr := ResolveAndUploadImages(context.Background(), client, "sk-test", []InputImage{
+			{Source: fake, Role: "first_frame"},
+		})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "unsupported_image_mime", taskErr.Code)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.False(t, upstreamHit)
+	})
+
+	t.Run("oversized >30MiB image rejected locally", func(t *testing.T) {
+		huge := make([]byte, MaxUploadImageBytes+1)
+		copy(huge, tinyValidPNG())
+		_, taskErr := ResolveAndUploadImages(context.Background(), client, "sk-test", []InputImage{
+			{RawBytes: huge, Role: "first_frame"},
+		})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "image_too_large", taskErr.Code)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.False(t, upstreamHit)
+	})
+
+	t.Run("oversized base64 data URI rejected before decode", func(t *testing.T) {
+		hugePayload := "data:image/png;base64," + strings.Repeat("A", (MaxUploadImageBytes+1024)*4/3)
+		_, taskErr := ResolveAndUploadImages(context.Background(), client, "sk-test", []InputImage{
+			{Source: hugePayload, Role: "first_frame"},
+		})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "image_too_large", taskErr.Code)
+		assert.False(t, upstreamHit)
+	})
+}
+
+func TestParseTaskResultAndConvertToOpenAIVideo(t *testing.T) {
+	adaptor := &TaskAdaptor{}
+
+	t.Run("failed with object error", func(t *testing.T) {
+		info, err := adaptor.ParseTaskResult([]byte(`{"task_id":"vwt_1","status":"failed","error":{"code":"moderation","message":"prompt blocked"}}`))
+		require.NoError(t, err)
+		assert.Equal(t, string(model.TaskStatusFailure), info.Status)
+		assert.Equal(t, "prompt blocked", info.Reason)
+	})
+
+	t.Run("cancelled treated as failure for auto-refund", func(t *testing.T) {
+		info, err := adaptor.ParseTaskResult([]byte(`{"task_id":"vwt_2","status":"cancelled"}`))
+		require.NoError(t, err)
+		assert.Equal(t, string(model.TaskStatusFailure), info.Status)
+		assert.Equal(t, "task cancelled", info.Reason)
+	})
+
+	t.Run("ConvertToOpenAIVideo exposes public task ID, seconds, size, and proxy URL", func(t *testing.T) {
+		task := &model.Task{
+			TaskID:     "task_pub_99",
+			Status:     model.TaskStatusSuccess,
+			Progress:   "100%",
+			CreatedAt:  1700000000,
+			FinishTime: 1700000100,
+			Properties: model.Properties{OriginModelName: "kling-4.5"},
+			PrivateData: model.TaskPrivateData{
+				ResultURL: "https://example.com/v1/videos/task_pub_99/content",
+				BillingContext: &model.TaskBillingContext{
+					BillingSpec: "480p",
+					OtherRatios: map[string]float64{"seconds": 15, "resolution": 1.0}, // equal-price promo still reports 480p
+				},
+			},
+		}
+		raw, err := adaptor.ConvertToOpenAIVideo(task)
+		require.NoError(t, err)
+		var out map[string]any
+		require.NoError(t, common.Unmarshal(raw, &out))
+		assert.Equal(t, "task_pub_99", out["id"])
+		assert.Equal(t, "completed", out["status"])
+		assert.Equal(t, "kling-4.5", out["model"])
+		assert.Equal(t, "15", out["seconds"])
+		assert.Equal(t, "480p", out["size"])
+	})
+}
+
+func TestFetchTaskTreatsTransient429And5xxAsError(t *testing.T) {
+	for _, status := range []int{http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				_, _ = w.Write([]byte(`{"error":{"code":"rate_limit_exceeded","message":"try again later"}}`))
+			}))
+			defer srv.Close()
+
+			adaptor := &TaskAdaptor{}
+			resp, err := adaptor.FetchTask(srv.URL, "sk-test", map[string]any{"task_id": "vwt_123"}, "")
+			assert.Nil(t, resp)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "transient upstream status")
+		})
+	}
+}

@@ -3433,6 +3433,7 @@
     "No valid custom Auto groups remain. Add a group or restore global Auto.": "Aucun groupe Auto personnalisé valide ne subsiste. Ajoutez un groupe ou restaurez l’Auto global.",
     "No vendor data available": "Aucune donnée de fournisseur disponible",
     "No X Found": "Aucun X trouvé",
+    "No-output failure": "Échec sans sortie",
     "Node": "Nœud",
     "Node filters": "Filtres de nœuds",
     "Node Name": "Nom du nœud",

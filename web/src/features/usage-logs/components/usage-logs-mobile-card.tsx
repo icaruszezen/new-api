@@ -38,15 +38,16 @@ import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { LOG_TYPE_ENUM } from '../constants'
+import { EMPTY_FAILURE_LOG_DISPLAY, LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
 import { parseLogOther } from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
+  isRetryEmptyFailureLog,
   isTimingLogType,
 } from '../lib/utils'
-import type { LogCategory } from '../types'
+import type { LogCategory, LogOtherData } from '../types'
 import { StreamTpsCell, TimingMetricsCell } from './timing-metrics-cell'
 import { useUsageLogsContext } from './usage-logs-provider'
 
@@ -58,6 +59,9 @@ const logTypeRowTint: Record<number, string> = {
   [LOG_TYPE_ENUM.RETRY]:
     'bg-amber-50/40 dark:bg-amber-950/20 border-amber-200/50 dark:border-amber-900/30',
 }
+
+const emptyFailureRowTint =
+  'bg-amber-50 dark:bg-amber-950/30 border-amber-200/50 dark:border-amber-900/30'
 
 interface UsageLogsMobileListProps<TData> {
   table: Table<TData>
@@ -158,15 +162,18 @@ function SummaryField<TData>({
 function MobileLogTimeStatus({
   createdAt,
   type,
+  other,
 }: {
   createdAt: unknown
   type: unknown
+  other?: LogOtherData | null
 }) {
   const { t } = useTranslation()
   const timestamp = typeof createdAt === 'number' ? createdAt : undefined
   const logType = typeof type === 'number' ? type : undefined
-  const config = getLogTypeConfig(logType ?? LOG_TYPE_ENUM.UNKNOWN)
+  const config = getLogTypeConfig(logType ?? LOG_TYPE_ENUM.UNKNOWN, other)
   const variant = config.color as StatusVariant
+  const showRetryEmptyLabel = isRetryEmptyFailureLog(logType, other)
 
   return (
     <div className='space-y-1'>
@@ -175,7 +182,7 @@ function MobileLogTimeStatus({
       </div>
       <div
         className={cn(
-          'inline-flex items-center gap-1 text-xs leading-none font-medium',
+          'inline-flex flex-wrap items-center gap-1 text-xs leading-none font-medium',
           textColorMap[variant]
         )}
       >
@@ -184,6 +191,11 @@ function MobileLogTimeStatus({
           aria-hidden='true'
         />
         <span>{t(config.label)}</span>
+        {showRetryEmptyLabel && (
+          <span className='text-warning'>
+            · {t(EMPTY_FAILURE_LOG_DISPLAY.label)}
+          </span>
+        )}
       </div>
     </div>
   )
@@ -320,6 +332,7 @@ function CommonLogsCard<TData>({
   const modelCell = cells.get('model_name')
   const quotaCell = cells.get('quota')
   const rowData = cells.get('created_at')?.row.original as UsageLog | undefined
+  const other = rowData ? parseLogOther(rowData.other) : null
 
   return (
     <div className='space-y-2.5'>
@@ -336,6 +349,7 @@ function CommonLogsCard<TData>({
           <MobileLogTimeStatus
             createdAt={rowData?.created_at}
             type={rowData?.type}
+            other={other}
           />
         </div>
         <SummaryField
@@ -495,7 +509,15 @@ export function UsageLogsMobileList<TData>({
         const logType = (row.original as Record<string, unknown>).type as
           | number
           | undefined
-        const tintClass = logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        let tintClass = logType != null ? (logTypeRowTint[logType] ?? '') : ''
+        if (logCategory === 'common') {
+          const other = parseLogOther(
+            ((row.original as Record<string, unknown>).other as string) ?? ''
+          )
+          if (other?.empty_failure) {
+            tintClass = emptyFailureRowTint
+          }
+        }
 
         return (
           <div

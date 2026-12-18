@@ -141,4 +141,38 @@ describe('usage log details billing correction', () => {
       screen.getByText('status_code=502, upstream unavailable')
     ).toBeInTheDocument()
   })
+
+  test('renders No-output failure badge for type=5 empty_failure and dual badges for type=8 retry empty_failure', async () => {
+    const finalEmptyError: UsageLog = {
+      ...buildConsumeLog({ empty_failure: true }),
+      type: 5,
+      content: 'status_code=502, upstream stream ended before response output',
+    }
+    const { rerender } = render(
+      <DetailsDialog
+        log={finalEmptyError}
+        isAdmin={false}
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+    expect(await screen.findByText('No-output failure')).toBeInTheDocument()
+    expect(screen.queryByText('Error')).not.toBeInTheDocument()
+
+    const retryEmptyError: UsageLog = {
+      ...buildConsumeLog({ empty_failure: true }),
+      type: 8,
+      content: 'status_code=502, upstream stream ended before response output',
+    }
+    rerender(
+      <DetailsDialog
+        log={retryEmptyError}
+        isAdmin
+        open
+        onOpenChange={() => undefined}
+      />
+    )
+    expect(await screen.findByText('Retry Error')).toBeInTheDocument()
+    expect(screen.getByText('No-output failure')).toBeInTheDocument()
+  })
 })

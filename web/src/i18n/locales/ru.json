@@ -3433,6 +3433,7 @@
     "No valid custom Auto groups remain. Add a group or restore global Auto.": "Доступных пользовательских групп Auto не осталось. Добавьте группу или восстановите глобальный порядок Auto.",
     "No vendor data available": "Данных по поставщикам нет",
     "No X Found": "X не найдено",
+    "No-output failure": "Сбой без вывода",
     "Node": "Узел",
     "Node filters": "Фильтры узлов",
     "Node Name": "Имя узла",

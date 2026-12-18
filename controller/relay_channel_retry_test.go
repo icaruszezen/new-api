@@ -865,7 +865,5 @@ func TestRelayResponsesFirstTokenErrorSkipsDuplicateStreamErrorData(t *testing.T
 	assert.NotContains(t, body, "event: error", "FirstTokenErrorHandled must not append a duplicate SSE error frame")
 	assert.NotContains(t, body, "[DONE]", "Responses stream must not append a Chat Completions [DONE] sentinel")
 	assert.Empty(t, channelRetryConsumeLogs(t, db))
-	userQuota, tokenQuota := channelRetryUserAndTokenQuota(t, db)
-	assert.Equal(t, channelRetryTestQuota, userQuota)
-	assert.Equal(t, channelRetryTestQuota, tokenQuota)
+	waitForChannelRetryRefund(t, db)
 }

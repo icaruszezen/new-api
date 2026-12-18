@@ -47,9 +47,13 @@ type StreamStatus struct {
 	// DrainDuration is how long the upstream was read after the client left.
 	DrainDuration time.Duration
 
-	mu         sync.Mutex
-	Errors     []StreamErrorEntry
-	ErrorCount int
+	mu                  sync.Mutex
+	Errors              []StreamErrorEntry
+	ErrorCount          int
+	noEvent             bool
+	nonEventText        string
+	emptyFailure        bool
+	errorEventForwarded bool
 }
 
 func NewStreamStatus() *StreamStatus {
@@ -138,6 +142,90 @@ func (s *StreamStatus) TotalErrorCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.ErrorCount
+}
+
+// MarkNoEvent records that the stream carried no data event, along with the
+// start of any non-SSE text the upstream sent (such as a bare JSON/HTML error
+// body).
+func (s *StreamStatus) MarkNoEvent(nonEventText string) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.noEvent = true
+	s.nonEventText = nonEventText
+}
+
+// EndedWithoutEvent reports whether the upstream ended the stream before
+// sending a single data event. A client disconnect or ping write failure does
+// not count, because the upstream may still have been working on the request.
+func (s *StreamStatus) EndedWithoutEvent() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.noEvent && s.EndReason != StreamEndReasonClientGone && s.EndReason != StreamEndReasonPingFail
+}
+
+// NonEventText returns what the upstream sent outside SSE events in a stream
+// that carried none.
+func (s *StreamStatus) NonEventText() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.nonEventText
+}
+
+// MarkEmptyFailure explicitly marks a stream as a zero-substantive-output
+// failure (for example, a Responses pre-output failure after prelude events).
+func (s *StreamStatus) MarkEmptyFailure() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emptyFailure = true
+}
+
+// IsEmptyFailure reports whether the stream ended with zero substantive output,
+// either via zero SSE events or an explicit pre-output failure marker.
+func (s *StreamStatus) IsEmptyFailure() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.emptyFailure {
+		return true
+	}
+	return s.noEvent && s.EndReason != StreamEndReasonClientGone && s.EndReason != StreamEndReasonPingFail
+}
+
+// MarkErrorEventForwarded records that an in-stream SSE error event has already
+// been written to the client response, so controller error handling does not
+// append a duplicate SSE error frame.
+func (s *StreamStatus) MarkErrorEventForwarded() {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.errorEventForwarded = true
+}
+
+// ErrorEventForwarded reports whether an in-stream SSE error event was already
+// forwarded to the client on this stream.
+func (s *StreamStatus) ErrorEventForwarded() bool {
+	if s == nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.errorEventForwarded
 }
 
 func (s *StreamStatus) IsNormalEnd() bool {

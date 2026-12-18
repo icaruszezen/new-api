@@ -18,11 +18,16 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
-import { LOG_TYPE_ENUM, LOG_TYPE_FILTERS } from '../../constants'
+import {
+  EMPTY_FAILURE_LOG_DISPLAY,
+  LOG_TYPE_ENUM,
+  LOG_TYPE_FILTERS,
+} from '../../constants'
 import {
   buildApiParams,
   getLogTypeConfig,
   isDisplayableLogType,
+  isRetryEmptyFailureLog,
   isTimingLogType,
 } from '../utils'
 
@@ -70,5 +75,35 @@ describe('retry error log type support', () => {
       isAdmin: false,
     })
     expect(userParams.type).toBe(LOG_TYPE_ENUM.ERROR)
+  })
+
+  test('getLogTypeConfig maps type=5 and type=2 empty_failure to No-output failure while preserving Retry Error on type=8', () => {
+    expect(
+      getLogTypeConfig(LOG_TYPE_ENUM.ERROR, { empty_failure: true })
+    ).toEqual(EMPTY_FAILURE_LOG_DISPLAY)
+    expect(
+      getLogTypeConfig(LOG_TYPE_ENUM.CONSUME, { empty_failure: true })
+    ).toEqual(EMPTY_FAILURE_LOG_DISPLAY)
+    expect(
+      getLogTypeConfig(LOG_TYPE_ENUM.RETRY, { empty_failure: true })
+    ).toEqual({
+      value: 8,
+      label: 'Retry Error',
+      color: 'amber',
+    })
+    expect(
+      getLogTypeConfig(LOG_TYPE_ENUM.REFUND, { empty_failure: true })
+    ).toEqual({
+      value: 6,
+      label: 'Refund',
+      color: 'blue',
+    })
+    expect(
+      isRetryEmptyFailureLog(LOG_TYPE_ENUM.RETRY, { empty_failure: true })
+    ).toBe(true)
+    expect(
+      isRetryEmptyFailureLog(LOG_TYPE_ENUM.ERROR, { empty_failure: true })
+    ).toBe(false)
+    expect(isRetryEmptyFailureLog(LOG_TYPE_ENUM.RETRY, {})).toBe(false)
   })
 })

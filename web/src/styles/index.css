@@ -665,9 +665,11 @@ For commercial licensing, please contact support@quantumnous.com
   font-family: var(--next-font-mono);
 }
 
-/* Scoped typography for the redesigned next console home so other standalone
-   console pages keep their existing tokens until migrated. */
-[data-next-console-home] {
+/* Scoped typography for the redesigned next console home and its portaled
+   dialogs so other standalone console pages keep their existing tokens until
+   migrated. */
+[data-next-console-home],
+[data-next-console-dialog] {
   --radius: 0.5rem;
   --next-font-sans:
     'Inter Variable', 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
@@ -682,7 +684,8 @@ For commercial licensing, please contact support@quantumnous.com
   -moz-osx-font-smoothing: grayscale;
 }
 
-[data-next-console-home] :is(.font-mono, code, pre, kbd, samp) {
+:is([data-next-console-home], [data-next-console-dialog])
+  :is(.font-mono, code, pre, kbd, samp) {
   font-family: var(--next-font-mono);
 }
 

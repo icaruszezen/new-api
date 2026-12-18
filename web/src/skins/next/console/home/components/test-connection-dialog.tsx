@@ -22,15 +22,16 @@ import {
   Copy,
   FileText,
   Play,
+  X,
   Zap,
 } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
 import {
   Dialog,
+  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
@@ -51,7 +52,17 @@ import type { ApiKey } from '@/features/keys/types'
 import { cn } from '@/lib/utils'
 
 import { useTestConnection } from '../hooks/use-test-connection'
-import { CONSOLE_PRIMARY_BUTTON_CLASS } from '../lib/surface'
+import {
+  CONSOLE_DIALOG_CLOSE_CLASS,
+  CONSOLE_DIALOG_CONTENT_CLASS,
+  CONSOLE_DIALOG_FOOTER_CLASS,
+  CONSOLE_DIALOG_INPUT_CLASS,
+  CONSOLE_DIALOG_OVERLAY_CLASS,
+  CONSOLE_DIALOG_PRIMARY_BUTTON_CLASS,
+  CONSOLE_DIALOG_SECONDARY_BUTTON_CLASS,
+  CONSOLE_DIALOG_SELECT_CONTENT_CLASS,
+  CONSOLE_DIALOG_SELECT_TRIGGER_CLASS,
+} from '../lib/surface'
 import { formatKeyOptionLabel, TEST_PROMPT } from '../lib/test-connection'
 
 export function TestConnectionDialog(props: {
@@ -73,16 +84,21 @@ export function TestConnectionDialog(props: {
 
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='flex max-h-[min(85vh,40rem)] w-full flex-col gap-0 overflow-hidden p-0 sm:max-w-xl'>
+      <DialogContent
+        showCloseButton={false}
+        data-next-console-dialog=''
+        overlayClassName={CONSOLE_DIALOG_OVERLAY_CLASS}
+        className={CONSOLE_DIALOG_CONTENT_CLASS}
+      >
         <div
           data-slot='next-test-connection-dialog'
-          className='flex min-h-0 flex-1 flex-col'
+          className='relative flex min-h-0 flex-1 flex-col'
         >
-          <DialogHeader className='px-5 pt-5 pb-3'>
-            <p className='text-[11px] font-medium tracking-[0.16em] text-teal-700 uppercase dark:text-teal-300'>
+          <DialogHeader className='gap-1.5 pt-5 pr-14 pb-3.5 pl-5 sm:pt-6 sm:pr-14 sm:pl-6'>
+            <p className='text-[11px] font-medium tracking-[0.14em] text-slate-500 uppercase dark:text-slate-400'>
               {t('API KEY TEST')}
             </p>
-            <DialogTitle className='text-lg tracking-tight'>
+            <DialogTitle className='text-[19px] font-semibold tracking-tight text-slate-900 sm:text-[20px] dark:text-slate-50'>
               {t('Test request link')}
             </DialogTitle>
             <DialogDescription className='sr-only'>
@@ -92,7 +108,7 @@ export function TestConnectionDialog(props: {
             </DialogDescription>
           </DialogHeader>
 
-          <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-4'>
+          <div className='flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 pb-5 sm:px-6'>
             <Field label={t('Test API key')}>
               <Select
                 items={props.keys.map((key) => ({
@@ -108,12 +124,15 @@ export function TestConnectionDialog(props: {
                 disabled={!hasKeys}
               >
                 <SelectTrigger
-                  className='h-9 w-full'
+                  className={CONSOLE_DIALOG_SELECT_TRIGGER_CLASS}
                   aria-label={t('Test API key')}
                 >
                   <SelectValue placeholder={t('Select an API key')} />
                 </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
+                <SelectContent
+                  alignItemWithTrigger={false}
+                  className={CONSOLE_DIALOG_SELECT_CONTENT_CLASS}
+                >
                   <SelectGroup>
                     {props.keys.map((key) => (
                       <SelectItem key={key.id} value={String(key.id)}>
@@ -137,12 +156,15 @@ export function TestConnectionDialog(props: {
                 }}
               >
                 <SelectTrigger
-                  className='h-9 w-full'
+                  className={CONSOLE_DIALOG_SELECT_TRIGGER_CLASS}
                   aria-label={t('Request address')}
                 >
                   <SelectValue placeholder={t('Select an endpoint')} />
                 </SelectTrigger>
-                <SelectContent alignItemWithTrigger={false}>
+                <SelectContent
+                  alignItemWithTrigger={false}
+                  className={CONSOLE_DIALOG_SELECT_CONTENT_CLASS}
+                >
                   <SelectGroup>
                     {test.endpoints.map((item) => (
                       <SelectItem key={item.id} value={item.id}>
@@ -168,7 +190,7 @@ export function TestConnectionDialog(props: {
                   }}
                   placeholder={t('Select a model')}
                   emptyText='No models available for this key.'
-                  className='h-9 w-full'
+                  className={CONSOLE_DIALOG_INPUT_CLASS}
                 />
               </Field>
               <Field label={t('Request format')}>
@@ -183,12 +205,15 @@ export function TestConnectionDialog(props: {
                   }}
                 >
                   <SelectTrigger
-                    className='h-9 w-full'
+                    className={CONSOLE_DIALOG_SELECT_TRIGGER_CLASS}
                     aria-label={t('Request format')}
                   >
                     <SelectValue />
                   </SelectTrigger>
-                  <SelectContent alignItemWithTrigger={false}>
+                  <SelectContent
+                    alignItemWithTrigger={false}
+                    className={CONSOLE_DIALOG_SELECT_CONTENT_CLASS}
+                  >
                     <SelectGroup>
                       {test.formats.map((format) => (
                         <SelectItem key={format} value={format}>
@@ -209,31 +234,37 @@ export function TestConnectionDialog(props: {
             />
           </div>
 
-          <DialogFooter className='mx-0 mb-0'>
-            <Button
+          <DialogFooter className={CONSOLE_DIALOG_FOOTER_CLASS}>
+            <button
               type='button'
-              variant='outline'
-              className='rounded-[8px]'
+              className={CONSOLE_DIALOG_SECONDARY_BUTTON_CLASS}
               disabled={!canAct}
               onClick={() => {
                 void test.copyTestLink()
               }}
             >
-              <Copy aria-hidden='true' />
+              <Copy className='size-3.5' aria-hidden='true' />
               {t('Copy test link')}
-            </Button>
-            <Button
+            </button>
+            <button
               type='button'
-              className={CONSOLE_PRIMARY_BUTTON_CLASS}
+              className={CONSOLE_DIALOG_PRIMARY_BUTTON_CLASS}
               disabled={!canAct}
               onClick={() => {
                 void test.startTest()
               }}
             >
-              <Zap aria-hidden='true' />
+              <Zap className='size-3.5' aria-hidden='true' />
               {t('Start Test')}
-            </Button>
+            </button>
           </DialogFooter>
+
+          <DialogClose
+            aria-label={t('Close')}
+            className={CONSOLE_DIALOG_CLOSE_CLASS}
+          >
+            <X aria-hidden='true' className='size-4' />
+          </DialogClose>
         </div>
       </DialogContent>
     </Dialog>
@@ -249,7 +280,7 @@ function Field(props: {
     <div className='flex flex-col gap-2'>
       <Label
         htmlFor={props.htmlFor}
-        className='text-muted-foreground text-xs font-medium'
+        className='text-[12.5px] font-medium text-slate-500 dark:text-slate-400'
       >
         {props.label}
       </Label>
@@ -295,21 +326,24 @@ function ResultPanel(props: {
       aria-live='polite'
       aria-busy={props.phase === 'running'}
       className={cn(
-        'min-h-36 rounded-xl border px-4 py-3 text-sm',
+        'min-h-40 rounded-[12px] border px-4 py-3.5 text-sm transition-colors',
         props.phase === 'success' &&
-          'border-emerald-200 bg-emerald-50/80 dark:border-emerald-900 dark:bg-emerald-950/30',
-        props.phase === 'error' && 'border-destructive/30 bg-destructive/5',
-        props.phase === 'running' && 'border-primary/20 bg-primary/5',
-        isReady && 'border-border bg-muted/40'
+          'border-emerald-500/35 bg-emerald-50/35 dark:border-emerald-400/30 dark:bg-[#0c161f]',
+        props.phase === 'error' &&
+          'border-rose-500/35 bg-rose-50/35 dark:border-rose-400/30 dark:bg-[#17111b]',
+        props.phase === 'running' &&
+          'border-teal-500/35 bg-slate-50/80 ring-1 ring-teal-500/15 dark:border-teal-400/30 dark:bg-[#0c1420] dark:ring-teal-400/15',
+        isReady &&
+          'border-slate-200/85 bg-slate-50/75 dark:border-white/[0.08] dark:bg-[#0c131e]'
       )}
     >
       {isReady ? (
-        <div className='text-muted-foreground space-y-2'>
-          <p className='flex items-center gap-1.5 font-medium'>
+        <div className='space-y-2.5'>
+          <p className='flex items-center gap-1.5 text-[13.5px] font-medium text-slate-600 dark:text-slate-300'>
             {statusIcon}
             {statusLabel}
           </p>
-          <p>
+          <p className='text-[13.5px] text-slate-500 dark:text-slate-400'>
             {props.hasKeys
               ? t('Click Start Test to begin...')
               : t('Create an API key before testing the connection.')}
@@ -320,27 +354,29 @@ function ResultPanel(props: {
       {showExchange ? (
         <div className='space-y-3'>
           <div>
-            <p className='text-muted-foreground mb-1 flex items-center gap-1.5 text-xs font-medium'>
+            <p className='mb-1 flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400'>
               <FileText className='size-3.5' aria-hidden='true' />
               {t('Request content')}
             </p>
-            <p className='font-mono text-[13px]'>{TEST_PROMPT}</p>
+            <p className='font-mono text-[13px] text-slate-800 dark:text-slate-100'>
+              {TEST_PROMPT}
+            </p>
           </div>
-          <div className='border-border border-t border-dashed' />
+          <div className='border-t border-dashed border-slate-200/85 dark:border-white/[0.08]' />
           <div>
             <p
               className={cn(
                 'mb-1 flex items-center gap-1.5 text-xs font-medium',
                 props.phase === 'success' &&
                   'text-emerald-700 dark:text-emerald-400',
-                props.phase === 'error' && 'text-destructive',
-                props.phase === 'running' && 'text-primary'
+                props.phase === 'error' && 'text-rose-600 dark:text-rose-400',
+                props.phase === 'running' && 'text-teal-700 dark:text-teal-300'
               )}
             >
               {statusIcon}
               {statusLabel}
             </p>
-            <p className='font-mono text-[13px] whitespace-pre-wrap'>
+            <p className='font-mono text-[13px] whitespace-pre-wrap text-slate-800 dark:text-slate-100'>
               {resultBody}
             </p>
           </div>

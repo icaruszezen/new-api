@@ -69,7 +69,61 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
 	if !channel_monitoring_setting.IsEnabled() {
 		return
 	}
-	if !success && shouldIgnoreMonitorError(info.LastError) {
+	if !info.ClaimMonitorSampleRecord() {
+		return
+	}
+
+	attempts := info.MonitorGroupAttempts()
+	if success {
+		// auto 令牌跨分组重试成功时，为此前已耗尽失败的前序被监控分组记一次失败。
+		for _, attempt := range attempts {
+			if attempt.Succeeded || attempt.Group == info.UsingGroup || !attempt.HasCountableFailure {
+				continue
+			}
+			if failedMonitor, ok := Lookup(attempt.Group, info.OriginModelName); ok {
+				Record(Sample{
+					MonitorId: failedMonitor.Id,
+					Status:    model.ChannelMonitorStatusDown,
+					ChannelId: attempt.LastChannelId,
+					Source:    model.ChannelMonitorSourceUser,
+				})
+			}
+		}
+
+		monitor, ok := Lookup(info.UsingGroup, info.OriginModelName)
+		if !ok {
+			return
+		}
+		ttftMs, hasTtft := info.AttemptTtftMs()
+		Record(Sample{
+			MonitorId: monitor.Id,
+			Status:    resolveStatus(true, hasTtft, ttftMs),
+			TtftMs:    ttftMs,
+			HasTtft:   hasTtft,
+			ChannelId: info.GetChannelID(),
+			Source:    model.ChannelMonitorSourceUser,
+		})
+		return
+	}
+
+	if len(attempts) > 0 {
+		for _, attempt := range attempts {
+			if attempt.Succeeded || !attempt.HasCountableFailure {
+				continue
+			}
+			if monitor, ok := Lookup(attempt.Group, info.OriginModelName); ok {
+				Record(Sample{
+					MonitorId: monitor.Id,
+					Status:    model.ChannelMonitorStatusDown,
+					ChannelId: attempt.LastChannelId,
+					Source:    model.ChannelMonitorSourceUser,
+				})
+			}
+		}
+		return
+	}
+
+	if shouldIgnoreMonitorError(info.LastError) {
 		return
 	}
 	monitor, ok := Lookup(info.UsingGroup, info.OriginModelName)
@@ -77,18 +131,10 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
 		return
 	}
 
-	hasTtft := info.HasSendResponse()
-	ttftMs := 0
-	if hasTtft {
-		ttftMs = int(info.FirstResponseTime.Sub(info.StartTime).Milliseconds())
-		if ttftMs < 0 {
-			ttftMs = 0
-		}
-	}
-
+	ttftMs, hasTtft := info.AttemptTtftMs()
 	Record(Sample{
 		MonitorId: monitor.Id,
-		Status:    resolveStatus(success, hasTtft, ttftMs),
+		Status:    resolveStatus(false, hasTtft, ttftMs),
 		TtftMs:    ttftMs,
 		HasTtft:   hasTtft,
 		ChannelId: info.GetChannelID(),

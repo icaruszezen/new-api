@@ -29,6 +29,11 @@ func IsExcludedMonitorStatusError(err *types.NewAPIError) bool {
 	return false
 }
 
+// ShouldIgnoreError 判定该失败是否应从渠道监控成败分母中扣除。
+func ShouldIgnoreError(err *types.NewAPIError) bool {
+	return shouldIgnoreMonitorError(err)
+}
+
 // shouldIgnoreMonitorError 判定该失败是否应从渠道监控成败分母中扣除。
 // 对齐 sub2api V2 默认忽略分类，并排除全部 400 / 522 报错：这些错误不算成功，也不记失败。
 func shouldIgnoreMonitorError(err *types.NewAPIError) bool {

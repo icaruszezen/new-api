@@ -1,18 +1,29 @@
 package controller
 
 import (
+	"context"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/channelmonitor"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/config"
+	_ "github.com/QuantumNous/new-api/setting/perf_metrics_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestShouldSkipChannelMonitorSyntheticProbe(t *testing.T) {
@@ -145,4 +156,504 @@ func TestChannelMonitorProbeResultFromTest(t *testing.T) {
 			assert.Equal(t, testCase.expect, channelMonitorProbeResultFromTest(testCase.input))
 		})
 	}
+}
+
+func setupChannelMonitorProbeTestEnv(t *testing.T, monitorsJSON string, retryTimes int) *gorm.DB {
+	t.Helper()
+	db := setupModelListControllerTestDB(t)
+	require.NoError(t, db.AutoMigrate(
+		&model.Option{},
+		&model.Log{},
+		&model.Token{},
+		&model.UserSubscription{},
+		&model.ChannelMonitorBeat{},
+		&model.ChannelMonitorStat{},
+		&model.ChannelMonitorState{},
+	))
+
+	prevRetryTimes := common.RetryTimes
+	prevMemoryCache := common.MemoryCacheEnabled
+	prevAutoDisable := common.AutomaticDisableChannelEnabled
+	prevRequestInterval := common.RequestInterval
+	prevStreamingTimeout := constant.StreamingTimeout
+	prevModelPrices := ratio_setting.ModelPrice2JSONString()
+	savedConfigs := config.GlobalConfig.ExportAllConfigs()
+
+	common.RetryTimes = retryTimes
+	common.MemoryCacheEnabled = true
+	common.AutomaticDisableChannelEnabled = false
+	common.RequestInterval = 0
+	constant.StreamingTimeout = 300
+	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"channel-retry-model":0.01}`))
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"channel_monitoring_setting.enabled":  "true",
+		"channel_monitoring_setting.monitors": monitorsJSON,
+		"perf_metrics_setting.enabled":        "false",
+	}))
+	channelmonitor.InvalidateStatusCache()
+
+	t.Cleanup(func() {
+		for _, monitor := range channelmonitor.Monitors() {
+			_ = channelmonitor.ResetMonitorData(monitor.Id)
+		}
+		_ = db.Where("1 = 1").Delete(&model.Channel{}).Error
+		_ = db.Where("1 = 1").Delete(&model.Ability{}).Error
+		model.InitChannelCache()
+		_ = config.GlobalConfig.LoadFromDB(savedConfigs)
+		channelmonitor.InvalidateStatusCache()
+		common.RetryTimes = prevRetryTimes
+		common.MemoryCacheEnabled = prevMemoryCache
+		common.AutomaticDisableChannelEnabled = prevAutoDisable
+		common.RequestInterval = prevRequestInterval
+		constant.StreamingTimeout = prevStreamingTimeout
+		require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(prevModelPrices))
+	})
+
+	require.NoError(t, db.Create(&model.User{
+		Id:       1,
+		Username: "root",
+		Role:     common.RoleRootUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "default",
+		Quota:    channelRetryTestQuota,
+		Setting:  `{"accept_unset_model_ratio_model":true}`,
+	}).Error)
+	require.NoError(t, db.Create(&model.Token{
+		Id:          1,
+		UserId:      1,
+		Key:         channelRetryTestTokenKey,
+		Name:        "monitor-test-token",
+		Status:      common.TokenStatusEnabled,
+		RemainQuota: channelRetryTestQuota,
+	}).Error)
+
+	return db
+}
+
+func createMonitorTestChannel(t *testing.T, db *gorm.DB, id int, group string, priority int64, baseURL string, setting string, autoBan int) *model.Channel {
+	t.Helper()
+	weight := uint(1)
+	ch := &model.Channel{
+		Id:       id,
+		Type:     constant.ChannelTypeOpenAI,
+		Key:      fmt.Sprintf("sk-monitor-%d", id),
+		Name:     fmt.Sprintf("monitor-ch-%d", id),
+		Status:   common.ChannelStatusEnabled,
+		Models:   channelRetryTestModel,
+		Group:    group,
+		BaseURL:  &baseURL,
+		Priority: &priority,
+		Weight:   &weight,
+		AutoBan:  &autoBan,
+	}
+	if setting != "" {
+		ch.Setting = &setting
+	}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	return ch
+}
+
+func newClosedTestServerURL(t *testing.T) string {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	url := srv.URL
+	srv.Close()
+	return url
+}
+
+func TestRunChannelMonitorProbeTaskRetriesAcrossGroupChannels(t *testing.T) {
+	monitorsJSON := `[{"id":"m-group","name":"Group","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
+	common.AutomaticDisableChannelEnabled = true
+
+	var firstPostCount int
+	var secondPostCount int
+	var mu sync.Mutex
+
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			firstPostCount++
+			mu.Unlock()
+			w.Header().Set("Content-Type", channelRetryContentTypeJSON)
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = io.WriteString(w, channelRetryErrorBody)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(first.Close)
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			secondPostCount++
+			mu.Unlock()
+			w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.WriteString(w, channelRetryChatSSE)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(second.Close)
+
+	ch1 := createMonitorTestChannel(t, db, 201, "default", 10, first.URL, "", 1)
+	ch2 := createMonitorTestChannel(t, db, 202, "default", 5, second.URL, "", 1)
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Monitors)
+	assert.Equal(t, 1, summary.Probed)
+	assert.Equal(t, 0, summary.Failed)
+	assert.Equal(t, 1, summary.Pinged)
+
+	mu.Lock()
+	assert.Equal(t, 1, firstPostCount, "highest-priority channel is attempted first")
+	assert.Equal(t, 1, secondPostCount, "probe retries lower-priority backup channel in the same group")
+	mu.Unlock()
+
+	channelmonitor.InvalidateStatusCache()
+	status, err := channelmonitor.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Monitors, 1)
+	assert.Equal(t, channelmonitor.MonitorStatusUp, status.Monitors[0].Status)
+	assert.Greater(t, status.Monitors[0].PingMs, 0)
+	require.Len(t, status.Monitors[0].Beats, 1)
+	assert.Equal(t, int64(1), status.Monitors[0].Beats[0].RequestUp)
+	assert.Equal(t, int64(0), status.Monitors[0].Beats[0].RequestDown)
+
+	states, err := model.GetChannelMonitorStates([]string{"m-group"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, ch2.Id, states[0].ChannelId, "ping must be recorded against the winning channel")
+	assert.Greater(t, states[0].PingMs, 0)
+
+	// Synthetic probe must remain side-effect-free: no Auto-Ban and no consume/error logs.
+	var reloaded model.Channel
+	require.NoError(t, db.First(&reloaded, ch1.Id).Error)
+	assert.Equal(t, common.ChannelStatusEnabled, reloaded.Status)
+	var logCount int64
+	require.NoError(t, db.Model(&model.Log{}).Count(&logCount).Error)
+	assert.Zero(t, logCount)
+}
+
+func TestRunChannelMonitorProbeTaskRetriesMultiKeyChannel(t *testing.T) {
+	monitorsJSON := `[{"id":"m-multikey","name":"MultiKey","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
+
+	var seenAuth []string
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seenAuth = append(seenAuth, auth)
+		mu.Unlock()
+		if auth == "Bearer sk-bad" {
+			w.Header().Set("Content-Type", channelRetryContentTypeJSON)
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = io.WriteString(w, `{"error":{"message":"invalid api key","type":"invalid_request_error"}}`)
+			return
+		}
+		w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, channelRetryChatSSE)
+	}))
+	t.Cleanup(upstream.Close)
+
+	priority := int64(10)
+	weight := uint(1)
+	autoBan := 1
+	ch := &model.Channel{
+		Id:       211,
+		Type:     constant.ChannelTypeOpenAI,
+		Key:      "sk-bad\nsk-good",
+		Name:     "multi-key-ch",
+		Status:   common.ChannelStatusEnabled,
+		Models:   channelRetryTestModel,
+		Group:    "default",
+		BaseURL:  &upstream.URL,
+		Priority: &priority,
+		Weight:   &weight,
+		AutoBan:  &autoBan,
+		ChannelInfo: model.ChannelInfo{
+			IsMultiKey:           true,
+			MultiKeySize:         2,
+			MultiKeyMode:         constant.MultiKeyModePolling,
+			MultiKeyPollingIndex: 0,
+			MultiKeyStatusList: map[int]int{
+				0: common.ChannelStatusEnabled,
+				1: common.ChannelStatusEnabled,
+			},
+		},
+	}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Probed)
+	assert.Equal(t, 0, summary.Failed)
+
+	mu.Lock()
+	assert.Equal(t, []string{"Bearer sk-bad", "Bearer sk-good"}, seenAuth)
+	mu.Unlock()
+
+	channelmonitor.InvalidateStatusCache()
+	status, err := channelmonitor.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Monitors, 1)
+	assert.Equal(t, channelmonitor.MonitorStatusUp, status.Monitors[0].Status)
+}
+
+func TestRunChannelMonitorProbeTaskHonorsSameChannelRetry(t *testing.T) {
+	monitorsJSON := `[{"id":"m-same-ch","name":"SameChannel","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+
+	var postAttempts int
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		mu.Lock()
+		postAttempts++
+		attempt := postAttempts
+		mu.Unlock()
+		if attempt == 1 {
+			w.Header().Set("Content-Type", channelRetryContentTypeJSON)
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = io.WriteString(w, channelRetryErrorBody)
+			return
+		}
+		w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, channelRetryChatSSE)
+	}))
+	t.Cleanup(upstream.Close)
+
+	createMonitorTestChannel(t, db, 221, "default", 10, upstream.URL, `{"retry_times":1,"retry_interval_ms":0}`, 0)
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Probed)
+	assert.Equal(t, 0, summary.Failed)
+
+	mu.Lock()
+	assert.Equal(t, 2, postAttempts)
+	mu.Unlock()
+
+	channelmonitor.InvalidateStatusCache()
+	status, err := channelmonitor.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Monitors, 1)
+	assert.Equal(t, channelmonitor.MonitorStatusUp, status.Monitors[0].Status)
+}
+
+func TestRunChannelMonitorProbeTaskMixedExcludedAndCountableFailures(t *testing.T) {
+	cases := []struct {
+		name           string
+		firstStatus    int
+		secondStatus   int
+		wantSecondHits int
+		wantFailed     int
+		wantStatus     string
+		wantBeats      int
+	}{
+		{
+			name:           "retryable 522 retries backup channel and succeeds",
+			firstStatus:    522,
+			secondStatus:   http.StatusOK,
+			wantSecondHits: 1,
+			wantFailed:     0,
+			wantStatus:     channelmonitor.MonitorStatusUp,
+			wantBeats:      1,
+		},
+		{
+			name:           "countable 502 followed by ignored 522 still counts as down",
+			firstStatus:    http.StatusBadGateway,
+			secondStatus:   522,
+			wantSecondHits: 1,
+			wantFailed:     1,
+			wantStatus:     channelmonitor.MonitorStatusDown,
+			wantBeats:      1,
+		},
+		{
+			name:           "all attempts returning 522 are ignored",
+			firstStatus:    522,
+			secondStatus:   522,
+			wantSecondHits: 1,
+			wantFailed:     0,
+			wantStatus:     channelmonitor.MonitorStatusUnknown,
+			wantBeats:      0,
+		},
+		{
+			name:           "non-retryable 400 stops immediately and is ignored",
+			firstStatus:    http.StatusBadRequest,
+			secondStatus:   http.StatusOK,
+			wantSecondHits: 0,
+			wantFailed:     0,
+			wantStatus:     channelmonitor.MonitorStatusUnknown,
+			wantBeats:      0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			monitorsJSON := `[{"id":"m-mixed","name":"Mixed","group":"default","model":"channel-retry-model","enabled":true}]`
+			db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
+
+			var secondHits int
+			var mu sync.Mutex
+			makeUpstream := func(statusCode int, countPost *int) *httptest.Server {
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.Method != http.MethodPost {
+						w.WriteHeader(http.StatusOK)
+						return
+					}
+					if countPost != nil {
+						mu.Lock()
+						*countPost++
+						mu.Unlock()
+					}
+					if statusCode != http.StatusOK {
+						w.Header().Set("Content-Type", channelRetryContentTypeJSON)
+						w.WriteHeader(statusCode)
+						_, _ = io.WriteString(w, channelRetryErrorBody)
+						return
+					}
+					w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+					w.WriteHeader(http.StatusOK)
+					_, _ = io.WriteString(w, channelRetryChatSSE)
+				}))
+				t.Cleanup(srv.Close)
+				return srv
+			}
+
+			first := makeUpstream(tc.firstStatus, nil)
+			second := makeUpstream(tc.secondStatus, &secondHits)
+
+			createMonitorTestChannel(t, db, 231, "default", 10, first.URL, "", 0)
+			createMonitorTestChannel(t, db, 232, "default", 5, second.URL, "", 0)
+			model.InitChannelCache()
+
+			summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+			require.NoError(t, err)
+			assert.Equal(t, 1, summary.Probed)
+			assert.Equal(t, tc.wantFailed, summary.Failed)
+
+			mu.Lock()
+			assert.Equal(t, tc.wantSecondHits, secondHits)
+			mu.Unlock()
+
+			channelmonitor.InvalidateStatusCache()
+			status, err := channelmonitor.Status()
+			require.NoError(t, err)
+			require.Len(t, status.Monitors, 1)
+			assert.Equal(t, tc.wantStatus, status.Monitors[0].Status)
+			assert.Len(t, status.Monitors[0].Beats, tc.wantBeats)
+		})
+	}
+}
+
+func TestRunChannelMonitorProbeTaskActiveGroupPingFallsBack(t *testing.T) {
+	monitorsJSON := `[{"id":"m-ping","name":"PingFallback","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
+
+	// Mark monitor active with a recent beat so synthetic probing is skipped.
+	require.NoError(t, model.TouchChannelMonitorBeatTs("m-ping", time.Now().Unix(), model.ChannelMonitorSourceUser))
+
+	deadURL := newClosedTestServerURL(t)
+	var secondPostHits int
+	var mu sync.Mutex
+	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			mu.Lock()
+			secondPostHits++
+			mu.Unlock()
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(healthy.Close)
+
+	createMonitorTestChannel(t, db, 241, "default", 10, deadURL, "", 0)
+	ch2 := createMonitorTestChannel(t, db, 242, "default", 5, healthy.URL, "", 0)
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, summary.Probed, "active group must not trigger synthetic chat probes")
+	assert.Equal(t, 1, summary.Pinged, "ping must fall back to healthy backup channel in the group")
+
+	mu.Lock()
+	assert.Zero(t, secondPostHits)
+	mu.Unlock()
+
+	states, err := model.GetChannelMonitorStates([]string{"m-ping"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, ch2.Id, states[0].ChannelId)
+	assert.Greater(t, states[0].PingMs, 0)
+}
+
+func TestRelayStreamingRetryRecordsGroupSuccessWithWinningAttemptTtft(t *testing.T) {
+	monitorsJSON := `[{"id":"m-relay","name":"RelayGroup","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
+
+	const firstAttemptDelay = 180 * time.Millisecond
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(firstAttemptDelay)
+		w.Header().Set("Content-Type", channelRetryContentTypeJSON)
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, channelRetryErrorBody)
+	}))
+	t.Cleanup(first.Close)
+
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, channelRetryChatSSE)
+	}))
+	t.Cleanup(second.Close)
+
+	ch1 := createMonitorTestChannel(t, db, 251, "default", 10, first.URL, "", 0)
+	createMonitorTestChannel(t, db, 252, "default", 5, second.URL, "", 0)
+	model.InitChannelCache()
+
+	streamReq := `{"model":"channel-retry-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	c, recorder := newChannelRetryRelayContext(t, "/v1/chat/completions", ch1, streamReq)
+
+	Relay(c, types.RelayFormatOpenAI)
+
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	assert.Equal(t, []string{"251", "252"}, c.GetStringSlice("use_channel"))
+
+	var beat channelmonitor.BeatView
+	require.Eventually(t, func() bool {
+		channelmonitor.InvalidateStatusCache()
+		status, err := channelmonitor.Status()
+		if err != nil || len(status.Monitors) != 1 || len(status.Monitors[0].Beats) != 1 {
+			return false
+		}
+		beat = status.Monitors[0].Beats[0]
+		return true
+	}, 3*time.Second, 20*time.Millisecond)
+
+	assert.Equal(t, model.ChannelMonitorStatusUp, beat.Status)
+	assert.Equal(t, int64(1), beat.RequestTotal)
+	assert.Equal(t, int64(1), beat.RequestUp)
+	assert.Equal(t, int64(0), beat.RequestDown)
+	assert.Less(t, beat.TtftMs, int(firstAttemptDelay.Milliseconds()),
+		"winning-attempt TTFT must exclude the failed first channel's delay")
 }

@@ -85,6 +85,15 @@ type TokenCountMeta struct {
 	estimatePromptTokens int
 }
 
+// MonitorGroupAttempt records the aggregated channel-monitor outcome of all
+// relay attempts executed against one concrete group during a single request.
+type MonitorGroupAttempt struct {
+	Group               string
+	LastChannelId       int
+	HasCountableFailure bool
+	Succeeded           bool
+}
+
 type RelayInfo struct {
 	TokenId           int
 	TokenKey          string
@@ -95,10 +104,18 @@ type RelayInfo struct {
 	TokenUnlimited    bool
 	StartTime         time.Time
 	FirstResponseTime time.Time
+	// AttemptStartTime marks the start of the active upstream attempt so
+	// channel monitoring measures the winning attempt's TTFT after retries
+	// without altering StartTime used by billing and request logs.
+	AttemptStartTime         time.Time
+	attemptFirstResponseTime time.Time
 	// firstResponseSet 是首字时间的原子门闩：零值 false 表示尚未记录。
 	// 流式转发的扫描器 goroutine 与「假首字」prelude goroutine 可能并发调用
 	// SetFirstResponseTime，用 CAS 保证仅一个 goroutine 写入 FirstResponseTime。
-	firstResponseSet atomic.Bool
+	firstResponseSet      atomic.Bool
+	monitorMu             sync.Mutex
+	monitorGroupAttempts  []MonitorGroupAttempt
+	monitorSampleRecorded atomic.Bool
 	//SendLastReasoningResponse bool
 	IsStream                      bool
 	ImageUpstreamStreamSynthesize bool // upstream SSE, synthesize non-stream response for client
@@ -566,8 +583,10 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		RequestHeaders: cloneRequestHeaders(c),
 		IsStream:       isStream,
 
-		StartTime:         startTime,
-		FirstResponseTime: startTime.Add(-time.Second),
+		StartTime:                startTime,
+		FirstResponseTime:        startTime.Add(-time.Second),
+		AttemptStartTime:         startTime,
+		attemptFirstResponseTime: startTime.Add(-time.Second),
 		ThinkingContentInfo: ThinkingContentInfo{
 			IsFirstThinkingContent:  true,
 			SendLastThinkingContent: false,
@@ -901,20 +920,50 @@ func (info *RelayInfo) IsFirstResponsePending() bool {
 	return info != nil && !info.firstResponseSet.Load()
 }
 
+func (info *RelayInfo) effectiveAttemptStartTime() time.Time {
+	if !info.AttemptStartTime.IsZero() {
+		return info.AttemptStartTime
+	}
+	return info.StartTime
+}
+
+// MarkAttemptStart resets the winning-attempt clock when a retry starts so
+// channel monitoring records only the successful attempt's TTFT.
+func (info *RelayInfo) MarkAttemptStart(now time.Time) {
+	if info == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	info.AttemptStartTime = now
+	info.attemptFirstResponseTime = now.Add(-time.Second)
+}
+
 func (info *RelayInfo) SetFirstResponseTime() {
 	if info.firstResponseSet.CompareAndSwap(false, true) {
 		now := time.Now()
 		info.FirstResponseTime = now
+		info.attemptFirstResponseTime = now
 		// 「流式假首字」：仅伪造日志/指标中记录的首字时间，不向客户端发送任何内容。
 		// 将记录的首字时间设为 StartTime + 随机延迟，使日志中的首字时间落在配置区间；
 		// 限制不晚于真实首字时间，避免出现首字晚于完成时间这类不一致。
 		if info.shouldFakeStreamFirstResponseTime() {
-			faked := info.StartTime.Add(info.randomStreamPreludeDelay())
+			delay := info.randomStreamPreludeDelay()
+			faked := info.StartTime.Add(delay)
 			if !faked.After(info.StartTime) {
 				faked = info.StartTime.Add(time.Nanosecond)
 			}
 			if faked.Before(now) {
 				info.FirstResponseTime = faked
+			}
+			attemptStart := info.effectiveAttemptStartTime()
+			attemptFaked := attemptStart.Add(delay)
+			if !attemptFaked.After(attemptStart) {
+				attemptFaked = attemptStart.Add(time.Nanosecond)
+			}
+			if attemptFaked.Before(now) {
+				info.attemptFirstResponseTime = attemptFaked
 			}
 		}
 	}
@@ -922,6 +971,100 @@ func (info *RelayInfo) SetFirstResponseTime() {
 
 func (info *RelayInfo) HasSendResponse() bool {
 	return info.FirstResponseTime.After(info.StartTime)
+}
+
+// AttemptTtftMs returns the first-token latency of the winning attempt in
+// milliseconds, excluding prior failed attempts and retry waits.
+func (info *RelayInfo) AttemptTtftMs() (int, bool) {
+	if info == nil || !info.HasSendResponse() {
+		return 0, false
+	}
+	attemptStart := info.effectiveAttemptStartTime()
+	first := info.attemptFirstResponseTime
+	if first.IsZero() || first.Before(attemptStart) {
+		if !info.FirstResponseTime.Before(attemptStart) {
+			first = info.FirstResponseTime
+		} else if info.FirstResponseTime.After(info.StartTime) {
+			ms := int(info.FirstResponseTime.Sub(info.StartTime).Milliseconds())
+			if ms < 0 {
+				ms = 0
+			}
+			return ms, true
+		} else {
+			return 0, false
+		}
+	}
+	ms := int(first.Sub(attemptStart).Milliseconds())
+	if ms < 0 {
+		ms = 0
+	}
+	return ms, true
+}
+
+func (info *RelayInfo) RecordMonitorGroupFailure(group string, channelId int, countable bool) {
+	if info == nil {
+		return
+	}
+	group = strings.TrimSpace(group)
+	if group == "" || group == "auto" {
+		return
+	}
+	info.monitorMu.Lock()
+	defer info.monitorMu.Unlock()
+	for i := range info.monitorGroupAttempts {
+		if info.monitorGroupAttempts[i].Group == group {
+			info.monitorGroupAttempts[i].LastChannelId = channelId
+			if countable {
+				info.monitorGroupAttempts[i].HasCountableFailure = true
+			}
+			return
+		}
+	}
+	info.monitorGroupAttempts = append(info.monitorGroupAttempts, MonitorGroupAttempt{
+		Group:               group,
+		LastChannelId:       channelId,
+		HasCountableFailure: countable,
+	})
+}
+
+func (info *RelayInfo) RecordMonitorGroupSuccess(group string, channelId int) {
+	if info == nil {
+		return
+	}
+	group = strings.TrimSpace(group)
+	if group == "" || group == "auto" {
+		return
+	}
+	info.monitorMu.Lock()
+	defer info.monitorMu.Unlock()
+	for i := range info.monitorGroupAttempts {
+		if info.monitorGroupAttempts[i].Group == group {
+			info.monitorGroupAttempts[i].LastChannelId = channelId
+			info.monitorGroupAttempts[i].Succeeded = true
+			return
+		}
+	}
+	info.monitorGroupAttempts = append(info.monitorGroupAttempts, MonitorGroupAttempt{
+		Group:         group,
+		LastChannelId: channelId,
+		Succeeded:     true,
+	})
+}
+
+func (info *RelayInfo) MonitorGroupAttempts() []MonitorGroupAttempt {
+	if info == nil {
+		return nil
+	}
+	info.monitorMu.Lock()
+	defer info.monitorMu.Unlock()
+	if len(info.monitorGroupAttempts) == 0 {
+		return nil
+	}
+	return slices.Clone(info.monitorGroupAttempts)
+}
+
+func (info *RelayInfo) ClaimMonitorSampleRecord() bool {
+	return info != nil && info.monitorSampleRecorded.CompareAndSwap(false, true)
 }
 
 // StreamWriteMutex 返回流式写客户端的共享互斥锁。若未初始化则惰性创建，
@@ -986,6 +1129,12 @@ func (info *RelayInfo) resetResponseTracking() {
 		info.FirstResponseTime = info.StartTime.Add(-time.Second)
 	} else {
 		info.FirstResponseTime = time.Time{}
+	}
+	attemptStart := info.effectiveAttemptStartTime()
+	if !attemptStart.IsZero() {
+		info.attemptFirstResponseTime = attemptStart.Add(-time.Second)
+	} else {
+		info.attemptFirstResponseTime = time.Time{}
 	}
 }
 

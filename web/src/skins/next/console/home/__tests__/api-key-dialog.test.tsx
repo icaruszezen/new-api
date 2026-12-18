@@ -339,4 +339,52 @@ describe('next API key dialog', () => {
       document.querySelector('[data-slot="next-api-key-dialog"]')
     ).toBeTruthy()
   })
+
+  test('tracks active expiry preset pill and clears it on manual time edit', async () => {
+    const user = userEvent.setup()
+    renderDialog('create')
+
+    await waitFor(() => {
+      expect(findButton('Create key')).toBeEnabled()
+    })
+
+    expect(document.querySelector('[data-next-console-dialog]')).not.toBeNull()
+    expect(
+      document.querySelector('[data-slot="next-api-key-dialog-body"]')
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeVisible()
+
+    await user.click(screen.getByRole('tab', { name: 'Quota Settings' }))
+
+    const neverButton = screen.getByRole('button', { name: 'Never' })
+    const monthButton = screen.getByRole('button', { name: '1 Month' })
+    const dayButton = screen.getByRole('button', { name: '1 Day' })
+    const hourButton = screen.getByRole('button', { name: '1 Hour' })
+
+    expect(neverButton).toHaveAttribute('aria-pressed', 'true')
+    expect(monthButton).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(monthButton)
+    expect(monthButton).toHaveAttribute('aria-pressed', 'true')
+    expect(neverButton).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(dayButton)
+    expect(dayButton).toHaveAttribute('aria-pressed', 'true')
+    expect(monthButton).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(hourButton)
+    expect(hourButton).toHaveAttribute('aria-pressed', 'true')
+    expect(dayButton).toHaveAttribute('aria-pressed', 'false')
+
+    fireEvent.change(screen.getByLabelText('Time'), {
+      target: { value: '12:30' },
+    })
+    expect(neverButton).toHaveAttribute('aria-pressed', 'false')
+    expect(monthButton).toHaveAttribute('aria-pressed', 'false')
+    expect(dayButton).toHaveAttribute('aria-pressed', 'false')
+    expect(hourButton).toHaveAttribute('aria-pressed', 'false')
+
+    await user.click(screen.getByRole('button', { name: 'Clear' }))
+    expect(neverButton).toHaveAttribute('aria-pressed', 'true')
+  })
 })

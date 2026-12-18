@@ -21,6 +21,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { cn } from '@/lib/utils'
 import { RatioTag } from '@/skins/next/pricing/components/ratio-tag'
 
 import type { GroupPickerOption } from '../lib/group-picker'
@@ -55,13 +56,25 @@ export function GroupPickerField(props: GroupPickerFieldProps) {
         disabled={props.disabled}
         data-slot='next-group-picker-trigger'
         onClick={() => setOpen(true)}
-        className='border-input bg-muted/40 hover:bg-muted/55 hover:text-foreground h-auto min-h-14 w-full justify-between gap-2 rounded-lg px-3 py-2 text-start shadow-none sm:min-h-20 sm:gap-3 sm:px-4 sm:py-3'
+        className={cn(
+          'h-auto min-h-16 w-full justify-between gap-2 rounded-[12px] border border-slate-200/95 bg-white px-4 py-3 text-start font-normal shadow-none transition-colors hover:border-slate-300 hover:bg-slate-50/75 hover:text-slate-900 focus-visible:border-teal-500/75 focus-visible:ring-[3px] focus-visible:ring-teal-500/18 sm:min-h-20 sm:gap-3 dark:border-white/[0.11] dark:bg-[#0e1623] dark:hover:border-white/[0.18] dark:hover:bg-[#111b2a] dark:hover:text-slate-100 dark:focus-visible:border-teal-400/75 dark:focus-visible:ring-teal-400/20',
+          selected
+            ? 'text-slate-900 dark:text-slate-100'
+            : 'text-slate-600 dark:text-slate-300'
+        )}
       >
         <span className='flex min-w-0 flex-1 items-center justify-between gap-2 sm:gap-3'>
           <span className='min-w-0'>
-            <span className='block truncate font-medium'>{selectedLabel}</span>
+            <span
+              className={cn(
+                'block truncate text-[15px]',
+                selected ? 'font-medium' : 'font-normal'
+              )}
+            >
+              {selectedLabel}
+            </span>
             {selected?.desc ? (
-              <span className='text-muted-foreground block truncate text-[11px] sm:text-xs'>
+              <span className='mt-0.5 block truncate text-xs text-slate-500 dark:text-slate-400'>
                 {selected.desc}
               </span>
             ) : null}
@@ -74,7 +87,7 @@ export function GroupPickerField(props: GroupPickerFieldProps) {
         </span>
         <ChevronsUpDown
           aria-hidden='true'
-          className='size-4 shrink-0 opacity-50'
+          className='size-4 shrink-0 text-slate-400 dark:text-slate-500'
         />
       </Button>
       <GroupPickerDialog

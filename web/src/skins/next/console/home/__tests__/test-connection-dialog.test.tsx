@@ -21,9 +21,9 @@ import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import type { ApiInfoItem } from '@/features/dashboard/types'
 import { ApiKeysProvider } from '@/features/keys/components/api-keys-provider'
 import type { ApiKey } from '@/features/keys/types'
-import type { ApiInfoItem } from '@/features/dashboard/types'
 
 const apiMocks = vi.hoisted(() => ({
   fetchTokenKey: vi.fn(),
@@ -53,9 +53,8 @@ vi.mock('sonner', () => ({
   },
 }))
 
-const { TestConnectionDialog } = await import(
-  '../components/test-connection-dialog'
-)
+const { TestConnectionDialog } =
+  await import('../components/test-connection-dialog')
 
 function makeKey(overrides: Partial<ApiKey> = {}): ApiKey {
   return {
@@ -170,7 +169,9 @@ describe('next test connection dialog', () => {
       screen.getByText('Create an API key before testing the connection.')
     ).toBeVisible()
     expect(screen.getByRole('button', { name: 'Start Test' })).toBeDisabled()
-    expect(screen.getByRole('button', { name: 'Copy test link' })).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Copy test link' })
+    ).toBeDisabled()
   })
 
   test('replaces the model list when a limited key is selected', async () => {
@@ -205,12 +206,14 @@ describe('next test connection dialog', () => {
     const user = userEvent.setup()
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        createSseResponse([
-          'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"I am okay"}}\n\n',
-          'data: {"type":"message_stop"}\n\n',
-        ])
-      )
+      vi
+        .fn()
+        .mockResolvedValue(
+          createSseResponse([
+            'data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"I am okay"}}\n\n',
+            'data: {"type":"message_stop"}\n\n',
+          ])
+        )
     )
     renderDialog({
       keys: [
@@ -253,12 +256,14 @@ describe('next test connection dialog', () => {
     const user = userEvent.setup()
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue(
-        createSseResponse([
-          'data: {"type":"response.output_text.delta","delta":"Yes, I\'m okay"}\n\n',
-          'data: {"type":"response.completed"}\n\n',
-        ])
-      )
+      vi
+        .fn()
+        .mockResolvedValue(
+          createSseResponse([
+            'data: {"type":"response.output_text.delta","delta":"Yes, I\'m okay"}\n\n',
+            'data: {"type":"response.completed"}\n\n',
+          ])
+        )
     )
     renderDialog()
 
@@ -338,9 +343,12 @@ describe('next test connection dialog', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
-        new Response(JSON.stringify({ error: { message: 'model not found' } }), {
-          status: 400,
-        })
+        new Response(
+          JSON.stringify({ error: { message: 'model not found' } }),
+          {
+            status: 400,
+          }
+        )
       )
     )
     renderDialog()
@@ -372,5 +380,15 @@ describe('next test connection dialog', () => {
     expect(copied).toContain('are you ok?')
     expect(copied).toContain('"input":')
     expect(apiMocks.toastSuccess).toHaveBeenCalledWith('Copied to clipboard')
+  })
+
+  test('exposes the next console dialog scope and closes via the close button', async () => {
+    const user = userEvent.setup()
+    const { onOpenChange } = renderDialog()
+
+    expect(document.querySelector('[data-next-console-dialog]')).not.toBeNull()
+
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(onOpenChange).toHaveBeenCalledWith(false, expect.anything())
   })
 })

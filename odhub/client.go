@@ -69,14 +69,39 @@ func NewClient(baseURL, proxy string) (*Client, error) {
 	}, nil
 }
 
+func cloneClientStripCrossOriginAuth(base *http.Client, fallbackTimeout time.Duration) *http.Client {
+	if base == nil {
+		base = &http.Client{Timeout: fallbackTimeout}
+	}
+	clientCopy := *base
+	baseCheckRedirect := base.CheckRedirect
+	clientCopy.CheckRedirect = func(redirectReq *http.Request, via []*http.Request) error {
+		if baseCheckRedirect != nil {
+			if err := baseCheckRedirect(redirectReq, via); err != nil {
+				return err
+			}
+		} else if len(via) >= 10 {
+			return fmt.Errorf("stopped after 10 redirects")
+		}
+		if len(via) > 0 && via[0].URL != nil && redirectReq.URL != nil {
+			if !strings.EqualFold(redirectReq.URL.Host, via[0].URL.Host) ||
+				!strings.EqualFold(redirectReq.URL.Scheme, via[0].URL.Scheme) {
+				redirectReq.Header.Del("Authorization")
+			}
+		}
+		return nil
+	}
+	return &clientCopy
+}
+
 func (c *Client) httpClient() *http.Client {
 	if c.HTTPClient != nil {
-		return c.HTTPClient
+		return cloneClientStripCrossOriginAuth(c.HTTPClient, defaultClientTimeout)
 	}
 	if hc := service.GetHttpClient(); hc != nil {
-		return hc
+		return cloneClientStripCrossOriginAuth(hc, defaultClientTimeout)
 	}
-	return &http.Client{Timeout: defaultClientTimeout}
+	return cloneClientStripCrossOriginAuth(nil, defaultClientTimeout)
 }
 
 func (c *Client) endpoint(path string) string {

@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -711,6 +712,91 @@ func TestExtractMultipartInputMetadataOrderingAndDeduplication(t *testing.T) {
 		assert.Equal(t, "last_frame", norm.Images[1].Role)
 		assert.Equal(t, "tail.png", norm.Images[1].Filename)
 	})
+
+	t.Run("rejects file plus text field under same single-role key", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "file and text collision"))
+		part, err := writer.CreateFormFile("input_reference", "first.png")
+		require.NoError(t, err)
+		_, err = part.Write(pngBytes)
+		require.NoError(t, err)
+		require.NoError(t, writer.WriteField("input_reference", pngURI))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_image_role", taskErr.Code)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.True(t, taskErr.LocalError)
+	})
+
+	t.Run("rejects duplicate text fields under same single-role key", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "duplicate first_frame text"))
+		require.NoError(t, writer.WriteField("first_frame", pngURI))
+		require.NoError(t, writer.WriteField("first_frame", pngURI))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_image_role", taskErr.Code)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.True(t, taskErr.LocalError)
+	})
+
+	t.Run("rejects multiple uploaded files under same single-role key with metadata", func(t *testing.T) {
+		var buf bytes.Buffer
+		writer := multipart.NewWriter(&buf)
+		require.NoError(t, writer.WriteField("model", Kling45ModelID))
+		require.NoError(t, writer.WriteField("prompt", "duplicate input_reference files"))
+		p1, err := writer.CreateFormFile("input_reference", "a.png")
+		require.NoError(t, err)
+		_, err = p1.Write(pngBytes)
+		require.NoError(t, err)
+		p2, err := writer.CreateFormFile("input_reference", "b.png")
+		require.NoError(t, err)
+		_, err = p2.Write(pngBytes)
+		require.NoError(t, err)
+		require.NoError(t, writer.WriteField("metadata", `{"resolution":"480p"}`))
+		require.NoError(t, writer.Close())
+
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_image_role", taskErr.Code)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
+		assert.True(t, taskErr.LocalError)
+	})
 }
 
 func TestFetchTaskBoundedTimeoutWhenRelayTimeoutZero(t *testing.T) {
@@ -815,6 +901,96 @@ func TestFetchTaskBoundedTimeoutWhenRelayTimeoutZero(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "exceeded")
 	})
+
+	t.Run("times out via configured HTTP proxy when RelayTimeout is zero", func(t *testing.T) {
+		unblock := make(chan struct{})
+		proxySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+			}
+		}))
+		defer func() {
+			close(unblock)
+			proxySrv.Close()
+			service.InvalidateProxyClient(proxySrv.URL)
+		}()
+
+		adaptor := &TaskAdaptor{fetchTaskTimeout: 120 * time.Millisecond}
+		resp, err := adaptor.FetchTask("http://upstream.invalid", "sk-test", map[string]any{"task_id": "vwt_proxy_hang"}, proxySrv.URL)
+		assert.Nil(t, resp)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, context.DeadlineExceeded)
+	})
+
+	t.Run("strips Authorization on cross-host redirects in FetchTask and Client", func(t *testing.T) {
+		fetchSetting := system_setting.GetFetchSetting()
+		oldFetch := *fetchSetting
+		fetchSetting.EnableSSRFProtection = false
+		fetchSetting.AllowPrivateIp = true
+		fetchSetting.AllowedPorts = nil
+		t.Cleanup(func() {
+			*fetchSetting = oldFetch
+		})
+
+		var pollTargetAuth, catalogTargetAuth string
+		targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/poll-target":
+				pollTargetAuth = r.Header.Get("Authorization")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"task_id":"vwt_redir","status":"running"}`))
+			case "/models-target":
+				catalogTargetAuth = r.Header.Get("Authorization")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"models":[]}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer targetSrv.Close()
+
+		var sameOriginAuth string
+		var originSrv *httptest.Server
+		originSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/media/videos/tasks/vwt_redir":
+				http.Redirect(w, r, targetSrv.URL+"/poll-target", http.StatusFound)
+			case "/api/v1/media/videos/tasks/vwt_same_origin":
+				http.Redirect(w, r, originSrv.URL+"/same-origin-target", http.StatusFound)
+			case "/same-origin-target":
+				sameOriginAuth = r.Header.Get("Authorization")
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"task_id":"vwt_same_origin","status":"running"}`))
+			case "/api/v1/media/models":
+				http.Redirect(w, r, targetSrv.URL+"/models-target", http.StatusFound)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer originSrv.Close()
+
+		adaptor := &TaskAdaptor{fetchTaskTimeout: time.Second}
+		resp, err := adaptor.FetchTask(originSrv.URL, "sk-secret-poll", map[string]any{"task_id": "vwt_redir"}, "")
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Empty(t, pollTargetAuth, "cross-host redirect must strip Authorization header")
+
+		sameResp, err := adaptor.FetchTask(originSrv.URL, "sk-secret-poll", map[string]any{"task_id": "vwt_same_origin"}, "")
+		require.NoError(t, err)
+		require.NoError(t, sameResp.Body.Close())
+		assert.Equal(t, "Bearer sk-secret-poll", sameOriginAuth, "same-origin redirect should retain Authorization header")
+
+		client, err := NewClient(originSrv.URL, "")
+		require.NoError(t, err)
+		_, statusCode, err := client.ListMediaModels(context.Background(), "sk-secret-catalog", false)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, statusCode)
+		assert.Empty(t, catalogTargetAuth, "Client cross-host redirect must strip Authorization header")
+	})
 }
 
 func TestAppendImagesFromMapRejectsNonStringObjectFields(t *testing.T) {
@@ -864,6 +1040,31 @@ func TestAppendImagesFromMapRejectsNonStringObjectFields(t *testing.T) {
 			wantCode: "invalid_images",
 		},
 		{
+			name:     "conflicting image source keys inside images object",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":"` + pngURI + `","image":"https://example.com/other.png"}]}`,
+			wantCode: "invalid_images",
+		},
+		{
+			name:     "duplicate first_frame inside metadata is not swallowed by single top-level first_frame",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","first_frame":"` + pngURI + `","metadata":{"first_frame":"` + pngURI + `","image":"` + pngURI + `"}}`,
+			wantCode: "invalid_image_role",
+		},
+		{
+			name:     "malformed metadata resolution type rejected even when top-level resolution is set",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","resolution":"480p","metadata":{"resolution":123}}`,
+			wantCode: "invalid_resolution",
+		},
+		{
+			name:     "malformed metadata watermark type rejected even when top-level watermark is set",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","watermark":true,"metadata":{"watermark":"bad"}}`,
+			wantCode: "invalid_request",
+		},
+		{
+			name:     "malformed aspect_ratio type rejected even when ratio is set",
+			body:     `{"model":"kling-4.5-preview","prompt":"p","ratio":"16:9","aspect_ratio":123}`,
+			wantCode: "invalid_ratio",
+		},
+		{
 			name:     "null JSON body",
 			body:     `null`,
 			wantCode: "invalid_json",
@@ -905,5 +1106,43 @@ func TestAppendImagesFromMapRejectsNonStringObjectFields(t *testing.T) {
 		require.True(t, ok)
 		require.Len(t, norm.Images, 1)
 		assert.Equal(t, "first_frame", norm.Images[0].Role)
+	})
+
+	t.Run("identical duplicate source keys inside images object are accepted", func(t *testing.T) {
+		body := `{"model":"kling-4.5-preview","prompt":"p","images":[{"url":"` + pngURI + `","image":"` + pngURI + `","role":"first_frame"}]}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		require.Len(t, norm.Images, 1)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+	})
+
+	t.Run("one-to-one metadata dedup preserves second identical loop frame in metadata.images", func(t *testing.T) {
+		body := `{"model":"kling-4.5-preview","prompt":"p","images":["` + pngURI + `"],"metadata":{"images":["` + pngURI + `","` + pngURI + `"]}}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info))
+		norm, ok := getNormalizedRequest(c)
+		require.True(t, ok)
+		require.Len(t, norm.Images, 2)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, "last_frame", norm.Images[1].Role)
+		assert.Equal(t, constant.TaskActionFirstTailGenerate, norm.Action)
 	})
 }

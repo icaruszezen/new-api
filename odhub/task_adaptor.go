@@ -301,12 +301,17 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 }
 
 func (a *TaskAdaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (taskID string, taskData []byte, taskErr *taskdto.TaskError) {
+	if resp == nil || resp.Body == nil {
+		taskErr = service.TaskErrorWrapper(fmt.Errorf("upstream response body is nil"), "read_response_body_failed", http.StatusBadGateway)
+		return
+	}
+	defer resp.Body.Close()
+
 	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, 4*1024*1024))
 	if err != nil {
 		taskErr = service.TaskErrorWrapper(err, "read_response_body_failed", http.StatusInternalServerError)
 		return
 	}
-	_ = resp.Body.Close()
 
 	var parsed upstreamTaskSubmitResponse
 	if err := common.Unmarshal(responseBody, &parsed); err != nil {
@@ -367,9 +372,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 	if err != nil {
 		return nil, fmt.Errorf("new proxy http client failed: %w", err)
 	}
-	if client == nil {
-		client = &http.Client{Timeout: timeout}
-	}
+	client = cloneClientStripCrossOriginAuth(client, timeout)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -601,9 +604,8 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 	// before merging metadata so ordering and exact (source, role) deduplication
 	// match extractJSONInput.
 	type fileFieldSpec struct {
-		name  string
-		role  string
-		multi bool
+		name string
+		role string
 	}
 	imageSpecs := []fileFieldSpec{
 		{name: "input_reference", role: "first_frame"},
@@ -611,7 +613,7 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 		{name: "image", role: "first_frame"},
 		{name: "last_frame", role: "last_frame"},
 		{name: "image_tail", role: "last_frame"},
-		{name: "images", role: "", multi: true},
+		{name: "images", role: ""},
 	}
 	for _, spec := range imageSpecs {
 		headers := form.File[spec.name]
@@ -639,15 +641,9 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 				ContentType: fh.Header.Get("Content-Type"),
 			})
 		}
-		if spec.multi {
-			for _, imgStr := range form.Value[spec.name] {
-				if trimmed := strings.TrimSpace(imgStr); trimmed != "" {
-					input.Images = append(input.Images, InputImage{Source: trimmed})
-				}
-			}
-		} else if len(headers) == 0 {
-			if imgURL := strings.TrimSpace(getField(spec.name)); imgURL != "" {
-				input.Images = append(input.Images, InputImage{Source: imgURL, Role: spec.role})
+		for _, imgStr := range form.Value[spec.name] {
+			if trimmed := strings.TrimSpace(imgStr); trimmed != "" {
+				input.Images = append(input.Images, InputImage{Source: trimmed, Role: spec.role})
 			}
 		}
 	}
@@ -688,11 +684,12 @@ func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *ta
 	if taskErr != nil {
 		return nil, taskErr
 	}
+	modelNameVal, taskErr := optionalStringField(rawMap, "model_name", "invalid_request")
+	if taskErr != nil {
+		return nil, taskErr
+	}
 	if modelVal == "" {
-		modelVal, taskErr = optionalStringField(rawMap, "model_name", "invalid_request")
-		if taskErr != nil {
-			return nil, taskErr
-		}
+		modelVal = modelNameVal
 	}
 	promptVal, taskErr := optionalStringField(rawMap, "prompt", "invalid_request")
 	if taskErr != nil {
@@ -714,11 +711,12 @@ func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *ta
 	if taskErr != nil {
 		return nil, taskErr
 	}
+	aspectRatioVal, taskErr := optionalStringField(rawMap, "aspect_ratio", "invalid_ratio")
+	if taskErr != nil {
+		return nil, taskErr
+	}
 	if ratioVal == "" {
-		ratioVal, taskErr = optionalStringField(rawMap, "aspect_ratio", "invalid_ratio")
-		if taskErr != nil {
-			return nil, taskErr
-		}
+		ratioVal = aspectRatioVal
 	}
 
 	input := &UnifiedInput{
@@ -798,40 +796,41 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.Task
 	if meta == nil {
 		return nil
 	}
+	res, taskErr := optionalStringField(meta, "resolution", "invalid_resolution")
+	if taskErr != nil {
+		return taskErr
+	}
 	if input.Resolution == "" {
-		res, taskErr := optionalStringField(meta, "resolution", "invalid_resolution")
-		if taskErr != nil {
-			return taskErr
-		}
 		input.Resolution = res
 	}
+	mode, taskErr := optionalStringField(meta, "mode", "invalid_request")
+	if taskErr != nil {
+		return taskErr
+	}
 	if input.Mode == "" {
-		mode, taskErr := optionalStringField(meta, "mode", "invalid_request")
-		if taskErr != nil {
-			return taskErr
-		}
 		input.Mode = mode
 	}
+	size, taskErr := optionalStringField(meta, "size", "invalid_request")
+	if taskErr != nil {
+		return taskErr
+	}
 	if input.Size == "" {
-		size, taskErr := optionalStringField(meta, "size", "invalid_request")
-		if taskErr != nil {
-			return taskErr
-		}
 		input.Size = size
 	}
-	if input.Ratio == "" {
-		ratio, taskErr := optionalStringField(meta, "ratio", "invalid_ratio")
-		if taskErr != nil {
-			return taskErr
-		}
-		input.Ratio = ratio
+	ratio, taskErr := optionalStringField(meta, "ratio", "invalid_ratio")
+	if taskErr != nil {
+		return taskErr
+	}
+	aspectRatio, taskErr := optionalStringField(meta, "aspect_ratio", "invalid_ratio")
+	if taskErr != nil {
+		return taskErr
 	}
 	if input.Ratio == "" {
-		ratio, taskErr := optionalStringField(meta, "aspect_ratio", "invalid_ratio")
-		if taskErr != nil {
-			return taskErr
+		if ratio != "" {
+			input.Ratio = ratio
+		} else {
+			input.Ratio = aspectRatio
 		}
-		input.Ratio = ratio
 	}
 	metaDurVal, hasMetaDurKey := meta["duration"]
 	hasMetaDur := hasMetaDurKey && metaDurVal != nil
@@ -868,29 +867,35 @@ func applyMetadataFields(input *UnifiedInput, meta map[string]any) *taskdto.Task
 		input.HasMetaDur = true
 		input.MetaDuration = metaSecVal
 	}
-	if input.Watermark == nil {
-		if v, ok := meta["watermark"]; ok && v != nil {
-			b, okBool := v.(bool)
-			if !okBool {
-				return service.TaskErrorWrapperLocal(fmt.Errorf("metadata watermark must be a boolean"), "invalid_request", http.StatusBadRequest)
-			}
+	if v, ok := meta["watermark"]; ok && v != nil {
+		b, okBool := v.(bool)
+		if !okBool {
+			return service.TaskErrorWrapperLocal(fmt.Errorf("metadata watermark must be a boolean"), "invalid_request", http.StatusBadRequest)
+		}
+		if input.Watermark == nil {
 			input.Watermark = &b
 		}
 	}
 
 	// Merge metadata images even when top-level images exist (e.g. top-level image +
 	// metadata.image_tail), skipping exact (source, role) duplicates against top-level
-	// images while preserving intentional identical loop frames within metadata.images.
+	// images one-to-one so duplicate entries inside metadata are not swallowed while
+	// intentional identical loop frames are preserved.
 	metaImages := &UnifiedInput{}
 	if taskErr := appendImagesFromMap(metaImages, meta); taskErr != nil {
 		return taskErr
 	}
 	topLevelCount := len(input.Images)
+	matchedTop := make([]bool, topLevelCount)
 	for _, mImg := range metaImages.Images {
 		duplicate := false
 		for i := 0; i < topLevelCount; i++ {
+			if matchedTop[i] {
+				continue
+			}
 			existing := input.Images[i]
 			if existing.Source != "" && existing.Source == mImg.Source && strings.EqualFold(existing.Role, mImg.Role) {
+				matchedTop[i] = true
 				duplicate = true
 				break
 			}
@@ -945,13 +950,24 @@ func appendImagesFromMap(input *UnifiedInput, m map[string]any) *taskdto.TaskErr
 				input.Images = append(input.Images, InputImage{Source: trimmed})
 			case map[string]any:
 				var src string
+				var srcKey string
 				for _, key := range []string{"url", "image", "image_url", "source"} {
 					val, taskErr := optionalStringField(v, key, "invalid_images")
 					if taskErr != nil {
 						return taskErr
 					}
-					if src == "" && val != "" {
+					if val == "" {
+						continue
+					}
+					if src == "" {
 						src = val
+						srcKey = key
+					} else if val != src {
+						return service.TaskErrorWrapperLocal(
+							fmt.Errorf("images[%d] has conflicting image source fields %q and %q", i, srcKey, key),
+							"invalid_images",
+							http.StatusBadRequest,
+						)
 					}
 				}
 				if src == "" {

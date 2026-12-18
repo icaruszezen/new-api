@@ -130,8 +130,61 @@ describe('task-logs-columns video preview link', () => {
       result_url: 'http-not-a-url',
     }
 
+    const bareSlashTask: TaskLog = {
+      id: 7,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task_od_bare_slash',
+      action: TASK_ACTIONS.TEXT_GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: '/',
+    }
+
+    const backslashRelativeTask: TaskLog = {
+      id: 8,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task_od_backslash',
+      action: TASK_ACTIONS.TEXT_GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: '/\\evil.example.com/v1/videos/x/content',
+    }
+
+    const hostlessSchemeTask: TaskLog = {
+      id: 9,
+      user_id: 1,
+      platform: '61',
+      task_id: 'task_od_hostless',
+      action: TASK_ACTIONS.TEXT_GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: 'https://',
+    }
+
     render(
-      <TaskLogsPreviewHarness rows={[protocolRelativeTask, nonUrlHttpTask]} />
+      <TaskLogsPreviewHarness
+        rows={[
+          protocolRelativeTask,
+          nonUrlHttpTask,
+          bareSlashTask,
+          backslashRelativeTask,
+          hostlessSchemeTask,
+        ]}
+      />
     )
 
     expect(
@@ -139,12 +192,12 @@ describe('task-logs-columns video preview link', () => {
     ).not.toBeInTheDocument()
   })
 
-  test('URI-component encodes task_id in video preview href and skips empty task_id', () => {
+  test('URI-component encodes trimmed task_id in video preview href and skips empty or whitespace task_id', () => {
     const specialIdTask: TaskLog = {
       id: 5,
       user_id: 1,
       platform: '61',
-      task_id: 'task/with?query=1#frag',
+      task_id: ' task/with?query=1#frag ',
       action: TASK_ACTIONS.GENERATE,
       channel_id: 9,
       submit_time: 1734480000,
@@ -170,7 +223,26 @@ describe('task-logs-columns video preview link', () => {
       result_url: 'https://site.example.com/v1/videos/empty/content',
     }
 
-    render(<TaskLogsPreviewHarness rows={[specialIdTask, emptyIdTask]} />)
+    const whitespaceIdTask: TaskLog = {
+      id: 10,
+      user_id: 1,
+      platform: '61',
+      task_id: '   ',
+      action: TASK_ACTIONS.GENERATE,
+      channel_id: 9,
+      submit_time: 1734480000,
+      finish_time: 1734480100,
+      progress: '100%',
+      status: 'SUCCESS',
+      fail_reason: '',
+      result_url: '/v1/videos/whitespace/content',
+    }
+
+    render(
+      <TaskLogsPreviewHarness
+        rows={[specialIdTask, emptyIdTask, whitespaceIdTask]}
+      />
+    )
 
     const links = screen.getAllByRole('link', {
       name: /Click to preview video/i,

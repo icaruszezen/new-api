@@ -247,13 +247,14 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
         const isSuccess = status === TASK_STATUS.SUCCESS
         const resultUrl = log.result_url?.trim() ?? ''
         const legacyFailUrl = failReason?.trim() ?? ''
+        const taskId = log.task_id?.trim() ?? ''
         const isUrl =
-          /^https?:\/\//i.test(resultUrl) ||
-          (resultUrl.startsWith('/') && !resultUrl.startsWith('//')) ||
-          /^https?:\/\//i.test(legacyFailUrl)
+          /^https?:\/\/\S+/i.test(resultUrl) ||
+          /^\/(?!\/|\\)\S+/.test(resultUrl) ||
+          /^https?:\/\/\S+/i.test(legacyFailUrl)
 
-        if (isSuccess && isVideoTask && isUrl && log.task_id) {
-          const videoUrl = `/v1/videos/${encodeURIComponent(log.task_id)}/content`
+        if (isSuccess && isVideoTask && isUrl && taskId) {
+          const videoUrl = `/v1/videos/${encodeURIComponent(taskId)}/content`
           return (
             <a
               href={videoUrl}

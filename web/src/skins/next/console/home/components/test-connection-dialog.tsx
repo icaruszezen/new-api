@@ -213,6 +213,7 @@ export function TestConnectionDialog(props: {
             <Button
               type='button'
               variant='outline'
+              className='rounded-[8px]'
               disabled={!canAct}
               onClick={() => {
                 void test.copyTestLink()

@@ -74,6 +74,7 @@ describe('next console access routes', () => {
     for (const label of labels) {
       expect(label).not.toHaveAttribute('data-tone')
       expect(label).toHaveClass('whitespace-nowrap')
+      expect(label.className).not.toMatch(/bg-/)
     }
     expect(labels[0]?.className).toBe(labels[1]?.className)
     expect(labels[0]?.className).toBe(labels[2]?.className)

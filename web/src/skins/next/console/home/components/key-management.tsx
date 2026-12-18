@@ -66,7 +66,7 @@ function KeyManagementCard(props: KeyManagementCardProps) {
       data-slot='console-key-management'
       className={cn(CONSOLE_GLASS_CARD_CLASS, 'overflow-hidden')}
     >
-      <div className='flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-start sm:justify-between'>
+      <div className='flex flex-col gap-4 px-5 py-5 sm:flex-row sm:items-center sm:justify-between'>
         <div className='min-w-0'>
           <h2 className='text-foreground text-[17px] font-semibold tracking-tight'>
             {t('Key Management')}
@@ -83,7 +83,10 @@ function KeyManagementCard(props: KeyManagementCardProps) {
             className={CONSOLE_SECONDARY_BUTTON_CLASS}
             onClick={() => setTestConnectionOpen(true)}
           >
-            <Zap className='size-3.5' aria-hidden='true' />
+            <Zap
+              className='size-3.5 text-slate-500 dark:text-slate-400'
+              aria-hidden='true'
+            />
             {t('Test Connection')}
           </button>
           <button
@@ -91,7 +94,7 @@ function KeyManagementCard(props: KeyManagementCardProps) {
             className={CONSOLE_PRIMARY_BUTTON_CLASS}
             onClick={() => setOpen('create')}
           >
-            <Plus className='size-4' aria-hidden='true' />
+            <Plus className='size-3.5 stroke-[2.25]' aria-hidden='true' />
             {t('New key')}
           </button>
         </div>

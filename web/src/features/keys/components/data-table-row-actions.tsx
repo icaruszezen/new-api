@@ -74,11 +74,13 @@ function getServerAddress(): string {
 type DataTableRowActionsProps<TData> = {
   row: Row<TData>
   overflow?: 'menu' | 'delete'
+  tone?: 'default' | 'subtle'
 }
 
 export function DataTableRowActions<TData>({
   row,
   overflow = 'menu',
+  tone = 'default',
 }: DataTableRowActionsProps<TData>) {
   const { t } = useTranslation()
   const apiKey = apiKeySchema.parse(row.original)
@@ -215,8 +217,31 @@ export function DataTableRowActions<TData>({
     statusIcon = <PowerOff className='size-4' />
   }
 
+  const isSubtle = tone === 'subtle'
+  let toggleToneClass =
+    'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
+  if (isSubtle) {
+    toggleToneClass = isEnabled
+      ? 'size-7 rounded-[6px] text-rose-500/80 hover:bg-rose-500/10 hover:text-rose-600 dark:text-rose-400/80 dark:hover:bg-rose-400/12 dark:hover:text-rose-300 [&_svg]:size-[15px] [&_svg]:stroke-[1.75]'
+      : 'size-7 rounded-[6px] text-emerald-600/85 hover:bg-emerald-500/10 hover:text-emerald-700 dark:text-emerald-400/85 dark:hover:bg-emerald-400/12 dark:hover:text-emerald-300 [&_svg]:size-[15px] [&_svg]:stroke-[1.75]'
+  } else if (isEnabled) {
+    toggleToneClass = 'text-destructive hover:text-destructive'
+  }
+  const neutralActionClass = isSubtle
+    ? 'size-7 rounded-[6px] text-slate-400 hover:bg-slate-900/[0.05] hover:text-slate-700 dark:text-slate-400 dark:hover:bg-white/[0.06] dark:hover:text-slate-200 [&_svg]:size-[15px] [&_svg]:stroke-[1.75]'
+    : undefined
+  const deleteActionClass = isSubtle
+    ? 'size-7 rounded-[6px] text-rose-500/80 hover:bg-rose-500/10 hover:text-rose-600 dark:text-rose-400/80 dark:hover:bg-rose-400/12 dark:hover:text-rose-300 [&_svg]:size-[15px] [&_svg]:stroke-[1.75]'
+    : 'text-destructive hover:text-destructive'
+
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
+    <div
+      className={
+        isSubtle
+          ? 'flex items-center gap-0.5'
+          : '-ml-1.5 flex items-center gap-1'
+      }
+    >
       <Tooltip>
         <TooltipTrigger
           render={
@@ -226,11 +251,7 @@ export function DataTableRowActions<TData>({
               onClick={handleToggleStatus}
               disabled={isTogglingStatus}
               aria-label={toggleLabel}
-              className={
-                isEnabled
-                  ? 'text-destructive hover:text-destructive'
-                  : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
-              }
+              className={toggleToneClass}
             />
           }
         >
@@ -250,6 +271,7 @@ export function DataTableRowActions<TData>({
                 setOpen('update')
               }}
               aria-label={t('Edit')}
+              className={neutralActionClass}
             />
           }
         >
@@ -272,6 +294,7 @@ export function DataTableRowActions<TData>({
                   }}
                   disabled={isCCSwitchBusy}
                   aria-label={ccSwitchLabel}
+                  className={neutralActionClass}
                 />
               }
             >
@@ -295,7 +318,7 @@ export function DataTableRowActions<TData>({
                     setOpen('delete')
                   }}
                   aria-label={t('Delete')}
-                  className='text-destructive hover:text-destructive'
+                  className={deleteActionClass}
                 />
               }
             >

@@ -112,23 +112,23 @@ export function ConsoleKeyGroupCell(props: ConsoleKeyGroupCellProps) {
         aria-label={t('Switch group')}
         title={label}
         className={cn(
-          'inline-flex h-8 max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-slate-200/90 bg-slate-50/75 px-2.5 text-start transition-colors hover:border-slate-300 hover:bg-slate-100/80 dark:border-white/[0.1] dark:bg-white/[0.04] dark:hover:border-white/[0.18] dark:hover:bg-white/[0.08]',
+          'inline-flex h-[30px] max-w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-[8px] border border-slate-200/90 bg-slate-50/85 px-2.5 text-start transition-colors hover:border-slate-300 hover:bg-slate-100/90 dark:border-white/[0.09] dark:bg-[#1a2436]/90 dark:hover:border-white/[0.16] dark:hover:bg-[#202c42]',
           open &&
-            'border-teal-400/60 bg-slate-100/90 dark:border-teal-400/45 dark:bg-white/[0.08]',
+            'border-teal-400/60 bg-slate-100/90 dark:border-teal-400/45 dark:bg-[#202c42]',
           props.className
         )}
         onClick={() => handleOpenChange(true)}
       >
         <span
           data-slot='console-key-group-name'
-          className='text-foreground min-w-0 truncate text-[13px] font-medium'
+          className='min-w-0 truncate text-[12.5px] font-normal text-slate-700 dark:text-slate-200'
         >
           {label}
         </span>
         {typeof props.ratio === 'number' ? (
           <span
             data-slot='console-key-group-ratio'
-            className='inline-flex shrink-0 items-center rounded-[5px] bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] leading-none font-medium text-slate-600 tabular-nums dark:bg-white/[0.08] dark:text-slate-300'
+            className='inline-flex shrink-0 items-center rounded-[4px] bg-slate-200/80 px-1.5 py-0.5 font-mono text-[11px] leading-none font-medium text-slate-600 tabular-nums dark:bg-white/[0.08] dark:text-slate-300'
           >
             {props.ratio}x
           </span>
@@ -136,7 +136,7 @@ export function ConsoleKeyGroupCell(props: ConsoleKeyGroupCellProps) {
         <ChevronDown
           aria-hidden='true'
           data-slot='console-key-group-chevrons'
-          className='text-muted-foreground size-3.5 shrink-0'
+          className='size-3.5 shrink-0 text-slate-400'
         />
       </button>
       <GroupPickerDialog

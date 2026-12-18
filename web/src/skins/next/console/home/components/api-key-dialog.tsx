@@ -496,6 +496,7 @@ export function NextApiKeyDialog() {
             <Button
               type='button'
               variant='outline'
+              className='rounded-[8px]'
               onClick={() => handleOpenChange(false)}
             >
               {t('Cancel')}

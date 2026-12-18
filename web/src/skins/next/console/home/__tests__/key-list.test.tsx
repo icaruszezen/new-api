@@ -251,6 +251,7 @@ describe('next console key list', () => {
       '[data-slot="console-key-desktop-table"]'
     )
     expect(desktopTableWrap).not.toBeNull()
+    expect(desktopTableWrap).toHaveClass('rounded-[10px]', 'border')
     expect(desktopTableWrap?.querySelector('table')).not.toHaveClass(
       'min-w-[72rem]'
     )

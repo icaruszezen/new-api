@@ -38,6 +38,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 import { ApiKeyTimestampCell } from '@/features/keys/components/api-key-timestamp-cell'
+import { ApiKeyCell } from '@/features/keys/components/api-keys-cells'
 import {
   useApiKeysColumns,
   useGroupRatios,
@@ -64,12 +65,13 @@ type ConsoleKeyListProps = {
 
 const STATUS_PILL_STYLES: Record<string, string> = {
   success:
-    'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300',
+    'border-emerald-500/20 bg-emerald-500/10 text-emerald-600 dark:border-emerald-400/20 dark:bg-emerald-500/15 dark:text-emerald-400',
   warning:
-    'bg-amber-500/12 text-amber-700 dark:bg-amber-400/15 dark:text-amber-300',
-  danger: 'bg-rose-500/12 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300',
+    'border-amber-500/20 bg-amber-500/10 text-amber-700 dark:border-amber-400/20 dark:bg-amber-500/15 dark:text-amber-300',
+  danger:
+    'border-rose-500/20 bg-rose-500/10 text-rose-600 dark:border-rose-400/20 dark:bg-rose-500/15 dark:text-rose-400',
   neutral:
-    'bg-slate-500/12 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300',
+    'border-slate-400/20 bg-slate-500/10 text-slate-600 dark:border-white/[0.1] dark:bg-white/[0.06] dark:text-slate-300',
 }
 
 function ConsoleStatusPill(props: { status: number }) {
@@ -85,7 +87,7 @@ function ConsoleStatusPill(props: { status: number }) {
     <span
       data-slot='console-key-status-pill'
       className={cn(
-        'inline-flex items-center rounded-[6px] px-2 py-0.5 text-xs font-medium whitespace-nowrap',
+        'inline-flex items-center rounded-[6px] border px-2 py-0.5 text-[11.5px] font-medium whitespace-nowrap',
         toneClass
       )}
     >
@@ -107,7 +109,7 @@ function ConsoleLimitedQuotaBar(props: { used: number; remaining: number }) {
 
   return (
     <Tooltip>
-      <TooltipTrigger render={<div className='w-[104px] space-y-1' />}>
+      <TooltipTrigger render={<div className='w-[96px] space-y-1' />}>
         <div className='flex justify-between gap-1 text-xs'>
           <span className='font-medium tabular-nums'>
             {formatQuota(props.remaining)}
@@ -150,7 +152,7 @@ function ConsoleUnlimitedQuotaText(props: { used: number }) {
           <button
             type='button'
             data-slot='console-key-quota-unlimited'
-            className='text-foreground/90 focus-visible:ring-ring/50 cursor-help rounded text-sm whitespace-nowrap focus-visible:ring-2 focus-visible:outline-none'
+            className='focus-visible:ring-ring/50 cursor-help rounded text-[13px] whitespace-nowrap text-slate-600 focus-visible:ring-2 focus-visible:outline-none dark:text-slate-300'
             aria-label={`${t('Unlimited')}; ${t('Used:')} ${formattedUsed}`}
           />
         }
@@ -174,80 +176,88 @@ function ConsoleKeyDesktopTable(props: {
   const columns = props.table.getAllColumns()
 
   return (
-    <div className='overflow-x-auto' data-slot='console-key-desktop-table'>
-      <table className='w-full min-w-[44rem] text-left text-sm'>
-        <thead>
-          {props.table.getHeaderGroups().map((headerGroup) => (
-            <tr
-              key={headerGroup.id}
-              className='text-muted-foreground border-t border-slate-200/75 text-xs font-medium dark:border-white/[0.06]'
-            >
-              {headerGroup.headers.map((header) => {
-                const isActions = header.column.id === 'actions'
-                return (
-                  <th
-                    key={header.id}
-                    className={cn(
-                      'px-2.5 py-3 font-medium whitespace-nowrap first:pl-5 last:pr-5',
-                      isActions && 'text-end'
-                    )}
-                  >
-                    {header.isPlaceholder
-                      ? null
-                      : flexRender(
-                          header.column.columnDef.header,
-                          header.getContext()
-                        )}
-                  </th>
-                )
-              })}
-            </tr>
-          ))}
-        </thead>
-        <tbody>
-          {props.isLoading ? (
-            <tr className='border-t border-slate-200/70 dark:border-white/[0.06]'>
-              <td colSpan={columns.length} className='px-5 py-6'>
-                <Skeleton className='h-8 w-full' />
-              </td>
-            </tr>
-          ) : null}
-          {!props.isLoading && props.table.getRowModel().rows.length === 0 ? (
-            <tr className='border-t border-slate-200/70 dark:border-white/[0.06]'>
-              <td
-                colSpan={columns.length}
-                className='text-muted-foreground px-5 py-8 text-center'
+    <div className='px-5 pb-5'>
+      <div
+        className='overflow-x-auto rounded-[10px] border border-slate-200/80 bg-white/45 dark:border-white/[0.07] dark:bg-[#111928]/45'
+        data-slot='console-key-desktop-table'
+      >
+        <table className='w-full min-w-[44rem] text-left text-sm'>
+          <thead>
+            {props.table.getHeaderGroups().map((headerGroup) => (
+              <tr
+                key={headerGroup.id}
+                className='bg-slate-50/95 text-xs font-medium text-slate-500 dark:bg-white/[0.035] dark:text-slate-400'
               >
-                {t('No API keys yet')}
-              </td>
-            </tr>
-          ) : null}
-          {props.table.getRowModel().rows.map((row) => (
-            <tr
-              key={row.id}
-              className={cn(
-                'border-t border-slate-200/70 transition-colors hover:bg-slate-900/[0.02] dark:border-white/[0.06] dark:hover:bg-white/[0.025]',
-                isDisabledApiKeyRow(row.original) && DISABLED_ROW_DESKTOP
-              )}
-            >
-              {row.getVisibleCells().map((cell) => {
-                const isActions = cell.column.id === 'actions'
-                return (
-                  <td
-                    key={cell.id}
-                    className={cn(
-                      'px-2.5 py-3.5 align-middle first:pl-5 last:pr-5',
-                      isActions && 'text-end'
-                    )}
-                  >
-                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
-                  </td>
-                )
-              })}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+                {headerGroup.headers.map((header) => {
+                  const isActions = header.column.id === 'actions'
+                  return (
+                    <th
+                      key={header.id}
+                      className={cn(
+                        'px-2.5 py-2.5 font-medium whitespace-nowrap first:pl-4 last:pr-4',
+                        isActions && 'text-end'
+                      )}
+                    >
+                      {header.isPlaceholder
+                        ? null
+                        : flexRender(
+                            header.column.columnDef.header,
+                            header.getContext()
+                          )}
+                    </th>
+                  )
+                })}
+              </tr>
+            ))}
+          </thead>
+          <tbody>
+            {props.isLoading ? (
+              <tr className='border-t border-slate-200/75 dark:border-white/[0.06]'>
+                <td colSpan={columns.length} className='px-4 py-6'>
+                  <Skeleton className='h-8 w-full' />
+                </td>
+              </tr>
+            ) : null}
+            {!props.isLoading && props.table.getRowModel().rows.length === 0 ? (
+              <tr className='border-t border-slate-200/75 dark:border-white/[0.06]'>
+                <td
+                  colSpan={columns.length}
+                  className='text-muted-foreground px-4 py-8 text-center'
+                >
+                  {t('No API keys yet')}
+                </td>
+              </tr>
+            ) : null}
+            {props.table.getRowModel().rows.map((row) => (
+              <tr
+                key={row.id}
+                className={cn(
+                  'border-t border-slate-200/75 transition-colors hover:bg-slate-50/70 dark:border-white/[0.06] dark:hover:bg-white/[0.025]',
+                  isDisabledApiKeyRow(row.original) && DISABLED_ROW_DESKTOP
+                )}
+              >
+                {row.getVisibleCells().map((cell) => {
+                  const isActions = cell.column.id === 'actions'
+                  return (
+                    <td
+                      key={cell.id}
+                      className={cn(
+                        'px-2.5 py-3 align-middle first:pl-4 last:pr-4',
+                        isActions && 'text-end'
+                      )}
+                    >
+                      {flexRender(
+                        cell.column.columnDef.cell,
+                        cell.getContext()
+                      )}
+                    </td>
+                  )
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   )
 }
@@ -302,6 +312,16 @@ export function ConsoleKeyList(props: ConsoleKeyListProps) {
               ),
             }
           }
+          if (columnId === 'key') {
+            return {
+              ...column,
+              cell: ({ row }: { row: Row<ApiKey> }) => (
+                <div className='[&_button:first-child]:text-[13px] [&_button:first-child]:text-slate-700 dark:[&_button:first-child]:text-slate-200 [&_button:last-child]:ml-1 [&_button:last-child]:size-6 [&_button:last-child]:rounded-[6px] [&_button:last-child]:text-slate-400 dark:[&_button:last-child]:text-slate-500 [&_button:last-child_svg]:size-3.5 [&_button:last-child:hover]:text-slate-700 dark:[&_button:last-child:hover]:text-slate-200'>
+                  <ApiKeyCell apiKey={row.original} />
+                </div>
+              ),
+            }
+          }
           if (columnId === 'quota') {
             return {
               ...column,
@@ -329,7 +349,7 @@ export function ConsoleKeyList(props: ConsoleKeyListProps) {
                   return (
                     <span
                       data-slot='console-key-expires-never'
-                      className='text-muted-foreground text-sm whitespace-nowrap'
+                      className='text-[13px] whitespace-nowrap text-slate-600 dark:text-slate-300'
                     >
                       {t('Never')}
                     </span>
@@ -354,8 +374,12 @@ export function ConsoleKeyList(props: ConsoleKeyListProps) {
             return {
               ...column,
               cell: ({ row }: { row: Row<ApiKey> }) => (
-                <div className='flex justify-end [&>div]:ml-0 [&>div]:gap-0.5'>
-                  <DataTableRowActions row={row} overflow='delete' />
+                <div className='flex justify-end'>
+                  <DataTableRowActions
+                    row={row}
+                    overflow='delete'
+                    tone='subtle'
+                  />
                 </div>
               ),
             }
@@ -370,7 +394,7 @@ export function ConsoleKeyList(props: ConsoleKeyListProps) {
                     apiKey={row.original}
                     ratio={groupRatios[group]}
                     onSwitched={triggerRefresh}
-                    className='max-w-[13rem]'
+                    className='max-w-[12.5rem]'
                   />
                 )
               },
@@ -402,31 +426,35 @@ export function ConsoleKeyList(props: ConsoleKeyListProps) {
 
   if (isMobile) {
     return (
-      <ApiKeysMobileList
-        table={table}
-        isLoading={props.isLoading}
-        showGroupRatio
-        className='rounded-none border-x-0 border-t border-b-0 border-slate-200/75 bg-transparent dark:border-white/[0.06] [&>div]:border-slate-200/70 [&>div]:bg-transparent dark:[&>div]:border-white/[0.06]'
-        emptyTitle={t('No API keys yet')}
-        emptyDescription=''
-        renderRowActions={(row) => (
-          <DataTableRowActions row={row} overflow='delete' />
-        )}
-        renderGroup={(apiKey) => (
-          <div
-            data-slot='console-key-mobile-group-row'
-            className='flex items-center justify-between gap-2 text-xs'
-          >
-            <span className='text-muted-foreground shrink-0'>{t('Group')}</span>
-            <ConsoleKeyGroupCell
-              apiKey={apiKey}
-              ratio={groupRatios[apiKey.group ?? '']}
-              onSwitched={triggerRefresh}
-              className='min-w-0'
-            />
-          </div>
-        )}
-      />
+      <div className='px-4 pb-4'>
+        <ApiKeysMobileList
+          table={table}
+          isLoading={props.isLoading}
+          showGroupRatio
+          className='rounded-[10px] border border-slate-200/80 bg-white/45 dark:border-white/[0.07] dark:bg-[#111928]/45 [&>div]:border-slate-200/70 [&>div]:bg-transparent dark:[&>div]:border-white/[0.06]'
+          emptyTitle={t('No API keys yet')}
+          emptyDescription=''
+          renderRowActions={(row) => (
+            <DataTableRowActions row={row} overflow='delete' tone='subtle' />
+          )}
+          renderGroup={(apiKey) => (
+            <div
+              data-slot='console-key-mobile-group-row'
+              className='flex items-center justify-between gap-2 text-xs'
+            >
+              <span className='text-muted-foreground shrink-0'>
+                {t('Group')}
+              </span>
+              <ConsoleKeyGroupCell
+                apiKey={apiKey}
+                ratio={groupRatios[apiKey.group ?? '']}
+                onSwitched={triggerRefresh}
+                className='min-w-0'
+              />
+            </div>
+          )}
+        />
+      </div>
     )
   }
 

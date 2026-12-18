@@ -765,7 +765,238 @@ func TestOaiResponsesStreamPreOutputRetryPingKeepAliveAutoCommitsLongThinking(t 
 		require.GreaterOrEqual(t, createdIdx, 0)
 		assert.Greater(t, pingIdx, createdIdx)
 		assert.Greater(t, deltaIdx, pingIdx)
+		assert.False(t, info.StreamStatus.IsEmptyFailure())
 	case <-time.After(5 * time.Second):
 		t.Fatal("handler did not complete after ping auto-commit")
 	}
+}
+
+func TestOaiResponsesStreamPreOutputRawNonEventErrors(t *testing.T) {
+	runBody := func(t *testing.T, contentType, body string, keywords []string) (*relaycommon.RelayInfo, *types.NewAPIError) {
+		t.Helper()
+		gin.SetMode(gin.TestMode)
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gpt-5.1",
+			IsStream:        true,
+			DisablePing:     true,
+			RelayMode:       relayconstant.RelayModeResponses,
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ApiType: constant.APITypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled:  true,
+					ResponsesStreamPreOutputRetryKeywords: keywords,
+				},
+			},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{contentType}},
+			Body:       io.NopCloser(strings.NewReader(body)),
+		}
+		_, apiErr := OaiResponsesStreamHandler(c, info, resp)
+		return info, apiErr
+	}
+
+	t.Run("non-standard JSON detail field matches keyword and classifies status", func(t *testing.T) {
+		info, apiErr := runBody(t, "application/json", `{"detail":"upstream overloaded, please retry"}`, []string{"overloaded"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+		assert.Contains(t, apiErr.Error(), "upstream overloaded")
+		assert.True(t, types.IsForceRetryError(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+	})
+
+	t.Run("non-standard JSON msg field unmatched does not force retry and allows auto-ban", func(t *testing.T) {
+		info, apiErr := runBody(t, "application/json", `{"code":429,"msg":"rate limit reached"}`, []string{"something else"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		assert.Contains(t, apiErr.Error(), "rate limit reached")
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.True(t, types.AllowAutoBanOnSkipRetry(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+	})
+
+	t.Run("plain text gateway error preserves snippet and respects keywords", func(t *testing.T) {
+		info, apiErr := runBody(t, "text/plain", "upstream connect error or disconnect/reset before headers\n", []string{"connect error"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.Contains(t, apiErr.Error(), "upstream connect error")
+		assert.True(t, types.IsForceRetryError(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+	})
+
+	t.Run("HTML 504 gateway timeout page classifies 504 and skips retry when unmatched", func(t *testing.T) {
+		info, apiErr := runBody(t, "text/html", "<html><head><title>504 Gateway Time-out</title></head><body>nginx</body></html>\n", []string{"overloaded"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusGatewayTimeout, apiErr.StatusCode)
+		assert.Contains(t, apiErr.Error(), "504 Gateway Time-out")
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.True(t, types.AllowAutoBanOnSkipRetry(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+	})
+
+	t.Run("oversized multi-byte non-JSON body truncates cleanly on valid UTF-8 boundary", func(t *testing.T) {
+		body := strings.Repeat("错", 1000) + "\xff\xfe\n"
+		_, apiErr := runBody(t, "text/plain", body, []string{"no-match"})
+		require.NotNil(t, apiErr)
+		assert.LessOrEqual(t, len(apiErr.Error()), maxResponsesRawFallbackErrorBytes)
+		assert.NotContains(t, apiErr.Error(), "\ufffd")
+	})
+
+	t.Run("pure empty EOF uses ErrorCodeEmptyResponse and forces retry", func(t *testing.T) {
+		info, apiErr := runBody(t, "text/event-stream", "", nil)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+		assert.True(t, types.IsForceRetryError(apiErr))
+		assert.True(t, info.StreamStatus.EndedWithoutEvent())
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+	})
+}
+
+func TestOaiResponsesStreamPreOutputPostPingFallback(t *testing.T) {
+	setupPing := func(t *testing.T) {
+		t.Helper()
+		gin.SetMode(gin.TestMode)
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+		general := operation_setting.GetGeneralSetting()
+		prevPingEnabled := general.PingIntervalEnabled
+		prevPingSeconds := general.PingIntervalSeconds
+		general.PingIntervalEnabled = true
+		general.PingIntervalSeconds = 1
+		t.Cleanup(func() {
+			general.PingIntervalEnabled = prevPingEnabled
+			general.PingIntervalSeconds = prevPingSeconds
+		})
+	}
+
+	runAfterPing := func(t *testing.T, beforePing, afterPing string, keywords []string) (*syncedResponseRecorder, *relaycommon.RelayInfo, *dto.Usage, *types.NewAPIError) {
+		t.Helper()
+		setupPing(t)
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+
+		recorder := &syncedResponseRecorder{
+			ResponseRecorder: httptest.NewRecorder(),
+			pinged:           make(chan struct{}, 1),
+		}
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gpt-5.1",
+			IsStream:        true,
+			DisablePing:     false,
+			RelayMode:       relayconstant.RelayModeResponses,
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			StartTime:       time.Now(),
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ApiType: constant.APITypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled:  true,
+					ResponsesStreamPreOutputRetryKeywords: keywords,
+				},
+			},
+		}
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+		type result struct {
+			usage *dto.Usage
+			err   *types.NewAPIError
+		}
+		done := make(chan result, 1)
+		go func() {
+			u, err := OaiResponsesStreamHandler(c, info, resp)
+			done <- result{usage: u, err: err}
+		}()
+
+		if beforePing != "" {
+			_, err := io.WriteString(pw, beforePing)
+			require.NoError(t, err)
+		}
+		select {
+		case <-recorder.pinged:
+		case <-time.After(4 * time.Second):
+			t.Fatal("keepalive ping did not fire")
+		}
+		if afterPing != "" {
+			_, err := io.WriteString(pw, afterPing)
+			require.NoError(t, err)
+		}
+		require.NoError(t, pw.Close())
+
+		select {
+		case res := <-done:
+			return recorder, info, res.usage, res.err
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not exit")
+			return nil, nil, nil, nil
+		}
+	}
+
+	t.Run("zero-event empty EOF after ping returns skip-retry ErrorCodeEmptyResponse", func(t *testing.T) {
+		_, info, usage, apiErr := runAfterPing(t, "", "", []string{"rate limit"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.False(t, types.IsForceRetryError(apiErr))
+		assert.True(t, info.StreamStatus.EndedWithoutEvent())
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+		assert.False(t, info.StreamStatus.ErrorEventForwarded())
+		assert.Zero(t, usage.TotalTokens)
+	})
+
+	t.Run("prelude flushed on ping then abrupt EOF returns skip-retry ErrorCodeEmptyResponse", func(t *testing.T) {
+		prelude := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_p1\",\"status\":\"in_progress\"}}\n\n"
+		recorder, info, _, apiErr := runAfterPing(t, prelude, "", nil)
+		require.NotNil(t, apiErr)
+		assert.Contains(t, recorder.Body.String(), `"type":"response.created"`)
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.Equal(t, types.ErrorCodeEmptyResponse, apiErr.GetErrorCode())
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+		assert.False(t, info.StreamStatus.ErrorEventForwarded())
+	})
+
+	t.Run("bare non-SSE error body after ping preserves text and skips retry", func(t *testing.T) {
+		_, info, _, apiErr := runAfterPing(t, "", `{"detail":"upstream overloaded"}`+"\n", []string{"overloaded"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+		assert.Contains(t, apiErr.Error(), "upstream overloaded")
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.True(t, types.AllowAutoBanOnSkipRetry(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+		assert.False(t, info.StreamStatus.ErrorEventForwarded())
+	})
+
+	t.Run("in-stream response.failed after ping with zero output marks ErrorEventForwarded and skips retry", func(t *testing.T) {
+		prevFirstToken := common.FirstTokenErrorCorrectionEnabled
+		common.FirstTokenErrorCorrectionEnabled = false
+		t.Cleanup(func() { common.FirstTokenErrorCorrectionEnabled = prevFirstToken })
+
+		prelude := "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_p2\",\"status\":\"in_progress\"}}\n\n"
+		failed := "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_p2\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"upstream crashed\"}}}\n\n"
+		recorder, info, _, apiErr := runAfterPing(t, prelude, failed, []string{"crashed"})
+		require.NotNil(t, apiErr)
+		assert.Contains(t, recorder.Body.String(), `"type":"response.failed"`)
+		assert.Equal(t, http.StatusServiceUnavailable, apiErr.StatusCode)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+		assert.True(t, info.StreamStatus.ErrorEventForwarded())
+	})
 }

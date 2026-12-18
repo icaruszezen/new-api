@@ -103,6 +103,14 @@ export const LOG_TYPES = [
 ] as const
 
 /**
+ * Display badge for a request the upstream failed without substantive output.
+ */
+export const EMPTY_FAILURE_LOG_DISPLAY = {
+  label: 'No-output failure',
+  color: 'warning',
+} as const
+
+/**
  * Log types for DataTableToolbar filters (single select mode)
  * Backend treats type=0 as "all logs" in list/stat endpoints, so the filter
  * must not expose the display-only "Unknown" label for that value.

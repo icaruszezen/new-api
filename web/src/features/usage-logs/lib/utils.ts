@@ -33,8 +33,10 @@ import {
   LOG_TYPES,
   DISPLAYABLE_LOG_TYPES,
   TIMING_LOG_TYPES,
+  EMPTY_FAILURE_LOG_DISPLAY,
 } from '../constants'
 import type {
+  LogOtherData,
   GetLogsParams,
   GetLogsResponse,
   FetchLogsConfig,
@@ -63,10 +65,30 @@ export function isTimingLogType(type: number): boolean {
 }
 
 /**
- * Get log type configuration by type number
+ * Get log type configuration by type number.
+ * For final error (type 5) and consume (type 2) logs marked as empty_failure,
+ * use the dedicated "No-output failure" warning display. Retry Error (type 8)
+ * keeps its primary label so admins can distinguish intermediate retries from
+ * user-visible final failures.
  */
-export function getLogTypeConfig(type: number) {
+export function getLogTypeConfig(
+  type: number,
+  other?: LogOtherData | null
+): { label: string; color: string } {
+  if (other?.empty_failure && type !== LOG_TYPE_ENUM.RETRY) {
+    return EMPTY_FAILURE_LOG_DISPLAY
+  }
   return LOG_TYPES.find((t) => t.value === type) || LOG_TYPES[0]
+}
+
+/**
+ * Check whether an admin-only Retry Error (type 8) log is also a no-output failure.
+ */
+export function isRetryEmptyFailureLog(
+  type?: number,
+  other?: LogOtherData | null
+): boolean {
+  return type === LOG_TYPE_ENUM.RETRY && other?.empty_failure === true
 }
 
 /**

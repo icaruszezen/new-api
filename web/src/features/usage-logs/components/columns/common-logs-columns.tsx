@@ -40,7 +40,7 @@ import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { formatLogQuota, formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
-import { LOG_TYPE_ALL_VALUE } from '../../constants'
+import { EMPTY_FAILURE_LOG_DISPLAY, LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
@@ -54,6 +54,7 @@ import {
   isDisplayableLogType,
   isTimingLogType,
   getLogTypeConfig,
+  isRetryEmptyFailureLog,
   isPerCallBilling,
 } from '../../lib/utils'
 import type { LogOtherData } from '../../types'
@@ -292,20 +293,35 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
       cell: ({ row }) => {
         const log = row.original
         const timestamp = row.getValue('created_at') as number
-        const config = getLogTypeConfig(log.type)
+        const other = parseLogOther(log.other)
+        const config = getLogTypeConfig(log.type, other)
+        const showRetryEmptyBadge = isRetryEmptyFailureLog(log.type, other)
 
         return (
           <div className='flex min-w-0 flex-col gap-0.5'>
             <span className='truncate font-mono text-xs tabular-nums'>
               {formatTimestampToDate(timestamp)}
             </span>
-            <StatusBadge
-              label={t(config.label)}
-              variant={config.color as StatusBadgeProps['variant']}
-              size='sm'
-              copyable={false}
-              className='-ml-1.5 !text-xs [&_span]:!text-xs'
-            />
+            <div className='-ml-1.5 flex flex-wrap items-center gap-1'>
+              <StatusBadge
+                label={t(config.label)}
+                variant={config.color as StatusBadgeProps['variant']}
+                size='sm'
+                copyable={false}
+                className='!text-xs [&_span]:!text-xs'
+              />
+              {showRetryEmptyBadge && (
+                <StatusBadge
+                  label={t(EMPTY_FAILURE_LOG_DISPLAY.label)}
+                  variant={
+                    EMPTY_FAILURE_LOG_DISPLAY.color as StatusBadgeProps['variant']
+                  }
+                  size='sm'
+                  copyable={false}
+                  className='!text-xs [&_span]:!text-xs'
+                />
+              )}
+            </div>
           </div>
         )
       },

@@ -38,6 +38,9 @@ const (
 	// the next one; streamWriteBudget lowers it further for a short
 	// STREAMING_TIMEOUT.
 	streamMaxWriteCarry = 60 * time.Second
+	// defaultMaxNonEventText bounds what is kept of upstream text sent outside
+	// SSE events in a stream that carries none.
+	defaultMaxNonEventText = 2 << 10
 )
 
 func getScannerBufferSize() int {
@@ -143,7 +146,7 @@ type streamScannerConfig struct {
 	isFirstResponse         func(data string) bool
 	deferEventStreamHeaders bool
 	onDeferredPing          func(commitHeaders func()) bool
-	onNonDataLine           func(line string)
+	maxNonEventText         int
 }
 
 // WithFirstResponsePredicate delays info.SetFirstResponseTime until a
@@ -175,11 +178,14 @@ func WithDeferredPingCommit(fn func(commitHeaders func()) bool) StreamScannerOpt
 	}
 }
 
-// WithNonDataLineObserver observes raw lines that are neither SSE `data:`
-// frames nor `[DONE]` markers. Invoked only from the scanner goroutine.
-func WithNonDataLineObserver(fn func(line string)) StreamScannerOption {
+// WithMaxNonEventTextBytes raises or overrides the byte cap of non-SSE text
+// captured before the first data event (default 2 KiB). Non-positive values
+// keep the default.
+func WithMaxNonEventTextBytes(limit int) StreamScannerOption {
 	return func(cfg *streamScannerConfig) {
-		cfg.onNonDataLine = fn
+		if limit > 0 {
+			cfg.maxNonEventText = limit
+		}
 	}
 }
 
@@ -217,6 +223,16 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 	}
 	// 无条件新建 StreamStatus
 	info.StreamStatus = relaycommon.NewStreamStatus()
+	// Text the upstream sends outside SSE events before its first event, such
+	// as a bare JSON/HTML error body returned with status 200, explains a stream
+	// that never produces one. Only the scanner goroutine writes it, and it is
+	// read after cleanup() has joined that goroutine.
+	receivedBefore := info.ReceivedResponseCount
+	nonEventLimit := cfg.maxNonEventText
+	if nonEventLimit <= 0 {
+		nonEventLimit = defaultMaxNonEventText
+	}
+	var nonEventText strings.Builder
 
 	ctx, cancel := context.WithCancel(context.Background())
 
@@ -428,8 +444,23 @@ func scanUpstreamStream(c *gin.Context, resp *http.Response, info *relaycommon.R
 			case strings.TrimSpace(line) == "[DONE]":
 				data = "[DONE]"
 			default:
-				if cfg.onNonDataLine != nil {
-					cfg.onNonDataLine(line)
+				trimmed := strings.TrimSpace(line)
+				field, _, _ := strings.Cut(trimmed, ":")
+				sseField := field == "" || field == "event" || field == "id" || field == "retry"
+				if info.ReceivedResponseCount == receivedBefore && !sseField && nonEventText.Len() < nonEventLimit {
+					remaining := nonEventLimit - nonEventText.Len()
+					if nonEventText.Len() > 0 {
+						if remaining <= 1 {
+							continue
+						}
+						nonEventText.WriteByte('\n')
+						remaining--
+					}
+					if len(trimmed) <= remaining {
+						nonEventText.WriteString(trimmed)
+					} else {
+						nonEventText.WriteString(trimmed[:remaining])
+					}
 				}
 			}
 			if data == "" {
@@ -532,6 +563,13 @@ waitLoop:
 	}
 
 	cleanup()
+	if info.ReceivedResponseCount == receivedBefore {
+		writerSize := 0
+		if c != nil && c.Writer != nil {
+			writerSize = c.Writer.Size()
+		}
+		info.StreamStatus.MarkNoEvent(strings.ToValidUTF8(nonEventText.String(), ""), writerSize)
+	}
 	drained := draining && info.StreamStatus.MarkDrained(time.Since(drainStart))
 	if drained {
 		logger.LogInfo(c, fmt.Sprintf("stream drain: upstream reached %s after client disconnect", info.StreamStatus.DrainedFrom))

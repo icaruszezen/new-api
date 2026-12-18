@@ -1355,7 +1355,7 @@ func TestStreamScannerHandler_WithDeferEventStreamHeaders(t *testing.T) {
 		assert.Equal(t, "text/event-stream", recorder.Header().Get("Content-Type"))
 	})
 
-	t.Run("non-data line observer captures raw non-SSE lines", func(t *testing.T) {
+	t.Run("zero-event stream records non-event text and respects custom cap", func(t *testing.T) {
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -1367,13 +1367,128 @@ func TestStreamScannerHandler_WithDeferEventStreamHeaders(t *testing.T) {
 		}
 		info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
 
-		var observed []string
 		StreamScannerHandler(c, resp, info, func(string, *StreamResult) {
 			t.Fatal("raw JSON lines must not invoke SSE dataHandler")
-		}, WithDeferEventStreamHeaders(), WithNonDataLineObserver(func(line string) {
-			observed = append(observed, line)
-		}))
+		}, WithDeferEventStreamHeaders(), WithMaxNonEventTextBytes(1024))
 
-		assert.Equal(t, []string{"{", `"error":{"message":"bad"}`, "}"}, observed)
+		assert.True(t, info.StreamStatus.EndedWithoutEvent())
+		assert.True(t, info.StreamStatus.IsEmptyFailure())
+		assert.Equal(t, "{\n\"error\":{\"message\":\"bad\"}\n}", info.StreamStatus.NonEventText())
+		assert.False(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()))
 	})
+}
+
+func TestStreamScannerHandler_EndedWithoutEvent(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		body      string
+		received  int
+		limit     int
+		wantEmpty bool
+		wantText  string
+	}{
+		{
+			name:      "JSON error body",
+			body:      "{\"error\":{\"message\":\"overloaded\"}}\n",
+			wantEmpty: true,
+			wantText:  `{"error":{"message":"overloaded"}}`,
+		},
+		{
+			name:      "plain text and html non-SSE body",
+			body:      "<html>\n<title>502 Bad Gateway</title>\n</html>\n",
+			wantEmpty: true,
+			wantText:  "<html>\n<title>502 Bad Gateway</title>\n</html>",
+		},
+		{
+			name:      "SSE fields and DONE only",
+			body:      ": keepalive\nevent: ping\nid: 1\nretry: 10\n\ndata: [DONE]\n",
+			wantEmpty: true,
+			wantText:  "",
+		},
+		{
+			name:      "empty body on cumulative retry count",
+			body:      "",
+			received:  3,
+			wantEmpty: true,
+			wantText:  "",
+		},
+		{
+			name:      "one data event is not empty",
+			body:      "data: {\"x\":1}\nnot an event\n",
+			wantEmpty: false,
+			wantText:  "",
+		},
+		{
+			name:      "default cap bounds and strips invalid UTF-8",
+			body:      strings.Repeat("a", 2048) + "tail\xff\n",
+			wantEmpty: true,
+			wantText:  strings.Repeat("a", 2048),
+		},
+		{
+			name:      "invalid UTF-8 bytes are cleaned",
+			body:      "bad\xff\xfeutf8\n",
+			limit:     64,
+			wantEmpty: true,
+			wantText:  "badutf8",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{
+				IsStream:              true,
+				DisablePing:           true,
+				ReceivedResponseCount: tc.received,
+			}
+			var opts []StreamScannerOption
+			if tc.limit > 0 {
+				opts = append(opts, WithMaxNonEventTextBytes(tc.limit))
+			}
+
+			StreamScannerHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(tc.body))}, info, func(string, *StreamResult) {}, opts...)
+
+			assert.Equal(t, tc.wantEmpty, info.StreamStatus.EndedWithoutEvent())
+			assert.Equal(t, tc.wantEmpty, info.StreamStatus.IsEmptyFailure())
+			assert.Equal(t, tc.wantText, info.StreamStatus.NonEventText())
+		})
+	}
+}
+
+func TestStreamScannerHandler_ClientGoneIsNotEndedWithoutEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	pr, pw := io.Pipe()
+	t.Cleanup(func() {
+		_ = pr.Close()
+		_ = pw.Close()
+	})
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil).WithContext(ctx)
+	info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
+	cancel()
+
+	StreamScannerHandler(c, &http.Response{Body: pr}, info, func(string, *StreamResult) {})
+
+	assert.Equal(t, relaycommon.StreamEndReasonClientGone, info.StreamStatus.EndReason)
+	assert.False(t, info.StreamStatus.EndedWithoutEvent())
+	assert.False(t, info.StreamStatus.IsEmptyFailure())
+}
+
+func TestStreamScannerHandler_WroteAfterNoEvent(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+	info := &relaycommon.RelayInfo{IsStream: true, DisablePing: true}
+
+	StreamScannerHandler(c, &http.Response{Body: io.NopCloser(strings.NewReader(""))}, info, func(string, *StreamResult) {})
+	assert.False(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()))
+
+	Done(c)
+	assert.True(t, info.StreamStatus.WroteAfterNoEvent(c.Writer.Size()))
 }

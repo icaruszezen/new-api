@@ -3431,6 +3431,7 @@
     "No valid custom Auto groups remain. Add a group or restore global Auto.": "Không còn nhóm Auto tùy chỉnh hợp lệ. Hãy thêm nhóm hoặc khôi phục Auto toàn cục.",
     "No vendor data available": "Không có dữ liệu nhà cung cấp",
     "No X Found": "Không tìm thấy X",
+    "No-output failure": "Lỗi không có đầu ra",
     "Node": "Nút",
     "Node filters": "Bộ lọc nút",
     "Node Name": "Tên nút",

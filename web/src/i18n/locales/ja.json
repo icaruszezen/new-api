@@ -3431,6 +3431,7 @@
     "No valid custom Auto groups remain. Add a group or restore global Auto.": "有効なカスタム Auto グループがありません。グループを追加するか、グローバル Auto に戻してください。",
     "No vendor data available": "ベンダーデータがありません",
     "No X Found": "X が見つかりません",
+    "No-output failure": "出力なし失敗",
     "Node": "ノード",
     "Node filters": "ノードフィルター",
     "Node Name": "ノード名",

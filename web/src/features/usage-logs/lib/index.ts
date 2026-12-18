@@ -39,6 +39,7 @@ export {
   isDisplayableLogType,
   isTimingLogType,
   getLogTypeConfig,
+  isRetryEmptyFailureLog,
   isPerCallBilling,
   getDefaultTimeRange,
   buildQueryParams,

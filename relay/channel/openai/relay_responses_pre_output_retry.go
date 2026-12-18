@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -17,6 +18,7 @@ import (
 const (
 	maxResponsesPreOutputBufferedEvents = 64
 	maxResponsesPreOutputBufferedBytes  = 256 << 10 // 256 KiB
+	maxResponsesRawFallbackErrorBytes   = 2 << 10   // 2 KiB
 )
 
 type bufferedResponsesEvent struct {
@@ -128,7 +130,7 @@ func responsesOutputHasSubstantiveContent(item *dto.ResponsesOutput) bool {
 	return false
 }
 
-func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamResponse, keywords []string) *types.NewAPIError {
+func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamResponse, keywords []string, alreadyCommitted bool) *types.NewAPIError {
 	var responseErr *types.OpenAIError
 	var incompleteReason string
 	if ev != nil && ev.Response != nil {
@@ -197,7 +199,7 @@ func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamR
 	}
 
 	opts := []types.NewAPIErrorOptions{types.ErrOptionWithUpstreamStatusCode(statusCode)}
-	if matched {
+	if !alreadyCommitted && matched {
 		opts = append(opts, types.ErrOptionWithForceRetry())
 	} else {
 		opts = append(opts, types.ErrOptionWithSkipRetry())
@@ -208,30 +210,106 @@ func buildResponsesPreOutputStreamError(rawData string, ev *dto.ResponsesStreamR
 	return types.WithOpenAIError(oaiErr, statusCode, opts...)
 }
 
-func buildResponsesPreOutputRawJSONError(rawJSON string, keywords []string) *types.NewAPIError {
+func buildResponsesPreOutputRawNonEventError(rawText string, keywords []string, alreadyCommitted bool) *types.NewAPIError {
+	trimmed := strings.TrimSpace(rawText)
+	if trimmed == "" {
+		return nil
+	}
 	var streamResp dto.ResponsesStreamResponse
-	if err := common.UnmarshalJsonStr(rawJSON, &streamResp); err == nil {
+	if err := common.UnmarshalJsonStr(trimmed, &streamResp); err == nil {
 		if isResponsesPreOutputErrorEvent(&streamResp) {
-			return buildResponsesPreOutputStreamError(rawJSON, &streamResp, keywords)
+			return buildResponsesPreOutputStreamError(trimmed, &streamResp, keywords, alreadyCommitted)
 		}
 	}
 	var generalErr dto.GeneralErrorResponse
-	if err := common.UnmarshalJsonStr(rawJSON, &generalErr); err != nil {
+	if err := common.UnmarshalJsonStr(trimmed, &generalErr); err == nil {
+		if oaiErr := generalErr.TryToOpenAIError(); isNonEmptyOpenAIError(oaiErr) {
+			return buildResponsesPreOutputStreamError(trimmed, &dto.ResponsesStreamResponse{
+				Type:  "error",
+				Error: *oaiErr,
+			}, keywords, alreadyCommitted)
+		}
+		if msg := strings.TrimSpace(generalErr.ToMessage()); msg != "" {
+			return buildResponsesPreOutputStreamError(trimmed, &dto.ResponsesStreamResponse{
+				Type:    "error",
+				Message: msg,
+			}, keywords, alreadyCommitted)
+		}
+	}
+	if strings.HasPrefix(trimmed, "{") && gjson.Valid(trimmed) {
+		var extractedMsg, extractedType, extractedCode string
+		for _, path := range []string{
+			"error.message",
+			"error.msg",
+			"error.detail",
+			"message",
+			"msg",
+			"detail",
+			"error_msg",
+			"err_msg",
+			"error_description",
+			"reason",
+			"errors.0.message",
+			"errors.0.detail",
+		} {
+			if res := gjson.Get(trimmed, path); res.Type == gjson.String {
+				if s := strings.TrimSpace(res.String()); s != "" {
+					extractedMsg = s
+					break
+				}
+			}
+		}
+		if extractedMsg == "" {
+			if res := gjson.Get(trimmed, "error"); res.Type == gjson.String {
+				extractedMsg = strings.TrimSpace(res.String())
+			}
+		}
+		for _, path := range []string{"error.code", "code", "err_code", "error_code"} {
+			if res := gjson.Get(trimmed, path); res.Exists() && (res.Type == gjson.String || res.Type == gjson.Number) {
+				if s := strings.TrimSpace(res.String()); s != "" {
+					extractedCode = s
+					break
+				}
+			}
+		}
+		for _, path := range []string{"error.type", "type", "status_text"} {
+			if res := gjson.Get(trimmed, path); res.Type == gjson.String {
+				if s := strings.TrimSpace(res.String()); s != "" {
+					extractedType = s
+					break
+				}
+			}
+		}
+		if extractedMsg != "" || extractedType != "" || extractedCode != "" {
+			var codeVal any
+			if extractedCode != "" {
+				codeVal = extractedCode
+			}
+			return buildResponsesPreOutputStreamError(trimmed, &dto.ResponsesStreamResponse{
+				Type: "error",
+				Error: types.OpenAIError{
+					Message: extractedMsg,
+					Type:    extractedType,
+					Code:    codeVal,
+				},
+			}, keywords, alreadyCommitted)
+		}
+	}
+	snippet := strings.TrimSpace(strings.ToValidUTF8(trimmed, ""))
+	if len(snippet) > maxResponsesRawFallbackErrorBytes {
+		snippet = snippet[:maxResponsesRawFallbackErrorBytes]
+		for len(snippet) > 0 && !utf8.ValidString(snippet) {
+			snippet = snippet[:len(snippet)-1]
+		}
+		snippet = strings.TrimSpace(snippet)
+	}
+	if snippet == "" {
 		return nil
 	}
-	if oaiErr := generalErr.TryToOpenAIError(); isNonEmptyOpenAIError(oaiErr) {
-		return buildResponsesPreOutputStreamError(rawJSON, &dto.ResponsesStreamResponse{
-			Type:  "error",
-			Error: *oaiErr,
-		}, keywords)
-	}
-	if msg := strings.TrimSpace(generalErr.ToMessage()); msg != "" {
-		return buildResponsesPreOutputStreamError(rawJSON, &dto.ResponsesStreamResponse{
-			Type:    "error",
-			Message: msg,
-		}, keywords)
-	}
-	return nil
+	return buildResponsesPreOutputStreamError("", &dto.ResponsesStreamResponse{
+		Type:    "error",
+		Message: snippet,
+	}, keywords, alreadyCommitted)
 }
 
 func collectResponsesStreamErrorMatchFields(
@@ -361,7 +439,8 @@ func classifyResponsesPreOutputStreamStatus(
 	if numericStatus == http.StatusGatewayTimeout ||
 		numericStatus == 524 ||
 		containsAnySubstring(lowerCode, "timeout", "timed_out") ||
-		containsAnySubstring(lowerType, "timeout") {
+		containsAnySubstring(lowerType, "timeout") ||
+		containsAnySubstring(lowerMsg, "gateway time-out", "gateway timeout") {
 		return http.StatusGatewayTimeout
 	}
 
@@ -466,7 +545,7 @@ func containsAnySubstring(haystack string, needles ...string) bool {
 	return false
 }
 
-func buildResponsesPreOutputEOFError(endReason relaycommon.StreamEndReason, endErr error) *types.NewAPIError {
+func buildResponsesPreOutputEOFError(endReason relaycommon.StreamEndReason, endErr error, alreadyCommitted bool) *types.NewAPIError {
 	if endReason == relaycommon.StreamEndReasonTimeout {
 		return types.NewOpenAIError(
 			errors.New("upstream stream timed out before output"),
@@ -477,14 +556,23 @@ func buildResponsesPreOutputEOFError(endReason relaycommon.StreamEndReason, endE
 		)
 	}
 	msg := firstTokenErrorEOFMessage
+	errCode := types.ErrorCodeEmptyResponse
 	if endReason == relaycommon.StreamEndReasonScannerErr && endErr != nil {
 		msg = endErr.Error()
+		errCode = types.ErrorCodeBadResponse
+	}
+	opts := []types.NewAPIErrorOptions{
+		types.ErrOptionWithUpstreamStatusCode(http.StatusBadGateway),
+	}
+	if alreadyCommitted {
+		opts = append(opts, types.ErrOptionWithSkipRetry())
+	} else {
+		opts = append(opts, types.ErrOptionWithForceRetry())
 	}
 	return types.NewOpenAIError(
 		errors.New(msg),
-		types.ErrorCodeBadResponse,
+		errCode,
 		http.StatusBadGateway,
-		types.ErrOptionWithUpstreamStatusCode(http.StatusBadGateway),
-		types.ErrOptionWithForceRetry(),
+		opts...,
 	)
 }

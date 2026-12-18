@@ -114,7 +114,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime && c.Writer.Written() &&
 				strings.HasPrefix(c.Writer.Header().Get("Content-Type"), "text/event-stream") {
-				helper.StreamErrorData(c, relayFormat, newAPIError)
+				if relayInfo == nil || relayInfo.StreamStatus == nil || !relayInfo.StreamStatus.ErrorEventForwarded() {
+					helper.StreamErrorData(c, relayFormat, newAPIError)
+				}
 				return
 			}
 			if relayFormat != types.RelayFormatOpenAIRealtime {
@@ -253,6 +255,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 					statusCode, errMsg := operation_setting.GetRetryFailureErrorConfig()
 					maskedErr := types.NewServiceUnavailableError(errMsg, statusCode)
 					c.Set(common.UpstreamRequestIdKey, "")
+					if lastFailure.emptyFailure && relayInfo != nil {
+						if relayInfo.StreamStatus == nil {
+							relayInfo.StreamStatus = relaycommon.NewStreamStatus()
+						}
+						relayInfo.StreamStatus.MarkEmptyFailure()
+					}
 					recordRelayErrorLogWithAdminInfo(c, relayInfo, maskedErr, false, false, buildRetryFailureAdminInfo("no_available_channel", lastFailure))
 					newAPIError = maskedErr
 				}
@@ -267,6 +275,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		writeRelayErrorLogRecord(c, pendingRetryLog, true)
 		pendingRetryLog = nil
+		relayInfo.StreamStatus = nil
 		addUsedChannel(c, channel.Id)
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
@@ -345,6 +354,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			isMultiKey:    isMultiKey,
 			multiKeyIndex: multiKeyIndex,
 			upstreamReqId: c.GetString(common.UpstreamRequestIdKey),
+			emptyFailure:  relayInfo != nil && relayInfo.StreamStatus != nil && relayInfo.StreamStatus.IsEmptyFailure(),
 		}
 		retryParam.RecordFailedChannel(channel.Id, isMultiKey, multiKeyIndex)
 
@@ -570,7 +580,8 @@ type relayErrorLogRecord struct {
 }
 
 func buildRelayErrorLogRecord(c *gin.Context, relayInfo *relaycommon.RelayInfo, err *types.NewAPIError, includeChannel bool, extraAdminInfo map[string]interface{}) *relayErrorLogRecord {
-	if !constant.ErrorLogEnabled || !types.IsRecordErrorLog(err) {
+	emptyFailure := relayInfo != nil && relayInfo.StreamStatus != nil && relayInfo.StreamStatus.IsEmptyFailure()
+	if (!constant.ErrorLogEnabled && !emptyFailure) || !types.IsRecordErrorLog(err) {
 		return nil
 	}
 	if relayInfo != nil && relayInfo.FirstTokenErrorHandled {
@@ -590,6 +601,9 @@ func buildRelayErrorLogRecord(c *gin.Context, relayInfo *relaycommon.RelayInfo, 
 	other["error_type"] = err.GetErrorType()
 	other["error_code"] = err.GetErrorCode()
 	other["status_code"] = err.StatusCode
+	if emptyFailure {
+		other["empty_failure"] = true
+	}
 
 	channelId := 0
 	adminInfo := make(map[string]interface{})
@@ -653,6 +667,7 @@ type channelAttemptFailureSnapshot struct {
 	isMultiKey    bool
 	multiKeyIndex int
 	upstreamReqId string
+	emptyFailure  bool
 }
 
 func resolveEffectiveUsingGroup(c *gin.Context, relayInfo *relaycommon.RelayInfo, fallbackUsingGroup string) (string, string) {
@@ -688,6 +703,12 @@ func restoreFailureChannelContext(c *gin.Context, relayInfo *relaycommon.RelayIn
 	common.SetContextKey(c, constant.ContextKeyChannelMultiKeyIndex, snap.multiKeyIndex)
 	if relayInfo != nil && snap.usingGroup != "" {
 		relayInfo.UsingGroup = snap.usingGroup
+	}
+	if relayInfo != nil && snap.emptyFailure {
+		if relayInfo.StreamStatus == nil {
+			relayInfo.StreamStatus = relaycommon.NewStreamStatus()
+		}
+		relayInfo.StreamStatus.MarkEmptyFailure()
 	}
 }
 

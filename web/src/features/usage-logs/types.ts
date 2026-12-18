@@ -155,6 +155,8 @@ export interface LogOtherData {
   // True when a billing correction rule waived this request's charge because
   // the upstream returned no output and no usage. Visible to the log owner.
   billing_corrected?: boolean
+  // True when a streaming request failed without delivering substantive output.
+  empty_failure?: boolean
   // Language-independent operation descriptor (audit/login logs).
   // Frontend renders localized content from action + params via i18n templates.
   op?: {

@@ -3431,6 +3431,7 @@
     "No valid custom Auto groups remain. Add a group or restore global Auto.": "没有可用的自定义 Auto 分组。请添加分组或恢复全局 Auto。",
     "No vendor data available": "暂无厂商数据",
     "No X Found": "未找到 X",
+    "No-output failure": "无输出失败",
     "Node": "节点",
     "Node filters": "节点筛选",
     "Node Name": "节点名称",

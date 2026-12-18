@@ -87,12 +87,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	var usage = &dto.Usage{}
 	var responseTextBuilder strings.Builder
+	var ignoredPreOutputTextBuilder strings.Builder
 	cacheBillingApplied := false
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	imageCommitted := false
 	var firstTokenScan responsesFirstTokenScan
 
 	bufferPreOutput := info != nil && info.ShouldBufferResponsesStreamPreOutput(c)
+	ignorePreOutputBlank := bufferPreOutput && info.ShouldIgnoreResponsesStreamPreOutputBlank(c)
 	committed := !bufferPreOutput
 	deliveredSubstantiveOrTerminal := !bufferPreOutput
 	var (
@@ -121,10 +123,30 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				if committed || preCommitErr != nil {
 					return committed
 				}
+				if ignorePreOutputBlank {
+					return false
+				}
 				flushBuffered(commitHeaders)
 				return true
 			}),
 		)
+		if ignorePreOutputBlank {
+			keywords := info.ChannelSetting.ResponsesStreamPreOutputRetryKeywords
+			scannerOpts = append(scannerOpts, helper.WithFirstResponsePredicate(func(raw string) bool {
+				var ev dto.ResponsesStreamResponse
+				if err := common.UnmarshalJsonStr(raw, &ev); err != nil {
+					return false
+				}
+				if isResponsesPreOutputErrorEvent(&ev) {
+					return false
+				}
+				if isResponsesIncompleteEvent(&ev) {
+					candidateErr := buildResponsesPreOutputStreamError(raw, &ev, keywords, false)
+					return !types.IsForceRetryError(candidateErr)
+				}
+				return !isResponsesPreludeEventWithOptions(raw, &ev, true)
+			}))
+		}
 	}
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -150,11 +172,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 					return
 				}
 			}
-			isPrelude := isResponsesPreludeEvent(data, &streamResponse)
+			isPrelude := isResponsesPreludeEventWithOptions(data, &streamResponse, ignorePreOutputBlank)
 			if isPrelude &&
 				len(buffered) < maxResponsesPreOutputBufferedEvents &&
 				bufferedBytes+len(outboundData) <= maxResponsesPreOutputBufferedBytes {
 				observeResponsesFirstTokenEvent(&firstTokenScan, &streamResponse)
+				if ignorePreOutputBlank && streamResponse.Type == "response.output_text.delta" {
+					ignoredPreOutputTextBuilder.WriteString(streamResponse.Delta)
+				}
 				buffered = append(buffered, bufferedResponsesEvent{
 					resp: streamResponse,
 					data: outboundData,
@@ -177,7 +202,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				} else {
 					deliveredSubstantiveOrTerminal = true
 				}
-			} else if !isResponsesPreludeEvent(data, &streamResponse) {
+			} else if !isResponsesPreludeEventWithOptions(data, &streamResponse, ignorePreOutputBlank) {
 				deliveredSubstantiveOrTerminal = true
 			}
 		}
@@ -219,7 +244,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 		case "response.output_text.delta":
 			// 处理输出文本
-			responseTextBuilder.WriteString(streamResponse.Delta)
+			if ignorePreOutputBlank && !deliveredSubstantiveOrTerminal {
+				ignoredPreOutputTextBuilder.WriteString(streamResponse.Delta)
+			} else {
+				responseTextBuilder.WriteString(streamResponse.Delta)
+			}
 		case dto.ResponsesOutputTypeItemDone:
 			if streamResponse.Item != nil {
 				switch streamResponse.Item.Type {
@@ -314,6 +343,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	estimatedCompletion := 0
 	if upstreamCompletion == 0 {
 		tempStr := responseTextBuilder.String()
+		if len(tempStr) == 0 && firstTokenScan.sawTrueCompleted && !firstTokenScan.actualError && ignoredPreOutputTextBuilder.Len() > 0 {
+			tempStr = ignoredPreOutputTextBuilder.String()
+		}
 		if len(tempStr) > 0 {
 			estimatedCompletion = service.CountTextToken(tempStr, info.UpstreamModelName)
 		}

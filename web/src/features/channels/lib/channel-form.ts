@@ -308,6 +308,9 @@ export const channelFormSchema = z
     retry_status_codes: z.string().optional(),
     retry_interval_ms: z.number().nullish(),
     responses_stream_pre_output_retry_enabled: z.boolean().optional(),
+    responses_stream_pre_output_retry_ignore_blank_enabled: z
+      .boolean()
+      .optional(),
     responses_stream_pre_output_retry_keywords: z.array(z.string()).optional(),
     // Type-specific settings (stored in settings JSON)
     is_enterprise_account: z.boolean().optional(), // OpenRouter specific
@@ -664,6 +667,7 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   retry_status_codes: DEFAULT_CHANNEL_RETRY_STATUS_CODES,
   retry_interval_ms: DEFAULT_CHANNEL_RETRY_INTERVAL_MS,
   responses_stream_pre_output_retry_enabled: false,
+  responses_stream_pre_output_retry_ignore_blank_enabled: false,
   responses_stream_pre_output_retry_keywords: [],
   // Type-specific settings
   is_enterprise_account: false,
@@ -720,6 +724,7 @@ export function transformChannelToFormDefaults(
     retry_status_codes: DEFAULT_CHANNEL_RETRY_STATUS_CODES,
     retry_interval_ms: DEFAULT_CHANNEL_RETRY_INTERVAL_MS,
     responses_stream_pre_output_retry_enabled: false,
+    responses_stream_pre_output_retry_ignore_blank_enabled: false,
     responses_stream_pre_output_retry_keywords: [] as string[],
   }
 
@@ -792,6 +797,9 @@ export function transformChannelToFormDefaults(
             : DEFAULT_CHANNEL_RETRY_INTERVAL_MS,
         responses_stream_pre_output_retry_enabled:
           parsed.responses_stream_pre_output_retry_enabled === true,
+        responses_stream_pre_output_retry_ignore_blank_enabled:
+          parsed.responses_stream_pre_output_retry_ignore_blank_enabled ===
+          true,
         responses_stream_pre_output_retry_keywords: Array.isArray(
           parsed.responses_stream_pre_output_retry_keywords
         )
@@ -916,6 +924,8 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   const retryEnabled = (formData.retry_times ?? 0) > 0
   const responsesPreOutputRetryEnabled =
     formData.responses_stream_pre_output_retry_enabled === true
+  const responsesPreOutputRetryIgnoreBlankEnabled =
+    formData.responses_stream_pre_output_retry_ignore_blank_enabled === true
   const normalizedResponsesPreOutputRetryKeywords =
     normalizeResponsesStreamRetryKeywords(
       formData.responses_stream_pre_output_retry_keywords
@@ -969,6 +979,8 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     responses_stream_pre_output_retry_enabled: responsesPreOutputRetryEnabled
       ? true
       : undefined,
+    responses_stream_pre_output_retry_ignore_blank_enabled:
+      responsesPreOutputRetryIgnoreBlankEnabled ? true : undefined,
     responses_stream_pre_output_retry_keywords:
       normalizedResponsesPreOutputRetryKeywords.length > 0
         ? normalizedResponsesPreOutputRetryKeywords

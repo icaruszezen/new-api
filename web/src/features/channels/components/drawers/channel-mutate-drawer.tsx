@@ -149,7 +149,6 @@ import {
   MODEL_FETCHABLE_TYPES,
   OPENAI_COMPATIBLE_IMAGE_STREAM_CHANNEL_TYPES,
   OPENAI_FIELD_PASSTHROUGH_TYPES,
-  RESPONSES_STREAM_PRE_OUTPUT_RETRY_CHANNEL_TYPES,
 } from '../../constants'
 import { useChannelMutateForm } from '../../hooks/use-channel-mutate-form'
 import {
@@ -187,7 +186,7 @@ import {
 import { ParamOverrideEditorDialog } from '../dialogs/param-override-editor-dialog'
 import { StatusCodeRiskDialog } from '../dialogs/status-code-risk-dialog'
 import { ModelMappingEditor } from '../model-mapping-editor'
-import { ResponsesStreamRetryKeywordsInput } from '../responses-stream-retry-keywords-input'
+import { ResponsesStreamPreOutputRetryCard } from '../responses-stream-pre-output-retry-card'
 import {
   ChannelAdvancedSection,
   ChannelApiAccessSection,
@@ -296,6 +295,7 @@ const SENSITIVE_FORM_FIELDS = [
   'retry_status_codes',
   'retry_interval_ms',
   'responses_stream_pre_output_retry_enabled',
+  'responses_stream_pre_output_retry_ignore_blank_enabled',
   'responses_stream_pre_output_retry_keywords',
   'pass_through_body_enabled',
   'client_disconnect_drain_enabled',
@@ -363,6 +363,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
       values.http2_connection_shards > 1) ||
     (values.retry_times != null && values.retry_times > 0) ||
     values.responses_stream_pre_output_retry_enabled ||
+    values.responses_stream_pre_output_retry_ignore_blank_enabled ||
     (values.responses_stream_pre_output_retry_keywords?.length ?? 0) > 0 ||
     values.claude_beta_query ||
     values.upstream_model_update_check_enabled ||
@@ -4814,83 +4815,10 @@ export function ChannelMutateDrawer({
                               </div>
                             )}
 
-                            {(RESPONSES_STREAM_PRE_OUTPUT_RETRY_CHANNEL_TYPES.has(
-                              currentType
-                            ) ||
-                              form.watch(
-                                'responses_stream_pre_output_retry_enabled'
-                              ) === true) && (
-                              <div className='divide-y rounded-lg border'>
-                                <FormField
-                                  control={form.control}
-                                  name='responses_stream_pre_output_retry_enabled'
-                                  render={({ field }) => (
-                                    <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
-                                      <div className='space-y-0.5'>
-                                        <FormLabel>
-                                          {t(
-                                            'Responses Stream Pre-Output Error Retry'
-                                          )}
-                                        </FormLabel>
-                                        <FormDescription>
-                                          {t(
-                                            'For native /v1/responses streams on this channel, buffer pre-output events before sending SSE headers. Automatically retries abnormal empty-stream EOFs and in-stream errors matching any keyword below using same-channel and cross-channel retry settings.'
-                                          )}
-                                        </FormDescription>
-                                      </div>
-                                      <FormControl>
-                                        <Switch
-                                          checked={field.value === true}
-                                          onCheckedChange={field.onChange}
-                                        />
-                                      </FormControl>
-                                    </FormItem>
-                                  )}
-                                />
-
-                                {form.watch(
-                                  'responses_stream_pre_output_retry_enabled'
-                                ) && (
-                                  <div className='space-y-3 px-4 py-3'>
-                                    {!RESPONSES_STREAM_PRE_OUTPUT_RETRY_CHANNEL_TYPES.has(
-                                      currentType
-                                    ) && (
-                                      <Alert>
-                                        <AlertCircle className='size-4' />
-                                        <AlertDescription>
-                                          {t(
-                                            'This channel type does not support native /v1/responses pre-output buffering, so this setting will have no effect.'
-                                          )}
-                                        </AlertDescription>
-                                      </Alert>
-                                    )}
-                                    <FormField
-                                      control={form.control}
-                                      name='responses_stream_pre_output_retry_keywords'
-                                      render={({ field }) => (
-                                        <FormItem>
-                                          <FormLabel>
-                                            {t('Error Match Keywords')}
-                                          </FormLabel>
-                                          <FormControl>
-                                            <ResponsesStreamRetryKeywordsInput
-                                              value={field.value ?? []}
-                                              onChange={field.onChange}
-                                            />
-                                          </FormControl>
-                                          <FormDescription>
-                                            {t(
-                                              'Press Enter or click Add to add a substring, or paste multiple lines at once. Matches structured error message, code, type, or incomplete reason case-insensitively while preserving commas inside phrases.'
-                                            )}
-                                          </FormDescription>
-                                          <FormMessage />
-                                        </FormItem>
-                                      )}
-                                    />
-                                  </div>
-                                )}
-                              </div>
-                            )}
+                            <ResponsesStreamPreOutputRetryCard
+                              form={form}
+                              currentType={currentType}
+                            />
 
                             <FormField
                               control={form.control}

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
@@ -72,28 +73,129 @@ func isNonEmptyOpenAIError(oaiErr *types.OpenAIError) bool {
 		formatErrorCode(oaiErr.Code) != ""
 }
 
+func isIgnorableResponsesBlankText(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		switch r {
+		case '\x00', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+			continue
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func isTextLikeResponsesPartType(partType string) bool {
+	switch strings.TrimSpace(partType) {
+	case "", "output_text", "input_text", "summary_text", "reasoning_text", "text":
+		return true
+	default:
+		return false
+	}
+}
+
 func isResponsesPreludeEvent(rawData string, ev *dto.ResponsesStreamResponse) bool {
-	if ev == nil || ev.Delta != "" {
+	return isResponsesPreludeEventWithOptions(rawData, ev, false)
+}
+
+func isResponsesPreludeEventWithOptions(rawData string, ev *dto.ResponsesStreamResponse, ignoreBlank bool) bool {
+	if ev == nil {
+		return false
+	}
+	if !ignoreBlank {
+		if ev.Delta != "" {
+			return false
+		}
+		switch ev.Type {
+		case "response.created", "response.queued", "response.in_progress":
+			if ev.Response == nil {
+				return true
+			}
+			for i := range ev.Response.Output {
+				if responsesOutputHasSubstantiveContent(&ev.Response.Output[i]) {
+					return false
+				}
+			}
+			return true
+		case dto.ResponsesOutputTypeItemAdded:
+			return !responsesOutputHasSubstantiveContent(ev.Item)
+		case "response.content_part.added", "response.reasoning_summary_part.added":
+			if ev.Part != nil && ev.Part.Text != "" {
+				return false
+			}
+			if rawData != "" && gjson.Get(rawData, "part.refusal").String() != "" {
+				return false
+			}
+			return true
+		default:
+			return false
+		}
+	}
+
+	if isResponsesPreOutputErrorEvent(ev) || isResponsesIncompleteEvent(ev) {
 		return false
 	}
 	switch ev.Type {
+	case "response.completed", "response.done", "response.cancelled", "response.canceled":
+		return false
+	}
+	if ev.Response != nil && (relaycommon.IsCompletedResponsesStatus(ev.Response.Status) ||
+		relaycommon.IsFailedOrIncompleteResponsesStatus(ev.Response.Status) ||
+		relaycommon.IsNonBillableResponsesStatus(ev.Response.Status)) {
+		return false
+	}
+	if rawData != "" && gjson.Get(rawData, "sub2api_placeholder").Bool() {
+		return true
+	}
+
+	switch ev.Type {
+	case "response.metadata":
+		return true
 	case "response.created", "response.queued", "response.in_progress":
+		if !isIgnorableResponsesBlankText(ev.Delta) {
+			return false
+		}
 		if ev.Response == nil {
 			return true
 		}
 		for i := range ev.Response.Output {
-			if responsesOutputHasSubstantiveContent(&ev.Response.Output[i]) {
+			if responsesOutputHasSubstantiveContentWithOptions(&ev.Response.Output[i], rawData, fmt.Sprintf("response.output.%d", i), true) {
 				return false
 			}
 		}
 		return true
-	case dto.ResponsesOutputTypeItemAdded:
-		return !responsesOutputHasSubstantiveContent(ev.Item)
-	case "response.content_part.added", "response.reasoning_summary_part.added":
-		if ev.Part != nil && ev.Part.Text != "" {
+	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
+		if !isIgnorableResponsesBlankText(ev.Delta) {
 			return false
 		}
-		if rawData != "" && gjson.Get(rawData, "part.refusal").String() != "" {
+		return !responsesOutputHasSubstantiveContentWithOptions(ev.Item, rawData, "item", true)
+	case "response.content_part.added", "response.content_part.done",
+		"response.reasoning_summary_part.added", "response.reasoning_summary_part.done":
+		if !isIgnorableResponsesBlankText(ev.Delta) {
+			return false
+		}
+		if ev.Part != nil && (!isTextLikeResponsesPartType(ev.Part.Type) || !isIgnorableResponsesBlankText(ev.Part.Text)) {
+			return false
+		}
+		if rawData != "" {
+			if !isTextLikeResponsesPartType(gjson.Get(rawData, "part.type").String()) {
+				return false
+			}
+			if !isIgnorableResponsesBlankText(gjson.Get(rawData, "part.refusal").String()) {
+				return false
+			}
+		}
+		return true
+	case "response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+		return isIgnorableResponsesBlankText(ev.Delta)
+	case "response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done":
+		if !isIgnorableResponsesBlankText(ev.Delta) {
+			return false
+		}
+		if rawData != "" && !isIgnorableResponsesBlankText(gjson.Get(rawData, "text").String()) {
 			return false
 		}
 		return true
@@ -103,6 +205,10 @@ func isResponsesPreludeEvent(rawData string, ev *dto.ResponsesStreamResponse) bo
 }
 
 func responsesOutputHasSubstantiveContent(item *dto.ResponsesOutput) bool {
+	return responsesOutputHasSubstantiveContentWithOptions(item, "", "", false)
+}
+
+func responsesOutputHasSubstantiveContentWithOptions(item *dto.ResponsesOutput, rawData string, itemPath string, ignoreBlank bool) bool {
 	if item == nil {
 		return false
 	}
@@ -111,19 +217,48 @@ func responsesOutputHasSubstantiveContent(item *dto.ResponsesOutput) bool {
 	default:
 		return true
 	}
-	if strings.TrimSpace(item.Result) != "" {
+	if !ignoreBlank {
+		if strings.TrimSpace(item.Result) != "" {
+			return true
+		}
+		if strings.TrimSpace(item.ArgumentsString()) != "" {
+			return true
+		}
+		for _, content := range item.Content {
+			if content.Text != "" {
+				return true
+			}
+		}
+		for _, summary := range item.Summary {
+			if summary.Text != "" {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !isIgnorableResponsesBlankText(item.Result) {
 		return true
 	}
-	if strings.TrimSpace(item.ArgumentsString()) != "" {
+	if !isIgnorableResponsesBlankText(item.ArgumentsString()) {
 		return true
 	}
-	for _, content := range item.Content {
-		if content.Text != "" {
+	for idx, content := range item.Content {
+		if !isTextLikeResponsesPartType(content.Type) {
+			return true
+		}
+		if !isIgnorableResponsesBlankText(content.Text) {
+			return true
+		}
+		if rawData != "" && itemPath != "" && !isIgnorableResponsesBlankText(gjson.Get(rawData, fmt.Sprintf("%s.content.%d.refusal", itemPath, idx)).String()) {
 			return true
 		}
 	}
 	for _, summary := range item.Summary {
-		if summary.Text != "" {
+		if !isTextLikeResponsesPartType(summary.Type) {
+			return true
+		}
+		if !isIgnorableResponsesBlankText(summary.Text) {
 			return true
 		}
 	}

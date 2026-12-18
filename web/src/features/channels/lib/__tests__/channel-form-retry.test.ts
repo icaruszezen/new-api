@@ -350,4 +350,54 @@ describe('channel form responses stream pre-output retry', () => {
       )
     ).toEqual(['Each error keyword must not exceed 512 bytes'])
   })
+
+  test('ignore-blank sub-switch defaults to false and is omitted from setting JSON when disabled', () => {
+    const loaded = transformChannelToFormDefaults(channelWithSetting(''))
+    expect(loaded.responses_stream_pre_output_retry_ignore_blank_enabled).toBe(
+      false
+    )
+
+    const saved = savedSetting(
+      validForm({
+        responses_stream_pre_output_retry_enabled: true,
+        responses_stream_pre_output_retry_ignore_blank_enabled: false,
+      })
+    )
+    expect(saved.responses_stream_pre_output_retry_enabled).toBe(true)
+    expect(saved).not.toHaveProperty(
+      'responses_stream_pre_output_retry_ignore_blank_enabled'
+    )
+  })
+
+  test('ignore-blank sub-switch round-trips true and is preserved when master switch is turned off', () => {
+    const loaded = transformChannelToFormDefaults(
+      channelWithSetting(
+        JSON.stringify({
+          responses_stream_pre_output_retry_enabled: true,
+          responses_stream_pre_output_retry_ignore_blank_enabled: true,
+        })
+      )
+    )
+    expect(loaded.responses_stream_pre_output_retry_enabled).toBe(true)
+    expect(loaded.responses_stream_pre_output_retry_ignore_blank_enabled).toBe(
+      true
+    )
+
+    const savedEnabled = savedSetting(loaded)
+    expect(savedEnabled.responses_stream_pre_output_retry_enabled).toBe(true)
+    expect(
+      savedEnabled.responses_stream_pre_output_retry_ignore_blank_enabled
+    ).toBe(true)
+
+    const savedMasterOff = savedSetting({
+      ...loaded,
+      responses_stream_pre_output_retry_enabled: false,
+    })
+    expect(savedMasterOff).not.toHaveProperty(
+      'responses_stream_pre_output_retry_enabled'
+    )
+    expect(
+      savedMasterOff.responses_stream_pre_output_retry_ignore_blank_enabled
+    ).toBe(true)
+  })
 })

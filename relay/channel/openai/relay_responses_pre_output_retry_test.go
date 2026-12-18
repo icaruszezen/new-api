@@ -1101,3 +1101,415 @@ func TestOaiResponsesStreamPreOutputPostPingFallback(t *testing.T) {
 		assert.Zero(t, usage.TotalTokens)
 	})
 }
+
+var kedayaPlaceholderPreludeEvents = []string{
+	`{"type":"response.created","sequence_number":0,"response":{"id":"resp_ft_bd8e98ea6d304bd898328c419bd6e256","status":"in_progress","output":[]}}`,
+	`{"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_ft_bd8e98ea6d304bd898328c419bd6e256","status":"in_progress","output":[]}}`,
+	`{"type":"response.output_item.added","sequence_number":2,"output_index":0,"item":{"id":"item_c8f882bcecbacac4f53a5336","type":"message","status":"in_progress","role":"assistant","content":[]},"sub2api_placeholder":true}`,
+	`{"type":"response.content_part.added","sequence_number":3,"output_index":0,"content_index":0,"item_id":"item_c8f882bcecbacac4f53a5336","part":{"type":"output_text","text":""},"sub2api_placeholder":true}`,
+	`{"type":"response.output_text.delta","sequence_number":4,"output_index":0,"content_index":0,"item_id":"item_c8f882bcecbacac4f53a5336","delta":" ","sub2api_placeholder":true}`,
+	`{"type":"response.output_text.done","sequence_number":5,"output_index":0,"content_index":0,"item_id":"item_c8f882bcecbacac4f53a5336","text":" ","sub2api_placeholder":true}`,
+	`{"type":"response.content_part.done","sequence_number":6,"output_index":0,"content_index":0,"item_id":"item_c8f882bcecbacac4f53a5336","part":{"annotations":[],"logprobs":[],"text":" ","type":"output_text"},"sub2api_placeholder":true}`,
+	`{"type":"response.output_item.done","sequence_number":7,"output_index":0,"item":{"content":[{"annotations":[],"logprobs":[],"text":" ","type":"output_text"}],"id":"item_c8f882bcecbacac4f53a5336","role":"assistant","status":"completed","type":"message"},"sub2api_placeholder":true}`,
+	`{"type":"response.metadata","sequence_number":8,"headers":{"x-codex-turn-state":"turn-state-1"}}`,
+}
+
+func TestOaiResponsesStreamPreOutputIgnoreBlank_KedayaCaptureScenarios(t *testing.T) {
+	service.InitTokenEncoders()
+	t.Run("sub-switch disabled preserves legacy commit on space delta", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		setting := dto.ChannelSettings{
+			ResponsesStreamPreOutputRetryEnabled:            true,
+			ResponsesStreamPreOutputRetryIgnoreBlankEnabled: false,
+			ResponsesStreamPreOutputRetryKeywords:           []string{"Upstream rate limit exceeded"},
+		}
+		events := append(append([]string(nil), kedayaPlaceholderPreludeEvents[:8]...),
+			`{"type":"response.failed","response":{"status":"failed","error":{"type":"server_error","code":"rate_limit_exceeded","message":"Upstream rate limit exceeded, please retry later"}}}`,
+		)
+		c, recorder, info, usage, apiErr := runPreOutputResponsesStream(t, setting, nil, false, "", events...)
+
+		require.NotNil(t, apiErr)
+		assert.True(t, c.Writer.Written(), "sub-switch off must still commit on space delta")
+		assert.Contains(t, recorder.Body.String(), `"delta":" "`)
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.False(t, types.IsForceRetryError(apiErr))
+		assert.True(t, info.FirstTokenErrorHandled)
+		assert.Zero(t, usage.TotalTokens)
+	})
+
+	t.Run("mode A rate limit after sub2api placeholder intercepts cleanly before commit", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		setting := dto.ChannelSettings{
+			ResponsesStreamPreOutputRetryEnabled:            true,
+			ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+			ResponsesStreamPreOutputRetryKeywords:           []string{"Upstream rate limit exceeded"},
+		}
+		events := append(append([]string(nil), kedayaPlaceholderPreludeEvents...),
+			`{"type":"error","error":{"type":"server_error","code":"rate_limit_exceeded","message":"Upstream rate limit exceeded, please retry later"}}`,
+		)
+		c, recorder, info, usage, apiErr := runPreOutputResponsesStream(t, setting, nil, false, "", events...)
+
+		require.NotNil(t, apiErr)
+		assert.False(t, c.Writer.Written())
+		assert.Empty(t, recorder.Body.String())
+		assert.Empty(t, recorder.Header().Get("Content-Type"))
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		assert.True(t, types.IsForceRetryError(apiErr))
+		assert.False(t, info.FirstTokenErrorHandled)
+		assert.False(t, info.HasSendResponse(), "ignored placeholder and error must not stamp FRT")
+		assert.Zero(t, usage.TotalTokens)
+
+		var ftCount int64
+		require.NoError(t, model.DB.Model(&model.FirstTokenErrorLog{}).Count(&ftCount).Error)
+		assert.Zero(t, ftCount)
+	})
+
+	t.Run("mode C abrupt EOF after placeholder retries as 502 even with empty keywords", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		setting := dto.ChannelSettings{
+			ResponsesStreamPreOutputRetryEnabled:            true,
+			ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+		}
+		c, recorder, info, usage, apiErr := runPreOutputResponsesStream(t, setting, nil, false, "", kedayaPlaceholderPreludeEvents...)
+
+		require.NotNil(t, apiErr)
+		assert.False(t, c.Writer.Written())
+		assert.Empty(t, recorder.Body.String())
+		assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+		assert.True(t, types.IsForceRetryError(apiErr))
+		assert.False(t, info.FirstTokenErrorHandled)
+		assert.False(t, info.HasSendResponse())
+		assert.Zero(t, usage.TotalTokens)
+	})
+
+	t.Run("normal completion replays seq 0..10 verbatim before real output and stamps FRT on real output", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		gin.SetMode(gin.TestMode)
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+
+		recorder := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+
+		start := time.Now()
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gpt-6.3-astra",
+			IsStream:        true,
+			DisablePing:     true,
+			RelayMode:       relayconstant.RelayModeResponses,
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			StartTime:       start,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ApiType:           constant.APITypeSub2API,
+				UpstreamModelName: "gpt-6.3-astra",
+				ChannelSetting: dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled:            true,
+					ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+					ResponsesStreamPreOutputRetryKeywords:           []string{"Upstream rate limit exceeded"},
+				},
+			},
+		}
+		info.FirstResponseTime = start.Add(-time.Second)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+
+		type result struct {
+			usage *dto.Usage
+			err   *types.NewAPIError
+		}
+		done := make(chan result, 1)
+		go func() {
+			u, err := OaiResponsesStreamHandler(c, info, resp)
+			done <- result{usage: u, err: err}
+		}()
+
+		for _, ev := range kedayaPlaceholderPreludeEvents {
+			_, err := io.WriteString(pw, "data: "+ev+"\n\n")
+			require.NoError(t, err)
+		}
+		_, err := io.WriteString(pw, ":\n\n: keepalive\n\n")
+		require.NoError(t, err)
+		time.Sleep(60 * time.Millisecond)
+
+		realOutputSentAt := time.Now()
+		realEvents := []string{
+			`{"type":"response.output_item.added","sequence_number":9,"output_index":1,"item":{"id":"msg_0b015569","type":"message","status":"in_progress","role":"assistant","content":[]}}`,
+			`{"type":"response.content_part.added","sequence_number":10,"output_index":1,"content_index":0,"item_id":"msg_0b015569","part":{"type":"output_text","text":""}}`,
+			`{"type":"response.output_text.delta","sequence_number":11,"output_index":1,"content_index":0,"item_id":"msg_0b015569","delta":"OK"}`,
+			`{"type":"response.output_text.done","sequence_number":13,"output_index":1,"content_index":0,"item_id":"msg_0b015569","text":"OK"}`,
+			`{"type":"response.content_part.done","sequence_number":14,"output_index":1,"content_index":0,"item_id":"msg_0b015569","part":{"type":"output_text","text":"OK"}}`,
+			`{"type":"response.output_item.done","sequence_number":15,"output_index":1,"item":{"id":"msg_0b015569","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"OK"}]}}`,
+			`{"type":"response.completed","sequence_number":16,"response":{"id":"resp_ft_bd8e98ea6d304bd898328c419bd6e256","status":"completed","output":[{"id":"item_c8f882bcecbacac4f53a5336","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":" "}]},{"id":"msg_0b015569","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"OK"}]}],"usage":{"input_tokens":20,"output_tokens":5,"total_tokens":25}}}`,
+		}
+		for _, ev := range realEvents {
+			_, err := io.WriteString(pw, "data: "+ev+"\n\n")
+			require.NoError(t, err)
+		}
+		require.NoError(t, pw.Close())
+
+		select {
+		case res := <-done:
+			require.Nil(t, res.err)
+			require.NotNil(t, res.usage)
+			assert.True(t, c.Writer.Written())
+			assert.Equal(t, 20, res.usage.PromptTokens)
+			assert.Equal(t, 5, res.usage.CompletionTokens)
+			assert.Equal(t, 25, res.usage.TotalTokens)
+			assert.True(t, info.HasSendResponse())
+			assert.False(t, info.FirstResponseTime.Before(realOutputSentAt), "FRT must stamp when real output arrives, not on placeholder frames")
+
+			body := recorder.Body.String()
+			idxSeq0 := strings.Index(body, `"sequence_number":0`)
+			idxSeq4 := strings.Index(body, `"sequence_number":4`)
+			idxSeq7 := strings.Index(body, `"sequence_number":7`)
+			idxSeq8 := strings.Index(body, `"sequence_number":8`)
+			idxSeq9 := strings.Index(body, `"sequence_number":9`)
+			idxSeq11 := strings.Index(body, `"delta":"OK"`)
+			idxSeq16 := strings.Index(body, `"type":"response.completed"`)
+			assert.True(t, idxSeq0 >= 0 && idxSeq4 > idxSeq0 && idxSeq7 > idxSeq4 && idxSeq8 > idxSeq7 && idxSeq9 > idxSeq8 && idxSeq11 > idxSeq9 && idxSeq16 > idxSeq11, "all buffered events must replay verbatim in original order")
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not finish")
+		}
+	})
+
+	t.Run("mode B suppresses premature SSE ping commit while waiting past blank placeholder", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		gin.SetMode(gin.TestMode)
+		oldTimeout := constant.StreamingTimeout
+		constant.StreamingTimeout = 30
+		t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
+
+		general := operation_setting.GetGeneralSetting()
+		prevPingEnabled := general.PingIntervalEnabled
+		prevPingSeconds := general.PingIntervalSeconds
+		general.PingIntervalEnabled = true
+		general.PingIntervalSeconds = 1
+		t.Cleanup(func() {
+			general.PingIntervalEnabled = prevPingEnabled
+			general.PingIntervalSeconds = prevPingSeconds
+		})
+
+		pr, pw := io.Pipe()
+		defer pw.Close()
+
+		recorder := &syncedResponseRecorder{
+			ResponseRecorder: httptest.NewRecorder(),
+			pinged:           make(chan struct{}, 1),
+		}
+		c, _ := gin.CreateTestContext(recorder)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{
+			OriginModelName: "gpt-6.3-astra",
+			IsStream:        true,
+			DisablePing:     false,
+			RelayMode:       relayconstant.RelayModeResponses,
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			StartTime:       time.Now(),
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ApiType: constant.APITypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled:            true,
+					ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+					ResponsesStreamPreOutputRetryKeywords:           []string{"Upstream service temporarily unavailable"},
+				},
+			},
+		}
+		info.FirstResponseTime = info.StartTime.Add(-time.Second)
+
+		resp := &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+			Body:       pr,
+		}
+
+		type result struct {
+			usage *dto.Usage
+			err   *types.NewAPIError
+		}
+		done := make(chan result, 1)
+		go func() {
+			u, err := OaiResponsesStreamHandler(c, info, resp)
+			done <- result{usage: u, err: err}
+		}()
+
+		for _, ev := range kedayaPlaceholderPreludeEvents[:8] {
+			_, err := io.WriteString(pw, "data: "+ev+"\n\n")
+			require.NoError(t, err)
+		}
+		// Wait past one 1s ping interval while sending SSE keepalive comments.
+		select {
+		case <-recorder.pinged:
+			t.Fatal("SSE ping must not commit headers prematurely when ignore-blank is enabled")
+		case <-time.After(1300 * time.Millisecond):
+		}
+		_, err := io.WriteString(pw, ": keepalive\n\ndata: {\"type\":\"response.failed\",\"response\":{\"status\":\"failed\",\"error\":{\"type\":\"server_error\",\"message\":\"Upstream service temporarily unavailable\"}}}\n\n")
+		require.NoError(t, err)
+		require.NoError(t, pw.Close())
+
+		select {
+		case res := <-done:
+			require.NotNil(t, res.err)
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, recorder.Body.String())
+			assert.Equal(t, http.StatusServiceUnavailable, res.err.StatusCode)
+			assert.True(t, types.IsForceRetryError(res.err))
+			assert.False(t, info.HasSendResponse())
+			assert.Zero(t, res.usage.TotalTokens)
+		case <-time.After(5 * time.Second):
+			t.Fatal("handler did not exit")
+		}
+	})
+}
+
+func TestOaiResponsesStreamPreOutputIgnoreBlank_GenericWhitespaceAndEdgeCases(t *testing.T) {
+	service.InitTokenEncoders()
+	t.Run("generic whitespace, zero-width, and null placeholders without sub2api marker retry on error", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		setting := dto.ChannelSettings{
+			ResponsesStreamPreOutputRetryEnabled:            true,
+			ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+			ResponsesStreamPreOutputRetryKeywords:           []string{"Concurrency limit exceeded"},
+		}
+		c, recorder, info, usage, apiErr := runPreOutputResponsesStream(
+			t,
+			setting,
+			nil,
+			false,
+			"",
+			`{"type":"response.created","response":{"id":"resp_gen","status":"in_progress","output":[]}}`,
+			`{"type":"response.output_item.added","item":{"id":"rs_1","type":"reasoning","summary":[]}}`,
+			`{"type":"response.reasoning_summary_part.added","part":{"type":"summary_text","text":""}}`,
+			`{"type":"response.reasoning_summary_text.delta","delta":"\u200b\ufeff"}`,
+			`{"type":"response.reasoning_summary_text.done","text":"\u200b\ufeff"}`,
+			`{"type":"response.reasoning_summary_part.done","part":{"type":"summary_text","text":"\u200b\ufeff"}}`,
+			`{"type":"response.output_item.done","item":{"id":"rs_1","type":"reasoning","summary":[{"type":"summary_text","text":"\u200b\ufeff"}]}}`,
+			`{"type":"response.output_item.added","item":{"id":"msg_1","type":"message","role":"assistant","content":[]}}`,
+			`{"type":"response.content_part.added","part":{"type":"output_text","text":" "}}`,
+			`{"type":"response.output_text.delta","delta":" \t\n\u0000\u200c\u200d\u2060"}`,
+			`{"type":"response.output_text.done","text":" \t\n\u0000\u200c\u200d\u2060"}`,
+			`{"type":"response.content_part.done","part":{"type":"output_text","text":" \t\n"}}`,
+			`{"type":"response.output_item.done","item":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":" \t\n"}]}}`,
+			`{"type":"response.metadata","headers":{"x-trace":"abc"}}`,
+			`{"type":"error","error":{"type":"server_error","message":"Concurrency limit exceeded for account, please retry later"}}`,
+		)
+
+		require.NotNil(t, apiErr)
+		assert.False(t, c.Writer.Written())
+		assert.Empty(t, recorder.Body.String())
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		assert.True(t, types.IsForceRetryError(apiErr))
+		assert.False(t, info.HasSendResponse())
+		assert.Zero(t, usage.TotalTokens)
+	})
+
+	t.Run("non-blank text, refusal, or tool call flushes immediately", func(t *testing.T) {
+		tests := []struct {
+			name  string
+			event string
+		}{
+			{
+				name:  "visible single-character text delta",
+				event: `{"type":"response.output_text.delta","delta":"A"}`,
+			},
+			{
+				name:  "refusal content part",
+				event: `{"type":"response.content_part.added","part":{"type":"refusal","refusal":"cannot comply"}}`,
+			},
+			{
+				name:  "function_call item",
+				event: `{"type":"response.output_item.added","item":{"id":"fc_1","type":"function_call","name":"get_weather","arguments":""}}`,
+			},
+			{
+				name:  "web_search_call item",
+				event: `{"type":"response.output_item.added","item":{"id":"ws_1","type":"web_search_call","status":"in_progress"}}`,
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				setupFirstTokenErrorTestDB(t)
+				setting := dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled:            true,
+					ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+					ResponsesStreamPreOutputRetryKeywords:           []string{"rate limit"},
+				}
+				c, recorder, info, _, apiErr := runPreOutputResponsesStream(
+					t,
+					setting,
+					nil,
+					false,
+					"",
+					`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
+					`{"type":"response.output_text.delta","delta":" "}`,
+					tt.event,
+					`{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"output_tokens":3,"total_tokens":13}}}`,
+				)
+				require.Nil(t, apiErr)
+				assert.True(t, c.Writer.Written())
+				assert.True(t, info.HasSendResponse())
+				assert.Contains(t, recorder.Body.String(), `"delta":" "`)
+			})
+		}
+	})
+
+	t.Run("legitimate whitespace-only completion without usage flushes and estimates 1 token without false first-token error", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		setting := dto.ChannelSettings{
+			ResponsesStreamPreOutputRetryEnabled:            true,
+			ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+			ResponsesStreamPreOutputRetryKeywords:           []string{"rate limit"},
+		}
+		c, recorder, info, usage, apiErr := runPreOutputResponsesStream(
+			t,
+			setting,
+			nil,
+			true,
+			"",
+			`{"type":"response.created","response":{"id":"resp_ws","status":"in_progress"}}`,
+			`{"type":"response.output_text.delta","delta":" "}`,
+			`{"type":"response.output_text.done","text":" "}`,
+			`{"type":"response.completed","response":{"id":"resp_ws","status":"completed"}}`,
+		)
+
+		require.Nil(t, apiErr)
+		assert.True(t, c.Writer.Written())
+		assert.True(t, info.HasSendResponse())
+		assert.False(t, info.FirstTokenErrorHandled)
+		assert.Contains(t, recorder.Body.String(), `"delta":" "`)
+		assert.Contains(t, recorder.Body.String(), `"type":"response.completed"`)
+		assert.Equal(t, 1, usage.CompletionTokens)
+	})
+
+	t.Run("post-commit 1 real token crash after ignored blank placeholder preserves FirstTokenErrorCorrection", func(t *testing.T) {
+		setupFirstTokenErrorTestDB(t)
+		setting := dto.ChannelSettings{
+			ResponsesStreamPreOutputRetryEnabled:            true,
+			ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+			ResponsesStreamPreOutputRetryKeywords:           []string{"rate limit"},
+		}
+		events := append(append([]string(nil), kedayaPlaceholderPreludeEvents...),
+			`{"type":"response.output_text.delta","delta":"A"}`,
+			`{"type":"response.failed","response":{"status":"failed","error":{"message":"mid-stream crash"}}}`,
+		)
+		c, recorder, info, usage, apiErr := runPreOutputResponsesStream(t, setting, nil, false, "", events...)
+
+		require.NotNil(t, apiErr)
+		assert.True(t, c.Writer.Written())
+		assert.Contains(t, recorder.Body.String(), `"delta":"A"`)
+		assert.True(t, info.FirstTokenErrorHandled, "ignored placeholder space must not skew fallback token count past 1")
+		assert.True(t, types.IsSkipRetryError(apiErr))
+		assert.Zero(t, usage.TotalTokens)
+
+		var ftCount int64
+		require.NoError(t, model.DB.Model(&model.FirstTokenErrorLog{}).Count(&ftCount).Error)
+		assert.Equal(t, int64(1), ftCount)
+	})
+}

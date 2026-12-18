@@ -1198,6 +1198,15 @@ func (info *RelayInfo) ShouldBufferResponsesStreamPreOutput(c *gin.Context) bool
 	}
 }
 
+// ShouldIgnoreResponsesStreamPreOutputBlank reports whether pre-output stream
+// buffering should continue waiting past leading blank/placeholder events until
+// substantive output arrives.
+func (info *RelayInfo) ShouldIgnoreResponsesStreamPreOutputBlank(c *gin.Context) bool {
+	return info != nil &&
+		info.ShouldBufferResponsesStreamPreOutput(c) &&
+		info.ChannelSetting.ShouldIgnoreResponsesStreamPreOutputBlank()
+}
+
 // shouldFakeStreamFirstResponseTime 判断是否对记录的首字时间进行伪造：
 // 仅流式请求、渠道已开启「流式假首字」时生效。
 func (info *RelayInfo) shouldFakeStreamFirstResponseTime() bool {

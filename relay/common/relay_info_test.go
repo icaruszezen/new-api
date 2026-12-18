@@ -501,6 +501,90 @@ func TestRelayInfoShouldBufferResponsesStreamPreOutput(t *testing.T) {
 	}
 }
 
+func TestRelayInfoShouldIgnoreResponsesStreamPreOutputBlank(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	newBaseInfo := func() *RelayInfo {
+		return &RelayInfo{
+			IsStream:        true,
+			RelayMode:       relayconstant.RelayModeResponses,
+			RelayFormat:     types.RelayFormatOpenAIResponses,
+			OriginModelName: "gpt-5.1",
+			ChannelMeta: &ChannelMeta{
+				ApiType: constant.APITypeOpenAI,
+				ChannelSetting: dto.ChannelSettings{
+					ResponsesStreamPreOutputRetryEnabled:            true,
+					ResponsesStreamPreOutputRetryIgnoreBlankEnabled: true,
+				},
+			},
+		}
+	}
+
+	tests := []struct {
+		name       string
+		setup      func(info *RelayInfo, c *gin.Context)
+		wantIgnore bool
+	}{
+		{
+			name:       "enabled when both switches on for supported native responses channel",
+			setup:      func(_ *RelayInfo, _ *gin.Context) {},
+			wantIgnore: true,
+		},
+		{
+			name: "enabled for sub2api channel",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeSub2API
+			},
+			wantIgnore: true,
+		},
+		{
+			name: "disabled when sub-switch is false",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ChannelSetting.ResponsesStreamPreOutputRetryIgnoreBlankEnabled = false
+			},
+			wantIgnore: false,
+		},
+		{
+			name: "disabled when master switch is false even if sub-switch is true",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ChannelSetting.ResponsesStreamPreOutputRetryEnabled = false
+			},
+			wantIgnore: false,
+		},
+		{
+			name: "disabled when channel meta is nil",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ChannelMeta = nil
+			},
+			wantIgnore: false,
+		},
+		{
+			name: "disabled when response writer already committed",
+			setup: func(_ *RelayInfo, c *gin.Context) {
+				_, _ = c.Writer.WriteString("data: {}\n\n")
+			},
+			wantIgnore: false,
+		},
+		{
+			name: "disabled for unsupported api type",
+			setup: func(info *RelayInfo, _ *gin.Context) {
+				info.ApiType = constant.APITypeAnthropic
+			},
+			wantIgnore: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest("POST", "/v1/responses", nil)
+			info := newBaseInfo()
+			tt.setup(info, c)
+			assert.Equal(t, tt.wantIgnore, info.ShouldIgnoreResponsesStreamPreOutputBlank(c))
+		})
+	}
+}
+
 func TestRelayInfoRestoreAttemptStateResetsStreamAndToolTracking(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

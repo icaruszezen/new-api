@@ -47,6 +47,7 @@ export interface ODConfigView {
   enabled_model_count: number
   drifted_model_count: number
   drifted_models: string[]
+  video_proxy_warning?: string
 }
 
 export interface ODSyncResult {
@@ -87,6 +88,7 @@ export interface ODTestConfigResponse {
   ok: number
   failed: number
   results: ODKeyTestResult[]
+  video_proxy_warning?: string
 }
 
 export interface ODCatalogRefreshResult {

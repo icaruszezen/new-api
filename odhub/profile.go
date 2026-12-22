@@ -68,34 +68,32 @@ type UploadedAsset struct {
 // UnifiedInput is the protocol-agnostic request payload extracted from
 // /v1/videos (JSON or multipart), /v1/video/generations, or /kling/v1/videos/*.
 type UnifiedInput struct {
-	Model          string
-	Prompt         string
-	Resolution     string
-	Mode           string
-	Size           string
-	Ratio          string
-	HasDuration    bool
-	DurationRaw    any
-	MetaDuration   any
-	HasMetaDur     bool
-	Images         []InputImage
-	Watermark      *bool
-	IdempotencyKey string
+	Model        string
+	Prompt       string
+	Resolution   string
+	Mode         string
+	Size         string
+	Ratio        string
+	HasDuration  bool
+	DurationRaw  any
+	MetaDuration any
+	HasMetaDur   bool
+	Images       []InputImage
+	Watermark    *bool
 }
 
 // NormalizedRequest is the immutable, validated request shared by EstimateBilling
 // and BuildRequestBody so billed parameters and upstream payload can never diverge.
 type NormalizedRequest struct {
-	UpstreamModel  string
-	PublicModel    string
-	Prompt         string
-	Resolution     string
-	Duration       int
-	Ratio          string
-	Images         []InputImage
-	Watermark      *bool
-	Action         string
-	IdempotencyKey string
+	UpstreamModel string
+	PublicModel   string
+	Prompt        string
+	Resolution    string
+	Duration      int
+	Ratio         string
+	Images        []InputImage
+	Watermark     *bool
+	Action        string
 }
 
 // ModelProfile encapsulates per-model validation, billing ratios, upstream

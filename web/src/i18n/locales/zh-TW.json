@@ -6185,6 +6185,8 @@
     "Zhipu": "智譜",
     "Zhipu GLM": "智譜 GLM",
     "Zhipu V4": "智譜 V4",
-    "Zoom": "縮放"
+    "Zoom": "縮放",
+    "Open SSRF Settings": "開啟 SSRF 設定",
+    "Video content proxy pre-flight check failed under current SSRF Protection settings ({{reason}}). Video playback and /v1/videos/:id/content downloads may return 403 until this upstream endpoint is allowed.": "目前 SSRF 保護設定下的影片內容代理預檢未通過（{{reason}}）。在允許此上游端點之前，影片預覽和 /v1/videos/:id/content 下載可能會回傳 403。"
   }
 }

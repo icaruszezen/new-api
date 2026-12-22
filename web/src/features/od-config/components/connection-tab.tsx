@@ -17,7 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import {
+  AlertTriangle,
   CheckCircle2,
   KeyRound,
   Loader2,
@@ -34,7 +36,7 @@ import { toast } from 'sonner'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   Card,
   CardContent,
@@ -534,7 +536,30 @@ export function ConnectionTab(props: ConnectionTabProps) {
               {t('Key Connectivity Test Results')}
             </CardTitle>
           </CardHeader>
-          <CardContent>
+          <CardContent className='space-y-3'>
+            {testResult.video_proxy_warning && (
+              <Alert className='border-amber-500/50 bg-amber-500/10'>
+                <AlertTriangle className='h-4 w-4 text-amber-600 dark:text-amber-400' />
+                <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-xs [&_a]:no-underline'>
+                  <span className='min-w-0 break-words'>
+                    {t(
+                      'Video content proxy pre-flight check failed under current SSRF Protection settings ({{reason}}). Video playback and /v1/videos/:id/content downloads may return 403 until this upstream endpoint is allowed.',
+                      { reason: testResult.video_proxy_warning }
+                    )}
+                  </span>
+                  <Link
+                    to='/system-settings/security/$section'
+                    params={{ section: 'ssrf' }}
+                    className={buttonVariants({
+                      variant: 'outline',
+                      size: 'sm',
+                    })}
+                  >
+                    {t('Open SSRF Settings')}
+                  </Link>
+                </AlertDescription>
+              </Alert>
+            )}
             <div className='overflow-x-auto'>
               <Table>
                 <TableHeader>

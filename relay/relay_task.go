@@ -91,6 +91,11 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	}
 	info.LockedChannel = ch
 
+	// Remix routes skip Distribute() channel selection (shouldSelectChannel=false),
+	// leaving info.ChannelMeta nil on entry; initialize it before checking/writing fields.
+	if info.ChannelMeta == nil {
+		info.ChannelMeta = &relaycommon.ChannelMeta{}
+	}
 	if originTask.ChannelId != info.ChannelId {
 		key, keyIndex, newAPIError := ch.GetNextEnabledKey()
 		if newAPIError != nil {

@@ -14,8 +14,10 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -63,6 +65,7 @@ type configView struct {
 	EnabledModelCount     int      `json:"enabled_model_count"`
 	DriftedModelCount     int      `json:"drifted_model_count"`
 	DriftedModels         []string `json:"drifted_models"`
+	VideoProxyWarning     string   `json:"video_proxy_warning,omitempty"`
 }
 
 func buildConfigView(cfg *ODHubConfig) configView {
@@ -114,7 +117,40 @@ func buildConfigView(cfg *ODHubConfig) configView {
 		EnabledModelCount:     enabledCount,
 		DriftedModelCount:     len(drifted),
 		DriftedModels:         drifted,
+		VideoProxyWarning:     checkVideoProxyFetchWarning(cfg.BaseURL, cfg.Proxy),
 	}
+}
+
+// checkVideoProxyFetchWarning mirrors controller/video_proxy.go's SSRF/Fetch Settings
+// pre-flight check against the OpenDesign /content endpoint so admins immediately see
+// when TUN/Fake-IP or private-gateway resolution would block video playback/download.
+func checkVideoProxyFetchWarning(baseURL, proxy string) string {
+	trimmedBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if trimmedBase == "" {
+		trimmedBase = DefaultBaseURL
+	}
+	probeURL := trimmedBase + "/api/v1/media/videos/tasks/probe/content"
+	var err error
+	if strings.TrimSpace(proxy) == "" {
+		err = service.ValidateSSRFProtectedFetchURL(probeURL)
+	} else {
+		fs := system_setting.GetFetchSetting()
+		err = common.ValidateURLWithFetchSetting(
+			probeURL,
+			fs.EnableSSRFProtection,
+			fs.AllowPrivateIp,
+			fs.DomainFilterMode,
+			fs.IpFilterMode,
+			fs.DomainList,
+			fs.IpList,
+			fs.AllowedPorts,
+			fs.ApplyIPFilterForDomain,
+		)
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 func handleGetConfig(c *gin.Context) {
@@ -398,15 +434,20 @@ func handleTestConfig(c *gin.Context) {
 		results = append(results, r)
 	}
 
+	testData := gin.H{
+		"total":   len(results),
+		"ok":      okCount,
+		"failed":  len(results) - okCount,
+		"results": results,
+	}
+	if warning := checkVideoProxyFetchWarning(baseURL, proxy); warning != "" {
+		testData["video_proxy_warning"] = warning
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data": gin.H{
-			"total":   len(results),
-			"ok":      okCount,
-			"failed":  len(results) - okCount,
-			"results": results,
-		},
+		"data":    testData,
 	})
 }
 

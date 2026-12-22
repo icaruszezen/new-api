@@ -320,6 +320,17 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"od-etag-1"`)
+		w.Header().Set("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")
+		w.Header().Set("Content-Disposition", `inline; filename="sample.mp4"`)
+		// Upstream CDN/infra/CORS/cookie headers that must NOT leak through VideoProxy.
+		w.Header().Set("Alt-Svc", `h3=":443"; ma=86400`)
+		w.Header().Set("Server", "cloudflare")
+		w.Header().Set("Cf-Ray", "deadbeef1234-LAX")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Internal-Secret")
+		w.Header().Set("Set-Cookie", "upstream_sid=secret; Path=/")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(fakeMP4)
 	}))
@@ -361,6 +372,17 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 	assert.Equal(t, "/api/v1/media/videos/tasks/vwt_upstream_999/content", receivedPath)
 	assert.Equal(t, "Bearer sk-key-2", receivedAuth)
 	assert.Equal(t, "video/mp4", w.Header().Get("Content-Type"))
+	assert.Equal(t, "bytes", w.Header().Get("Accept-Ranges"))
+	assert.Equal(t, `"od-etag-1"`, w.Header().Get("ETag"))
+	assert.Equal(t, "Mon, 01 Jan 2024 00:00:00 GMT", w.Header().Get("Last-Modified"))
+	assert.Equal(t, `inline; filename="sample.mp4"`, w.Header().Get("Content-Disposition"))
+	assert.Equal(t, "private, max-age=86400", w.Header().Get("Cache-Control"))
+	assert.Empty(t, w.Header().Get("Alt-Svc"))
+	assert.Empty(t, w.Header().Get("Server"))
+	assert.Empty(t, w.Header().Get("Cf-Ray"))
+	assert.Empty(t, w.Header().Get("Access-Control-Allow-Credentials"))
+	assert.Empty(t, w.Header().Get("Access-Control-Expose-Headers"))
+	assert.Empty(t, w.Header().Get("Set-Cookie"))
 	assert.Equal(t, fakeMP4, w.Body.Bytes())
 
 	// Fallback key resolution skips leading blank lines when task.PrivateData.Key is empty.
@@ -394,6 +416,17 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 	cdnServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cdnAuth = r.Header.Get("Authorization")
 		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Accept-Ranges", "bytes")
+		w.Header().Set("ETag", `"od-etag-1"`)
+		w.Header().Set("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT")
+		w.Header().Set("Content-Disposition", `inline; filename="sample.mp4"`)
+		// Upstream CDN/infra/CORS/cookie headers that must NOT leak through VideoProxy.
+		w.Header().Set("Alt-Svc", `h3=":443"; ma=86400`)
+		w.Header().Set("Server", "cloudflare")
+		w.Header().Set("Cf-Ray", "deadbeef1234-LAX")
+		w.Header().Set("Access-Control-Allow-Credentials", "true")
+		w.Header().Set("Access-Control-Expose-Headers", "X-Internal-Secret")
+		w.Header().Set("Set-Cookie", "upstream_sid=secret; Path=/")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(fakeMP4)
 	}))

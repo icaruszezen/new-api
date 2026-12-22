@@ -135,16 +135,15 @@ func (kling45Profile) NormalizeRequest(ctx context.Context, raw *UnifiedInput) (
 	}
 
 	return &NormalizedRequest{
-		UpstreamModel:  Kling45ModelID,
-		PublicModel:    publicModel,
-		Prompt:         prompt,
-		Resolution:     resolution,
-		Duration:       duration,
-		Ratio:          ratio,
-		Images:         images,
-		Watermark:      raw.Watermark,
-		Action:         action,
-		IdempotencyKey: strings.TrimSpace(raw.IdempotencyKey),
+		UpstreamModel: Kling45ModelID,
+		PublicModel:   publicModel,
+		Prompt:        prompt,
+		Resolution:    resolution,
+		Duration:      duration,
+		Ratio:         ratio,
+		Images:        images,
+		Watermark:     raw.Watermark,
+		Action:        action,
 	}, nil
 }
 

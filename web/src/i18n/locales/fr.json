@@ -6185,6 +6185,8 @@
     "Zhipu": "Zhipu",
     "Zhipu GLM": "Zhipu GLM",
     "Zhipu V4": "Zhipu V4",
-    "Zoom": "Zoom"
+    "Zoom": "Zoom",
+    "Open SSRF Settings": "Ouvrir les paramètres SSRF",
+    "Video content proxy pre-flight check failed under current SSRF Protection settings ({{reason}}). Video playback and /v1/videos/:id/content downloads may return 403 until this upstream endpoint is allowed.": "La vérification préalable du proxy de contenu vidéo a échoué avec les paramètres de protection SSRF actuels ({{reason}}). La lecture vidéo et les téléchargements /v1/videos/:id/content peuvent renvoyer 403 tant que ce point de terminaison amont n'est pas autorisé."
   }
 }

@@ -239,13 +239,30 @@ func VideoProxy(c *gin.Context) {
 		return
 	}
 
-	for key, values := range resp.Header {
-		for _, value := range values {
-			c.Writer.Header().Add(key, value)
+	if channel.Type == constant.ChannelTypeOpenDesign {
+		for _, headerName := range []string{
+			"Content-Type",
+			"Content-Length",
+			"Content-Range",
+			"Accept-Ranges",
+			"Content-Disposition",
+			"ETag",
+			"Last-Modified",
+		} {
+			for _, value := range resp.Header.Values(headerName) {
+				c.Writer.Header().Add(headerName, value)
+			}
 		}
+		c.Writer.Header().Set("Cache-Control", "private, max-age=86400")
+	} else {
+		for key, values := range resp.Header {
+			for _, value := range values {
+				c.Writer.Header().Add(key, value)
+			}
+		}
+		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
 	}
 
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
 	c.Writer.WriteHeader(resp.StatusCode)
 	if _, err = io.Copy(c.Writer, resp.Body); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream video content: %s", err.Error()))

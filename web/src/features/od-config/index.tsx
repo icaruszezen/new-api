@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { AlertTriangle, Clapperboard, Radio } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -25,7 +26,7 @@ import { SectionPageLayout } from '@/components/layout'
 import { StatusBadge } from '@/components/status-badge'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { CHANNEL_STATUS } from '@/features/channels/constants'
@@ -161,6 +162,30 @@ export function ODConfigPage() {
               >
                 {t('Review Pricing')}
               </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {config.video_proxy_warning && (
+          <Alert className='border-amber-500/50 bg-amber-500/10'>
+            <AlertTriangle className='h-4 w-4 text-amber-600 dark:text-amber-400' />
+            <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-xs [&_a]:no-underline'>
+              <span className='min-w-0 break-words'>
+                {t(
+                  'Video content proxy pre-flight check failed under current SSRF Protection settings ({{reason}}). Video playback and /v1/videos/:id/content downloads may return 403 until this upstream endpoint is allowed.',
+                  { reason: config.video_proxy_warning }
+                )}
+              </span>
+              <Link
+                to='/system-settings/security/$section'
+                params={{ section: 'ssrf' }}
+                className={buttonVariants({
+                  variant: 'outline',
+                  size: 'sm',
+                })}
+              >
+                {t('Open SSRF Settings')}
+              </Link>
             </AlertDescription>
           </Alert>
         )}

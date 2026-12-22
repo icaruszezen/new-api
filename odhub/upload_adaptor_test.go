@@ -304,11 +304,13 @@ func TestBuildRequestBodyCachesUploadsPerKeyAndScopesCrossKeyIdempotency(t *test
 	assert.Equal(t, "task_pub_retry-k1", req3.Header.Get("Idempotency-Key"))
 	assert.Equal(t, int32(2), initCount.Load())
 
-	// Explicit client Idempotency-Key header is always preserved unchanged.
+	// Client-supplied Idempotency-Key headers must NEVER be forwarded upstream because
+	// reusing them across distinct submissions can return a duplicate upstream task_id
+	// and cause double-billing/polling collisions; always use the server-derived key.
 	c.Request.Header.Set("Idempotency-Key", "client-custom-idem-42")
 	req4, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/media/videos/tasks", nil)
 	require.NoError(t, adaptor.BuildRequestHeader(c, req4, info2))
-	assert.Equal(t, "client-custom-idem-42", req4.Header.Get("Idempotency-Key"))
+	assert.Equal(t, "task_pub_retry-k1", req4.Header.Get("Idempotency-Key"))
 }
 
 func TestParseTaskResultAndConvertToOpenAIVideo(t *testing.T) {
@@ -353,6 +355,58 @@ func TestParseTaskResultAndConvertToOpenAIVideo(t *testing.T) {
 		assert.Equal(t, "kling-4.5", out["model"])
 		assert.Equal(t, "15", out["seconds"])
 		assert.Equal(t, "480p", out["size"])
+		assert.Equal(t, float64(1700000100), out["completed_at"])
+	})
+
+	t.Run("ConvertToOpenAIVideo maps NOT_START to queued and omits completed_at until terminal", func(t *testing.T) {
+		for _, tc := range []struct {
+			name            string
+			status          model.TaskStatus
+			finishTime      int64
+			updatedAt       int64
+			wantStatus      string
+			wantCompletedAt bool
+		}{
+			{
+				name:            "NOT_START maps to queued without completed_at",
+				status:          model.TaskStatusNotStart,
+				updatedAt:       1700000010,
+				wantStatus:      "queued",
+				wantCompletedAt: false,
+			},
+			{
+				name:            "IN_PROGRESS omits completed_at even with updated_at",
+				status:          model.TaskStatusInProgress,
+				updatedAt:       1700000020,
+				wantStatus:      "in_progress",
+				wantCompletedAt: false,
+			},
+			{
+				name:            "FAILURE includes completed_at",
+				status:          model.TaskStatusFailure,
+				finishTime:      1700000050,
+				wantStatus:      "failed",
+				wantCompletedAt: true,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				task := &model.Task{
+					TaskID:     "task_pub_state",
+					Status:     tc.status,
+					CreatedAt:  1700000000,
+					UpdatedAt:  tc.updatedAt,
+					FinishTime: tc.finishTime,
+					Properties: model.Properties{OriginModelName: "kling-4.5"},
+				}
+				raw, err := adaptor.ConvertToOpenAIVideo(task)
+				require.NoError(t, err)
+				var out map[string]any
+				require.NoError(t, common.Unmarshal(raw, &out))
+				assert.Equal(t, tc.wantStatus, out["status"])
+				_, hasCompletedAt := out["completed_at"]
+				assert.Equal(t, tc.wantCompletedAt, hasCompletedAt)
+			})
+		}
 	})
 }
 

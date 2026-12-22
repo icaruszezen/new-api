@@ -122,6 +122,7 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 		taskCounter    atomic.Int64
 		submitPayloads = make(map[string]map[string]any)
 		submitAuths    = make(map[string]string)
+		submitIdemKeys = make(map[string]string)
 		pollResponses  = make(map[string][]struct {
 			code int
 			body string
@@ -165,6 +166,7 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 			mu.Lock()
 			submitPayloads[id] = payload
 			submitAuths[id] = r.Header.Get("Authorization")
+			submitIdemKeys[id] = r.Header.Get("Idempotency-Key")
 			mu.Unlock()
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusAccepted)
@@ -299,6 +301,7 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(`{"model":"kling-4.5","prompt":"ocean sunset","seconds":"5","size":"848x480"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer sk-"+vipToken.Key)
+		req.Header.Set("Idempotency-Key", "client-dup-idem-key")
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, req)
 		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
@@ -324,7 +327,20 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 		require.NotEmpty(t, upstreamID)
 		assert.NotEmpty(t, dbTask.PrivateData.Key, "selected multi-key must be persisted on task")
 		assert.Equal(t, "Bearer "+dbTask.PrivateData.Key, submitAuths[upstreamID])
+		assert.Equal(t, submitResp.ID, submitIdemKeys[upstreamID], "upstream Idempotency-Key must use server-generated task ID, ignoring client header")
 		assert.Equal(t, "480p", dbTask.PrivateData.BillingContext.BillingSpec)
+
+		// Immediate GET /v1/videos/:id before first poll (DB status NOT_START) must map to "queued" and omit completed_at.
+		prePollReq := httptest.NewRequest(http.MethodGet, "/v1/videos/"+submitResp.ID, nil)
+		prePollReq.Header.Set("Authorization", "Bearer sk-"+vipToken.Key)
+		ppw := httptest.NewRecorder()
+		engine.ServeHTTP(ppw, prePollReq)
+		require.Equal(t, http.StatusOK, ppw.Code, ppw.Body.String())
+		var prePollResp map[string]any
+		require.NoError(t, common.Unmarshal(ppw.Body.Bytes(), &prePollResp))
+		assert.Equal(t, "queued", prePollResp["status"])
+		_, hasPreCompletedAt := prePollResp["completed_at"]
+		assert.False(t, hasPreCompletedAt, "non-terminal task must omit completed_at")
 
 		// Queue a transient 503 followed by succeeded on poll.
 		mu.Lock()
@@ -377,6 +393,17 @@ func TestOpenDesignVideoRelayFullPipelineE2E(t *testing.T) {
 		require.Equal(t, http.StatusOK, pw.Code, pw.Body.String())
 		assert.Equal(t, fakeMP4, pw.Body.Bytes())
 		assert.Equal(t, "Bearer "+afterSuccess.PrivateData.Key, contentAuthHeader)
+
+		// POST /v1/videos/:id/remix is unsupported on OpenDesign and must return HTTP 400 cleanly (never panic/500) without deducting quota.
+		quotaBeforeRemix := getUserQuota(vipUser.Id)
+		remixReq := httptest.NewRequest(http.MethodPost, "/v1/videos/"+submitResp.ID+"/remix", bytes.NewBufferString(`{"prompt":"remix attempt"}`))
+		remixReq.Header.Set("Content-Type", "application/json")
+		remixReq.Header.Set("Authorization", "Bearer sk-"+vipToken.Key)
+		rmw := httptest.NewRecorder()
+		engine.ServeHTTP(rmw, remixReq)
+		assert.Equal(t, http.StatusBadRequest, rmw.Code, rmw.Body.String())
+		assert.Contains(t, rmw.Body.String(), "unsupported_action")
+		assert.Equal(t, quotaBeforeRemix, getUserQuota(vipUser.Id), "rejected remix must not deduct quota")
 	})
 
 	// -------------------------------------------------------------------------

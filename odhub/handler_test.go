@@ -10,7 +10,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -1094,4 +1096,102 @@ func TestBuildOverviewStatsExcludesInProgressFromSuccessRate(t *testing.T) {
 	assert.InDelta(t, 50.0, stats.SuccessRatePct, 1e-6, "in-progress tasks must not dilute terminal success rate")
 	require.Len(t, stats.Breakdown, 1)
 	assert.InDelta(t, 50.0, stats.Breakdown[0].SuccessRatePct, 1e-6)
+}
+
+func TestODHubVideoProxyFetchWarning(t *testing.T) {
+	db := openODHubTestDB(t)
+
+	fetchSetting := system_setting.GetFetchSetting()
+	oldFetch := *fetchSetting
+	t.Cleanup(func() {
+		*fetchSetting = oldFetch
+		service.InitHttpClient()
+	})
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"models":[]}`))
+	}))
+	defer upstream.Close()
+
+	cfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.BaseURL = upstream.URL
+	cfg.APIKeys = "sk-amr-ssrf-preflight-test"
+	require.NoError(t, SaveConfig(db, cfg))
+
+	router := gin.New()
+	od := router.Group("/api/od-hub")
+	od.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleRootUser)
+		c.Next()
+	})
+	od.GET("/config", handleGetConfig)
+	od.POST("/config/test", handleTestConfig)
+
+	// 1. Strict SSRF blocking loopback/private IPs produces video_proxy_warning on both endpoints.
+	fetchSetting.EnableSSRFProtection = true
+	fetchSetting.AllowPrivateIp = false
+	service.InitHttpClient()
+
+	wCfg := httptest.NewRecorder()
+	router.ServeHTTP(wCfg, httptest.NewRequest(http.MethodGet, "/api/od-hub/config", nil))
+	require.Equal(t, http.StatusOK, wCfg.Code)
+	var cfgResp struct {
+		Success bool       `json:"success"`
+		Data    configView `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wCfg.Body.Bytes(), &cfgResp))
+	require.True(t, cfgResp.Success)
+	assert.NotEmpty(t, cfgResp.Data.VideoProxyWarning, "GET /config should warn when Fetch Settings block video proxy URL")
+
+	wTest := httptest.NewRecorder()
+	reqTest := httptest.NewRequest(http.MethodPost, "/api/od-hub/config/test", bytes.NewBufferString(`{}`))
+	reqTest.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(wTest, reqTest)
+	require.Equal(t, http.StatusOK, wTest.Code)
+	var testResp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			OK                int    `json:"ok"`
+			VideoProxyWarning string `json:"video_proxy_warning"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wTest.Body.Bytes(), &testResp))
+	require.True(t, testResp.Success)
+	assert.Equal(t, 1, testResp.Data.OK)
+	assert.NotEmpty(t, testResp.Data.VideoProxyWarning, "POST /config/test should warn when Fetch Settings block video proxy URL")
+
+	// 2. Allowing private IPs and custom ports clears video_proxy_warning on both endpoints.
+	fetchSetting.EnableSSRFProtection = false
+	fetchSetting.AllowPrivateIp = true
+	fetchSetting.AllowedPorts = nil
+	service.InitHttpClient()
+
+	wCfgOK := httptest.NewRecorder()
+	router.ServeHTTP(wCfgOK, httptest.NewRequest(http.MethodGet, "/api/od-hub/config", nil))
+	require.Equal(t, http.StatusOK, wCfgOK.Code)
+	var cfgRespOK struct {
+		Success bool       `json:"success"`
+		Data    configView `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wCfgOK.Body.Bytes(), &cfgRespOK))
+	assert.Empty(t, cfgRespOK.Data.VideoProxyWarning)
+
+	wTestOK := httptest.NewRecorder()
+	reqTestOK := httptest.NewRequest(http.MethodPost, "/api/od-hub/config/test", bytes.NewBufferString(`{}`))
+	reqTestOK.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(wTestOK, reqTestOK)
+	require.Equal(t, http.StatusOK, wTestOK.Code)
+	var testRespOK struct {
+		Success bool `json:"success"`
+		Data    struct {
+			VideoProxyWarning string `json:"video_proxy_warning"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(wTestOK.Body.Bytes(), &testRespOK))
+	assert.Empty(t, testRespOK.Data.VideoProxyWarning)
 }

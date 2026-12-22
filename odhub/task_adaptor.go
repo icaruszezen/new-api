@@ -237,13 +237,12 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
 
-	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
-	if idempotencyKey == "" {
-		if normReq, ok := getNormalizedRequest(c); ok && normReq.IdempotencyKey != "" {
-			idempotencyKey = normReq.IdempotencyKey
-		}
-	}
-	if idempotencyKey == "" && info != nil {
+	// Always derive Idempotency-Key from this submission's server-generated PublicTaskID
+	// (never forward client-supplied Idempotency-Key) so cross-request client replays
+	// cannot cause duplicate local billing with colliding upstream task IDs while retries
+	// within the same request remain idempotent.
+	var idempotencyKey string
+	if info != nil {
 		idempotencyKey = strings.TrimSpace(info.PublicTaskID)
 		// When I2V failover retries on a different key with freshly uploaded asset_ids,
 		// scope the auto-generated Idempotency-Key per key slot to avoid payload hash mismatch.
@@ -482,13 +481,19 @@ func (a *TaskAdaptor) ConvertToOpenAIVideo(originTask *model.Task) ([]byte, erro
 	ov := dto.NewOpenAIVideo()
 	ov.ID = originTask.TaskID
 	ov.TaskID = originTask.TaskID
-	ov.Status = originTask.Status.ToVideoStatus()
+	if originTask.Status == model.TaskStatusNotStart {
+		ov.Status = dto.VideoStatusQueued
+	} else {
+		ov.Status = originTask.Status.ToVideoStatus()
+	}
 	ov.SetProgressStr(originTask.Progress)
 	ov.CreatedAt = originTask.CreatedAt
-	if originTask.FinishTime > 0 {
-		ov.CompletedAt = originTask.FinishTime
-	} else {
-		ov.CompletedAt = originTask.UpdatedAt
+	if originTask.Status == model.TaskStatusSuccess || originTask.Status == model.TaskStatusFailure {
+		if originTask.FinishTime > 0 {
+			ov.CompletedAt = originTask.FinishTime
+		} else {
+			ov.CompletedAt = originTask.UpdatedAt
+		}
 	}
 	ov.Model = originTask.Properties.OriginModelName
 	if ov.Model == "" {
@@ -562,15 +567,14 @@ func getNormalizedRequest(c *gin.Context) (*NormalizedRequest, bool) {
 
 func extractUnifiedInput(c *gin.Context) (*UnifiedInput, *taskdto.TaskError) {
 	contentType := strings.ToLower(c.GetHeader("Content-Type"))
-	idempotencyKey := strings.TrimSpace(c.GetHeader("Idempotency-Key"))
 
 	if strings.Contains(contentType, "multipart/form-data") {
-		return extractMultipartInput(c, idempotencyKey)
+		return extractMultipartInput(c)
 	}
-	return extractJSONInput(c, idempotencyKey)
+	return extractJSONInput(c)
 }
 
-func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *taskdto.TaskError) {
+func extractMultipartInput(c *gin.Context) (*UnifiedInput, *taskdto.TaskError) {
 	form, err := common.ParseMultipartFormReusable(c)
 	if err != nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid multipart form: %w", err), "invalid_multipart_form", http.StatusBadRequest)
@@ -587,13 +591,12 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 	}
 
 	input := &UnifiedInput{
-		Model:          strings.TrimSpace(getField("model")),
-		Prompt:         strings.TrimSpace(getField("prompt")),
-		Resolution:     strings.TrimSpace(getField("resolution")),
-		Mode:           strings.TrimSpace(getField("mode")),
-		Size:           strings.TrimSpace(getField("size")),
-		Ratio:          strings.TrimSpace(getField("ratio")),
-		IdempotencyKey: idempotencyKey,
+		Model:      strings.TrimSpace(getField("model")),
+		Prompt:     strings.TrimSpace(getField("prompt")),
+		Resolution: strings.TrimSpace(getField("resolution")),
+		Mode:       strings.TrimSpace(getField("mode")),
+		Size:       strings.TrimSpace(getField("size")),
+		Ratio:      strings.TrimSpace(getField("ratio")),
 	}
 	if input.Model == "" {
 		input.Model = strings.TrimSpace(getField("model_name"))
@@ -696,7 +699,7 @@ func extractMultipartInput(c *gin.Context, idempotencyKey string) (*UnifiedInput
 	return input, nil
 }
 
-func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *taskdto.TaskError) {
+func extractJSONInput(c *gin.Context) (*UnifiedInput, *taskdto.TaskError) {
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("failed to read request body: %w", err), "invalid_request", http.StatusBadRequest)
@@ -754,13 +757,12 @@ func extractJSONInput(c *gin.Context, idempotencyKey string) (*UnifiedInput, *ta
 	}
 
 	input := &UnifiedInput{
-		Model:          modelVal,
-		Prompt:         promptVal,
-		Resolution:     resolutionVal,
-		Mode:           modeVal,
-		Size:           sizeVal,
-		Ratio:          ratioVal,
-		IdempotencyKey: idempotencyKey,
+		Model:      modelVal,
+		Prompt:     promptVal,
+		Resolution: resolutionVal,
+		Mode:       modeVal,
+		Size:       sizeVal,
+		Ratio:      ratioVal,
 	}
 
 	durVal, hasDurKey := rawMap["duration"]

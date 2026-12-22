@@ -820,4 +820,58 @@ describe('ODConfigPage', () => {
       expect(screen.getByText(/1080p \/ 480p/)).toBeInTheDocument()
     })
   })
+
+  test('renders video proxy SSRF pre-flight warning with link to SSRF settings in header and test results', async () => {
+    vi.spyOn(odApi, 'getODConfig').mockResolvedValueOnce({
+      ...mockConfig,
+      video_proxy_warning: 'IP address 198.18.0.1 is not allowed',
+    })
+    vi.spyOn(odApi, 'testODConfig').mockResolvedValueOnce({
+      success: true,
+      message: '',
+      data: {
+        total: 1,
+        ok: 1,
+        failed: 0,
+        results: [
+          {
+            index: 0,
+            masked_key: 'sk-amr-demo...1234',
+            ok: true,
+            status_code: 200,
+            latency_ms: 42,
+            model_count: 1,
+          },
+        ],
+        video_proxy_warning: 'IP address 127.0.0.1 is not allowed',
+      },
+    })
+
+    renderWithQueryClient(<ODConfigPage />)
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/IP address 198\.18\.0\.1 is not allowed/)
+      ).toBeInTheDocument()
+    })
+    const headerLink = screen.getByRole('link', {
+      name: /Open SSRF Settings/i,
+    })
+    expect(headerLink).toHaveAttribute('href', '/system-settings/security/ssrf')
+
+    fireEvent.click(screen.getByRole('button', { name: /Test Keys/i }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/IP address 127\.0\.0\.1 is not allowed/)
+      ).toBeInTheDocument()
+    })
+    const ssrfLinks = screen.getAllByRole('link', {
+      name: /Open SSRF Settings/i,
+    })
+    expect(ssrfLinks).toHaveLength(2)
+    for (const link of ssrfLinks) {
+      expect(link).toHaveAttribute('href', '/system-settings/security/ssrf')
+    }
+  })
 })

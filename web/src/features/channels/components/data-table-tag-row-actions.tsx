@@ -17,8 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import type { Row } from '@tanstack/react-table'
-import { Power, PowerOff, Pencil, Edit } from 'lucide-react'
+import { ExternalLink, Power, PowerOff, Pencil, Edit } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTableRowActionMenu } from '@/components/data-table/core/row-action-menu'
@@ -34,6 +35,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip'
 
+import { OD_HUB_MANAGED_TAG } from '../constants'
 import { handleEnableTagChannels, handleDisableTagChannels } from '../lib'
 import type { Channel } from '../types'
 import { useChannels } from './channels-provider'
@@ -49,6 +51,32 @@ export function DataTableTagRowActions({ row }: DataTableTagRowActionsProps) {
   const queryClient = useQueryClient()
 
   if (!tag) return null
+
+  if (tag === OD_HUB_MANAGED_TAG) {
+    return (
+      <div className='-ml-1.5 flex items-center gap-1'>
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Button
+                variant='outline'
+                size='sm'
+                render={<Link to='/od-config' />}
+                onClick={(e) => e.stopPropagation()}
+                className='h-7 gap-1 px-2 text-xs'
+              />
+            }
+          >
+            <ExternalLink className='size-3.5' />
+            {t('Go to OD Config')}
+          </TooltipTrigger>
+          <TooltipContent>
+            {t('Managed by OD Config (read-only here)')}
+          </TooltipContent>
+        </Tooltip>
+      </div>
+    )
+  }
 
   const handleEnableAll = () => {
     handleEnableTagChannels(tag, queryClient)

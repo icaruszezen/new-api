@@ -49,6 +49,7 @@ import { Route as AuthenticatedIqCheckSettingsIndexRouteImport } from './routes/
 import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authenticated/keys/index'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsSectionRouteImport } from './routes/_authenticated/models/$section'
+import { Route as AuthenticatedOdConfigIndexRouteImport } from './routes/_authenticated/od-config/index'
 import { Route as AuthenticatedPlaygroundIndexRouteImport } from './routes/_authenticated/playground/index'
 import { Route as AuthenticatedProfileIndexRouteImport } from './routes/_authenticated/profile/index'
 import { Route as AuthenticatedRedemptionCodesIndexRouteImport } from './routes/_authenticated/redemption-codes/index'
@@ -289,6 +290,12 @@ const AuthenticatedModelsSectionRoute =
     path: '/models/$section',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedOdConfigIndexRoute =
+  AuthenticatedOdConfigIndexRouteImport.update({
+    id: '/od-config/',
+    path: '/od-config/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedPlaygroundIndexRoute =
   AuthenticatedPlaygroundIndexRouteImport.update({
     id: '/playground/',
@@ -497,6 +504,7 @@ export interface FileRoutesByFullPath {
   '/iq-check-settings/': typeof AuthenticatedIqCheckSettingsIndexRoute
   '/keys/': typeof AuthenticatedKeysIndexRoute
   '/models/': typeof AuthenticatedModelsIndexRoute
+  '/od-config/': typeof AuthenticatedOdConfigIndexRoute
   '/playground/': typeof AuthenticatedPlaygroundIndexRoute
   '/profile/': typeof AuthenticatedProfileIndexRoute
   '/redemption-codes/': typeof AuthenticatedRedemptionCodesIndexRoute
@@ -564,6 +572,7 @@ export interface FileRoutesByTo {
   '/iq-check-settings': typeof AuthenticatedIqCheckSettingsIndexRoute
   '/keys': typeof AuthenticatedKeysIndexRoute
   '/models': typeof AuthenticatedModelsIndexRoute
+  '/od-config': typeof AuthenticatedOdConfigIndexRoute
   '/playground': typeof AuthenticatedPlaygroundIndexRoute
   '/profile': typeof AuthenticatedProfileIndexRoute
   '/redemption-codes': typeof AuthenticatedRedemptionCodesIndexRoute
@@ -635,6 +644,7 @@ export interface FileRoutesById {
   '/_authenticated/iq-check-settings/': typeof AuthenticatedIqCheckSettingsIndexRoute
   '/_authenticated/keys/': typeof AuthenticatedKeysIndexRoute
   '/_authenticated/models/': typeof AuthenticatedModelsIndexRoute
+  '/_authenticated/od-config/': typeof AuthenticatedOdConfigIndexRoute
   '/_authenticated/playground/': typeof AuthenticatedPlaygroundIndexRoute
   '/_authenticated/profile/': typeof AuthenticatedProfileIndexRoute
   '/_authenticated/redemption-codes/': typeof AuthenticatedRedemptionCodesIndexRoute
@@ -705,6 +715,7 @@ export interface FileRouteTypes {
     | '/iq-check-settings/'
     | '/keys/'
     | '/models/'
+    | '/od-config/'
     | '/playground/'
     | '/profile/'
     | '/redemption-codes/'
@@ -772,6 +783,7 @@ export interface FileRouteTypes {
     | '/iq-check-settings'
     | '/keys'
     | '/models'
+    | '/od-config'
     | '/playground'
     | '/profile'
     | '/redemption-codes'
@@ -842,6 +854,7 @@ export interface FileRouteTypes {
     | '/_authenticated/iq-check-settings/'
     | '/_authenticated/keys/'
     | '/_authenticated/models/'
+    | '/_authenticated/od-config/'
     | '/_authenticated/playground/'
     | '/_authenticated/profile/'
     | '/_authenticated/redemption-codes/'
@@ -1172,6 +1185,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedModelsSectionRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/od-config/': {
+      id: '/_authenticated/od-config/'
+      path: '/od-config'
+      fullPath: '/od-config/'
+      preLoaderRoute: typeof AuthenticatedOdConfigIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/playground/': {
       id: '/_authenticated/playground/'
       path: '/playground'
@@ -1473,6 +1493,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedIqCheckSettingsIndexRoute: typeof AuthenticatedIqCheckSettingsIndexRoute
   AuthenticatedKeysIndexRoute: typeof AuthenticatedKeysIndexRoute
   AuthenticatedModelsIndexRoute: typeof AuthenticatedModelsIndexRoute
+  AuthenticatedOdConfigIndexRoute: typeof AuthenticatedOdConfigIndexRoute
   AuthenticatedPlaygroundIndexRoute: typeof AuthenticatedPlaygroundIndexRoute
   AuthenticatedProfileIndexRoute: typeof AuthenticatedProfileIndexRoute
   AuthenticatedRedemptionCodesIndexRoute: typeof AuthenticatedRedemptionCodesIndexRoute
@@ -1510,6 +1531,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedIqCheckSettingsIndexRoute,
   AuthenticatedKeysIndexRoute: AuthenticatedKeysIndexRoute,
   AuthenticatedModelsIndexRoute: AuthenticatedModelsIndexRoute,
+  AuthenticatedOdConfigIndexRoute: AuthenticatedOdConfigIndexRoute,
   AuthenticatedPlaygroundIndexRoute: AuthenticatedPlaygroundIndexRoute,
   AuthenticatedProfileIndexRoute: AuthenticatedProfileIndexRoute,
   AuthenticatedRedemptionCodesIndexRoute:

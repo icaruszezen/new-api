@@ -27,6 +27,7 @@ describe('isAdminConsolePath', () => {
   test.each([
     '/channels',
     '/channels/12',
+    '/od-config',
     '/channel-monitoring-settings',
     '/iq-check-settings',
     '/error-message-overrides',

@@ -38,7 +38,17 @@ func VideoProxy(c *gin.Context) {
 	}
 
 	userID := c.GetInt("id")
-	task, exists, err := model.GetByTaskId(userID, taskID)
+	isAdmin := c.GetInt("role") >= common.RoleAdminUser
+	var (
+		task   *model.Task
+		exists bool
+		err    error
+	)
+	if isAdmin {
+		task, exists, err = model.GetTaskByTaskId(taskID)
+	} else {
+		task, exists, err = model.GetByTaskId(userID, taskID)
+	}
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to query task %s: %s", taskID, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to query task")
@@ -80,7 +90,7 @@ func VideoProxy(c *gin.Context) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 180*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "", nil)
 	if err != nil {
@@ -114,6 +124,58 @@ func VideoProxy(c *gin.Context) {
 	case constant.ChannelTypeOpenAI, constant.ChannelTypeSora:
 		videoURL = fmt.Sprintf("%s/v1/videos/%s/content", baseURL, task.GetUpstreamTaskID())
 		req.Header.Set("Authorization", "Bearer "+channel.Key)
+	case constant.ChannelTypeOpenDesign:
+		odBaseURL := strings.TrimRight(channel.GetBaseURL(), "/")
+		if odBaseURL == "" {
+			odBaseURL = constant.ChannelBaseURLs[constant.ChannelTypeOpenDesign]
+		}
+		upstreamTaskID := strings.TrimSpace(task.GetUpstreamTaskID())
+		if upstreamTaskID == "" {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Missing upstream task ID for OpenDesign task %s", taskID))
+			videoProxyError(c, http.StatusBadGateway, "server_error", "Failed to resolve OpenDesign video URL")
+			return
+		}
+		apiKey := strings.TrimSpace(task.PrivateData.Key)
+		if apiKey == "" {
+			for _, line := range strings.Split(strings.ReplaceAll(channel.Key, "\r\n", "\n"), "\n") {
+				if trimmed := strings.TrimSpace(line); trimmed != "" {
+					apiKey = trimmed
+					break
+				}
+			}
+		}
+		if apiKey == "" {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("Missing API key for OpenDesign task %s", taskID))
+			videoProxyError(c, http.StatusInternalServerError, "server_error", "API key not stored for task")
+			return
+		}
+		videoURL = fmt.Sprintf("%s/api/v1/media/videos/tasks/%s/content", odBaseURL, url.PathEscape(upstreamTaskID))
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+		// OpenDesign /content may 302-redirect to a presigned CDN/S3 URL (potentially
+		// on a subdomain). Strip Authorization on any host/scheme change or signed URL
+		// redirect while preserving the underlying client's SSRF redirect checks.
+		clientCopy := *client
+		baseCheckRedirect := client.CheckRedirect
+		clientCopy.CheckRedirect = func(redirectReq *http.Request, via []*http.Request) error {
+			if baseCheckRedirect != nil {
+				if err := baseCheckRedirect(redirectReq, via); err != nil {
+					return err
+				}
+			} else if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if len(via) > 0 && via[0].URL != nil && redirectReq.URL != nil {
+				q := redirectReq.URL.Query()
+				hasPresignedSig := q.Has("X-Amz-Signature") || q.Has("X-Amz-Credential") || q.Has("Signature")
+				if !strings.EqualFold(redirectReq.URL.Host, via[0].URL.Host) ||
+					!strings.EqualFold(redirectReq.URL.Scheme, via[0].URL.Scheme) ||
+					hasPresignedSig {
+					redirectReq.Header.Del("Authorization")
+				}
+			}
+			return nil
+		}
+		client = &clientCopy
 	default:
 		// Video URL is stored in PrivateData.ResultURL (fallback to FailReason for old data)
 		videoURL = task.GetResultURL()
@@ -142,8 +204,13 @@ func VideoProxy(c *gin.Context) {
 		validateErr = common.ValidateURLWithFetchSetting(videoURL, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain)
 	}
 	if validateErr != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: %v", taskID, validateErr))
-		videoProxyError(c, http.StatusForbidden, "server_error", fmt.Sprintf("request blocked: %v", validateErr))
+		hint := " (if using a TUN/Fake-IP proxy, private gateway, or custom port, configure Fetch Settings in System Settings)"
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Video URL blocked for task %s: %v%s", taskID, validateErr, hint))
+		clientMsg := fmt.Sprintf("request blocked: %v", validateErr)
+		if isAdmin {
+			clientMsg += hint
+		}
+		videoProxyError(c, http.StatusForbidden, "server_error", clientMsg)
 		return
 	}
 
@@ -152,6 +219,9 @@ func VideoProxy(c *gin.Context) {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to parse URL %s: %s", videoURL, err.Error()))
 		videoProxyError(c, http.StatusInternalServerError, "server_error", "Failed to create proxy request")
 		return
+	}
+	if rangeHeader := strings.TrimSpace(c.GetHeader("Range")); rangeHeader != "" {
+		req.Header.Set("Range", rangeHeader)
 	}
 
 	resp, err := client.Do(req)
@@ -162,20 +232,37 @@ func VideoProxy(c *gin.Context) {
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusPartialContent {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Upstream returned status %d for %s", resp.StatusCode, videoURL))
 		videoProxyError(c, http.StatusBadGateway, "server_error",
 			fmt.Sprintf("Upstream service returned status %d", resp.StatusCode))
 		return
 	}
 
-	for key, values := range resp.Header {
-		for _, value := range values {
-			c.Writer.Header().Add(key, value)
+	if channel.Type == constant.ChannelTypeOpenDesign {
+		for _, headerName := range []string{
+			"Content-Type",
+			"Content-Length",
+			"Content-Range",
+			"Accept-Ranges",
+			"Content-Disposition",
+			"ETag",
+			"Last-Modified",
+		} {
+			for _, value := range resp.Header.Values(headerName) {
+				c.Writer.Header().Add(headerName, value)
+			}
 		}
+		c.Writer.Header().Set("Cache-Control", "private, max-age=86400")
+	} else {
+		for key, values := range resp.Header {
+			for _, value := range values {
+				c.Writer.Header().Add(key, value)
+			}
+		}
+		c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
 	}
 
-	c.Writer.Header().Set("Cache-Control", "public, max-age=86400")
 	c.Writer.WriteHeader(resp.StatusCode)
 	if _, err = io.Copy(c.Writer, resp.Body); err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Failed to stream video content: %s", err.Error()))

@@ -2,8 +2,8 @@ package middleware
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
+	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -13,6 +13,14 @@ import (
 
 func KlingRequestConvert() func(c *gin.Context) {
 	return func(c *gin.Context) {
+		if c.Request.Method == http.MethodGet {
+			if taskID := c.Param("task_id"); taskID != "" {
+				c.Request.URL.Path = "/v1/video/generations/" + taskID
+			}
+			c.Next()
+			return
+		}
+
 		var originalReq map[string]interface{}
 		if err := common.UnmarshalBodyReusable(c, &originalReq); err != nil {
 			c.Next()
@@ -32,20 +40,22 @@ func KlingRequestConvert() func(c *gin.Context) {
 			"metadata": originalReq,
 		}
 
-		jsonData, err := json.Marshal(unifiedReq)
+		jsonData, err := common.Marshal(unifiedReq)
 		if err != nil {
 			c.Next()
 			return
 		}
 
-		// Rewrite request body and path
+		// Replace cached BodyStorage so downstream Distribute() and TaskAdaptor
+		// read the rewritten unified payload rather than the stale original body.
+		common.CleanupBodyStorage(c)
 		c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 		c.Request.URL.Path = "/v1/video/generations"
 		if image, ok := originalReq["image"]; !ok || image == "" {
 			c.Set("action", constant.TaskActionTextGenerate)
 		}
 
-		// We have to reset the request body for the next handlers
+		// Reset the request body cache for downstream handlers
 		c.Set(common.KeyRequestBody, jsonData)
 		c.Next()
 	}

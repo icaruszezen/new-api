@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/odhub"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/gemini"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
@@ -730,6 +731,9 @@ scanLoop:
 			if channel == nil {
 				continue
 			}
+			if odhub.IsManagedChannel(channel.Id) {
+				continue
+			}
 			if ctx != nil && ctx.Err() != nil {
 				break scanLoop
 			}
@@ -860,6 +864,10 @@ func ApplyChannelUpstreamModelUpdates(c *gin.Context) {
 		})
 		return
 	}
+	if err := odhub.GuardManagedChannel(req.ID); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
 
 	channel, err := model.GetChannelById(req.ID, true)
 	if err != nil {
@@ -914,6 +922,10 @@ func DetectChannelUpstreamModelUpdates(c *gin.Context) {
 			"success": false,
 			"message": "invalid channel id",
 		})
+		return
+	}
+	if err := odhub.GuardManagedChannel(req.ID); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 
@@ -1035,6 +1047,9 @@ func ApplyAllChannelUpstreamModelUpdates(c *gin.Context) {
 
 		for _, channel := range channels {
 			if channel == nil {
+				continue
+			}
+			if odhub.IsManagedChannel(channel.Id) {
 				continue
 			}
 

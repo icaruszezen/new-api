@@ -247,7 +247,63 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 	return filtered
 }
 
-func (channel *Channel) AddAbilities(tx *gorm.DB) error {
+// AbilityPair represents an explicit (group, model) capability entry for a channel.
+type AbilityPair struct {
+	Group string
+	Model string
+}
+
+var (
+	customChannelAbilityPairsHookMu sync.RWMutex
+	customChannelAbilityPairsHook   func(channel *Channel) ([]AbilityPair, bool)
+)
+
+// RegisterChannelAbilityPairsHook installs an optional hook that supplies exact
+// (group, model) ability pairs for managed channels instead of a Cartesian product.
+func RegisterChannelAbilityPairsHook(fn func(channel *Channel) ([]AbilityPair, bool)) {
+	customChannelAbilityPairsHookMu.Lock()
+	customChannelAbilityPairsHook = fn
+	customChannelAbilityPairsHookMu.Unlock()
+}
+
+func getCustomChannelAbilityPairs(channel *Channel) ([]AbilityPair, bool) {
+	customChannelAbilityPairsHookMu.RLock()
+	hook := customChannelAbilityPairsHook
+	customChannelAbilityPairsHookMu.RUnlock()
+	if hook == nil {
+		return nil, false
+	}
+	return hook(channel)
+}
+
+func buildChannelAbilities(channel *Channel) []Ability {
+	if pairs, ok := getCustomChannelAbilityPairs(channel); ok {
+		abilitySet := make(map[string]struct{}, len(pairs))
+		abilities := make([]Ability, 0, len(pairs))
+		for _, pair := range pairs {
+			group := strings.TrimSpace(pair.Group)
+			modelName := strings.TrimSpace(pair.Model)
+			if group == "" || modelName == "" {
+				continue
+			}
+			key := group + "|" + modelName
+			if _, exists := abilitySet[key]; exists {
+				continue
+			}
+			abilitySet[key] = struct{}{}
+			abilities = append(abilities, Ability{
+				Group:     group,
+				Model:     modelName,
+				ChannelId: channel.Id,
+				Enabled:   channel.Status == common.ChannelStatusEnabled,
+				Priority:  channel.Priority,
+				Weight:    uint(channel.GetWeight()),
+				Tag:       channel.Tag,
+			})
+		}
+		return abilities
+	}
+
 	models_ := strings.Split(channel.Models, ",")
 	groups_ := strings.Split(channel.Group, ",")
 	abilitySet := make(map[string]struct{})
@@ -271,6 +327,11 @@ func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 			abilities = append(abilities, ability)
 		}
 	}
+	return abilities
+}
+
+func (channel *Channel) AddAbilities(tx *gorm.DB) error {
+	abilities := buildChannelAbilities(channel)
 	if len(abilities) == 0 {
 		return nil
 	}
@@ -320,29 +381,7 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 	}
 
 	// Then add new abilities
-	models_ := strings.Split(channel.Models, ",")
-	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
-	abilities := make([]Ability, 0, len(models_))
-	for _, model := range models_ {
-		for _, group := range groups_ {
-			key := group + "|" + model
-			if _, exists := abilitySet[key]; exists {
-				continue
-			}
-			abilitySet[key] = struct{}{}
-			ability := Ability{
-				Group:     group,
-				Model:     model,
-				ChannelId: channel.Id,
-				Enabled:   channel.Status == common.ChannelStatusEnabled,
-				Priority:  channel.Priority,
-				Weight:    uint(channel.GetWeight()),
-				Tag:       channel.Tag,
-			}
-			abilities = append(abilities, ability)
-		}
-	}
+	abilities := buildChannelAbilities(channel)
 
 	if len(abilities) > 0 {
 		for _, chunk := range lo.Chunk(abilities, 50) {

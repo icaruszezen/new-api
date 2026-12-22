@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/odhub"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/ollama"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -626,6 +627,10 @@ func AddChannel(c *gin.Context) {
 		})
 		return
 	}
+	if addChannelRequest.Channel.Tag != nil && odhub.IsManagedChannelTag(*addChannelRequest.Channel.Tag) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": odhub.ErrManagedChannelReadOnly.Error()})
+		return
+	}
 
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
 	keys := make([]string, 0)
@@ -716,6 +721,10 @@ func AddChannel(c *gin.Context) {
 
 func DeleteChannel(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
+	if err := odhub.GuardManagedChannel(id); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
 	channelName := ""
 	channelProxy := ""
 	channelLookupFailed := false
@@ -797,6 +806,10 @@ func DisableTagChannels(c *gin.Context) {
 		})
 		return
 	}
+	if odhub.IsManagedChannelTag(channelTag.Tag) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": odhub.ErrManagedChannelReadOnly.Error()})
+		return
+	}
 	err = model.DisableChannelByTag(channelTag.Tag)
 	if err != nil {
 		common.ApiError(c, err)
@@ -821,6 +834,10 @@ func EnableTagChannels(c *gin.Context) {
 			"success": false,
 			"message": "参数错误",
 		})
+		return
+	}
+	if odhub.IsManagedChannelTag(channelTag.Tag) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": odhub.ErrManagedChannelReadOnly.Error()})
 		return
 	}
 	err = model.EnableChannelByTag(channelTag.Tag)
@@ -854,6 +871,10 @@ func EditTagChannels(c *gin.Context) {
 			"success": false,
 			"message": "tag不能为空",
 		})
+		return
+	}
+	if odhub.IsManagedChannelTag(channelTag.Tag) || (channelTag.NewTag != nil && odhub.IsManagedChannelTag(*channelTag.NewTag)) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": odhub.ErrManagedChannelReadOnly.Error()})
 		return
 	}
 	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) &&
@@ -914,6 +935,10 @@ func DeleteChannelBatch(c *gin.Context) {
 		})
 		return
 	}
+	if err := odhub.GuardManagedChannels(channelBatch.Ids); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
 	deletedCount, err := model.BatchDeleteChannels(channelBatch.Ids)
 	if err != nil {
 		common.ApiError(c, err)
@@ -961,6 +986,14 @@ func UpdateChannel(c *gin.Context) {
 	}
 	if err := common.Unmarshal(rawBody, &channel); err != nil {
 		common.ApiError(c, err)
+		return
+	}
+	if err := odhub.GuardManagedChannel(channel.Id); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	if channel.Tag != nil && odhub.IsManagedChannelTag(*channel.Tag) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": odhub.ErrManagedChannelReadOnly.Error()})
 		return
 	}
 	var requestData map[string]any
@@ -1140,6 +1173,10 @@ func UpdateChannelStatus(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	if err := odhub.GuardManagedChannel(id); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
 	req := ChannelStatusRequest{}
 	if err := c.ShouldBindJSON(&req); err != nil || !isManageableChannelStatus(req.Status) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
@@ -1165,6 +1202,10 @@ func BatchUpdateChannelStatus(c *gin.Context) {
 	req := ChannelStatusBatchRequest{}
 	if err := c.ShouldBindJSON(&req); err != nil || len(req.Ids) == 0 || !isManageableChannelStatus(req.Status) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	if err := odhub.GuardManagedChannels(req.Ids); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	changedCount := 0
@@ -1348,6 +1389,14 @@ func BatchSetChannelTag(c *gin.Context) {
 		})
 		return
 	}
+	if err := odhub.GuardManagedChannels(channelBatch.Ids); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	if channelBatch.Tag != nil && odhub.IsManagedChannelTag(*channelBatch.Tag) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": odhub.ErrManagedChannelReadOnly.Error()})
+		return
+	}
 	err = model.BatchSetChannelTag(channelBatch.Ids, channelBatch.Tag)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1416,6 +1465,10 @@ func CopyChannel(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "invalid id"})
+		return
+	}
+	if err := odhub.GuardManagedChannel(id); err != nil {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 
@@ -1503,10 +1556,15 @@ type KeyStatus struct {
 // ManageMultiKeys handles multi-key management operations
 func ManageMultiKeys(c *gin.Context) {
 	request := MultiKeyManageRequest{}
-	err := c.ShouldBindJSON(&request)
-	if err != nil {
+	if err := c.ShouldBindJSON(&request); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if request.Action != "get_key_status" {
+		if err := odhub.GuardManagedChannel(request.ChannelId); err != nil {
+			c.JSON(http.StatusOK, gin.H{"success": false, "message": err.Error()})
+			return
+		}
 	}
 
 	channel, err := model.GetChannelById(request.ChannelId, true)

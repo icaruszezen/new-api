@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/odhub"
 	"github.com/QuantumNous/new-api/pkg/channelmonitor"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/channel_monitoring_setting"
@@ -26,6 +27,7 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(channelMonitorProbeHandler{})
 	service.RegisterSystemTaskHandler(billingCorrectionCheckHandler{})
+	service.RegisterSystemTaskHandler(odPriceDriftCheckHandler{})
 }
 
 // channelTestHandler runs the scheduled "test all channels" job. Enablement and
@@ -197,6 +199,30 @@ func (billingCorrectionCheckHandler) NewPayload() any { return nil }
 
 func (billingCorrectionCheckHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
 	summary, err := service.RunBillingCorrectionAutoCheck(ctx)
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+}
+
+// odPriceDriftCheckHandler 定期巡检 OpenDesign 上游模型报价漂移（仅记录漂移告警，不静默修改站内定价）。
+type odPriceDriftCheckHandler struct{}
+
+func (odPriceDriftCheckHandler) Type() string { return model.SystemTaskTypeODPriceDriftCheck }
+
+func (odPriceDriftCheckHandler) Enabled() bool {
+	return odhub.ShouldRunDriftCheck()
+}
+
+func (odPriceDriftCheckHandler) Interval() time.Duration {
+	return odhub.DriftCheckInterval()
+}
+
+func (odPriceDriftCheckHandler) NewPayload() any { return nil }
+
+func (odPriceDriftCheckHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	summary, err := odhub.RunScheduledDriftCheck(ctx, model.DB, nil)
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return

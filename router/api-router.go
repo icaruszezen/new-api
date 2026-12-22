@@ -3,6 +3,7 @@ package router
 import (
 	"github.com/QuantumNous/new-api/controller"
 	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/odhub"
 
 	// Import oauth package to register providers via init()
 	_ "github.com/QuantumNous/new-api/oauth"
@@ -263,6 +264,7 @@ func SetApiRouter(router *gin.Engine) {
 		registerModelIQCheckRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		registerTicketRoutes(apiRouter)
+		odhub.RegisterAdminRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
 		{

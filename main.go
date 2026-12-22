@@ -23,6 +23,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
+	"github.com/QuantumNous/new-api/odhub"
 	"github.com/QuantumNous/new-api/pkg/channelmonitor"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relay"
@@ -76,6 +77,10 @@ func main() {
 		}
 	}()
 
+	if err := odhub.Init(model.DB); err != nil {
+		common.SysError("failed to initialize OpenDesign Hub: " + err.Error())
+	}
+
 	if common.RedisEnabled {
 		// for compatibility with old versions
 		common.MemoryCacheEnabled = true
@@ -117,6 +122,7 @@ func main() {
 		common.SysError("failed to load billing correction rules: " + err.Error())
 	}
 	go service.SyncBillingCorrectionRules(common.SyncFrequency)
+	go odhub.SyncCacheLoop(common.SyncFrequency)
 
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)

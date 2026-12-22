@@ -17,13 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { ColumnDef } from '@tanstack/react-table'
-import { Music } from 'lucide-react'
+import { Film, Music } from 'lucide-react'
 /* eslint-disable react-refresh/only-export-components */
 import { useState, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { StatusBadge } from '@/components/status-badge'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { CHANNEL_TYPES } from '@/features/channels/constants'
 import { getUserAvatarFallback, getUserAvatarStyle } from '@/lib/avatar'
 import { formatTimestampToDate } from '@/lib/format'
 import { cn } from '@/lib/utils'
@@ -36,6 +37,7 @@ import {
   type AudioClip,
 } from '../dialogs/audio-preview-dialog'
 import { FailReasonDialog } from '../dialogs/fail-reason-dialog'
+import { VideoPreviewDialog } from '../dialogs/video-preview-dialog'
 import { useUsageLogsContext } from '../usage-logs-provider'
 import {
   createDurationColumn,
@@ -88,6 +90,50 @@ function AudioPreviewCell({ log }: { log: TaskLog }) {
       />
     </>
   )
+}
+
+function VideoPreviewCell({
+  taskId,
+  videoUrl,
+}: {
+  taskId: string
+  videoUrl: string
+}) {
+  const { t } = useTranslation()
+  const [open, setOpen] = useState(false)
+
+  return (
+    <>
+      <button
+        type='button'
+        className='group flex items-center gap-1 text-left text-xs'
+        onClick={() => setOpen(true)}
+      >
+        <Film className='text-muted-foreground size-3 shrink-0' />
+        <span className='text-foreground leading-snug group-hover:underline'>
+          {t('Click to preview video')}
+        </span>
+      </button>
+      <VideoPreviewDialog
+        open={open}
+        onOpenChange={setOpen}
+        taskId={taskId}
+        videoUrl={videoUrl}
+      />
+    </>
+  )
+}
+
+function resolvePlatformLabel(platform: string): string {
+  const trimmed = platform?.trim() ?? ''
+  if (/^\d+$/.test(trimmed)) {
+    const channelTypeName =
+      CHANNEL_TYPES[Number(trimmed) as keyof typeof CHANNEL_TYPES]
+    if (channelTypeName) {
+      return channelTypeName
+    }
+  }
+  return trimmed
 }
 
 export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
@@ -182,7 +228,8 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
               className='border-border/60 bg-muted/30 !text-foreground max-w-full truncate rounded-md border px-1.5 py-0.5 font-mono'
             />
             <span className='text-muted-foreground/60 truncate text-[11px]'>
-              {t(log.platform)} · {t(taskActionMapper.getLabel(log.action))}
+              {t(resolvePlatformLabel(log.platform))} ·{' '}
+              {t(taskActionMapper.getLabel(log.action))}
             </span>
           </div>
         )
@@ -245,20 +292,17 @@ export function useTaskLogsColumns(isAdmin: boolean): ColumnDef<TaskLog>[] {
           log.action === TASK_ACTIONS.REFERENCE_GENERATE ||
           log.action === TASK_ACTIONS.REMIX_GENERATE
         const isSuccess = status === TASK_STATUS.SUCCESS
-        const isUrl = failReason?.startsWith('http')
+        const resultUrl = log.result_url?.trim() ?? ''
+        const legacyFailUrl = failReason?.trim() ?? ''
+        const taskId = log.task_id?.trim() ?? ''
+        const isUrl =
+          /^https?:\/\/\S+/i.test(resultUrl) ||
+          /^\/(?!\/|\\)\S+/.test(resultUrl) ||
+          /^https?:\/\/\S+/i.test(legacyFailUrl)
 
-        if (isSuccess && isVideoTask && isUrl) {
-          const videoUrl = `/v1/videos/${log.task_id}/content`
-          return (
-            <a
-              href={videoUrl}
-              target='_blank'
-              rel='noopener noreferrer'
-              className='text-foreground text-xs hover:underline'
-            >
-              {t('Click to preview video')}
-            </a>
-          )
+        if (isSuccess && isVideoTask && isUrl && taskId) {
+          const videoUrl = `/v1/videos/${encodeURIComponent(taskId)}/content`
+          return <VideoPreviewCell taskId={taskId} videoUrl={videoUrl} />
         }
 
         if (!failReason) {

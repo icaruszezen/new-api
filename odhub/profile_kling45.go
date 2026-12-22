@@ -67,7 +67,7 @@ func (kling45Profile) DefaultCapabilities() map[string]any {
 		"default_ratio":               Kling45DefaultRatio,
 		"max_input_images":            2,
 		"image_roles":                 []string{"first_frame", "last_frame"},
-		"allow_standalone_last_frame": true,
+		"allow_standalone_last_frame": false,
 		"supported_input_image_mimes": []string{"image/jpeg", "image/png"},
 		"supports_watermark":          true,
 		"native_audio":                true,
@@ -187,34 +187,46 @@ func resolveKling45Resolution(explicitRes, mode, size string) (string, *dto.Task
 		case "1080p":
 			return "1080p", nil
 		}
-		if isResolutionTierString(s) {
-			return "", service.TaskErrorWrapperLocal(
-				fmt.Errorf("unsupported resolution %q for %s: allowed values are 480p, 1080p", size, Kling45ModelID),
-				"invalid_resolution",
-				http.StatusBadRequest,
-			)
+		if w, h, ok := parseSizeDimensions(s); ok {
+			shortSide := w
+			if h < shortSide {
+				shortSide = h
+			}
+			switch shortSide {
+			case 480:
+				return "480p", nil
+			case 1080:
+				return "1080p", nil
+			default:
+				return "", service.TaskErrorWrapperLocal(
+					fmt.Errorf("unsupported size %q for %s: allowed resolutions are 480p, 1080p", size, Kling45ModelID),
+					"invalid_resolution",
+					http.StatusBadRequest,
+				)
+			}
 		}
-		if strings.Contains(s, "480") || strings.Contains(s, "848") {
-			return "480p", nil
-		}
-		if strings.Contains(s, "1080") || strings.Contains(s, "1920") {
-			return "1080p", nil
-		}
+		return "", service.TaskErrorWrapperLocal(
+			fmt.Errorf("unsupported resolution %q for %s: allowed values are 480p, 1080p", size, Kling45ModelID),
+			"invalid_resolution",
+			http.StatusBadRequest,
+		)
 	}
 
 	return Kling45DefaultResolution, nil
 }
 
-func isResolutionTierString(s string) bool {
-	if len(s) < 2 {
-		return false
+func parseSizeDimensions(size string) (int, int, bool) {
+	s := strings.ToLower(strings.TrimSpace(size))
+	parts := strings.Split(s, "x")
+	if len(parts) != 2 {
+		return 0, 0, false
 	}
-	last := s[len(s)-1]
-	if last != 'p' && last != 'k' {
-		return false
+	w, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
+	h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
+	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+		return 0, 0, false
 	}
-	num, err := strconv.Atoi(s[:len(s)-1])
-	return err == nil && num > 0
+	return w, h, true
 }
 
 func resolveKling45Duration(raw *UnifiedInput) (int, *dto.TaskError) {
@@ -345,7 +357,7 @@ func normalizeKling45Images(inputs []InputImage) ([]InputImage, string, *dto.Tas
 		}
 		role := strings.ToLower(strings.TrimSpace(img.Role))
 		if role == "" {
-			if i == 0 && !seenRoles["first_frame"] {
+			if !seenRoles["first_frame"] {
 				role = "first_frame"
 			} else {
 				role = "last_frame"
@@ -368,6 +380,19 @@ func normalizeKling45Images(inputs []InputImage) ([]InputImage, string, *dto.Tas
 		seenRoles[role] = true
 		img.Role = role
 		out = append(out, img)
+	}
+
+	if seenRoles["last_frame"] && !seenRoles["first_frame"] {
+		return nil, "", service.TaskErrorWrapperLocal(
+			fmt.Errorf("last_frame requires first_frame to also be provided for %s", Kling45ModelID),
+			"invalid_image_role",
+			http.StatusBadRequest,
+		)
+	}
+
+	// Ensure canonical ordering (first_frame before last_frame) when both are present.
+	if len(out) == 2 && out[0].Role == "last_frame" && out[1].Role == "first_frame" {
+		out[0], out[1] = out[1], out[0]
 	}
 
 	action := constant.TaskActionGenerate
@@ -424,14 +449,8 @@ func resolveKling45Ratio(ctx context.Context, explicitRatio, size string, hasIma
 }
 
 func inferRatioFromSize(size string) string {
-	s := strings.ToLower(strings.TrimSpace(size))
-	parts := strings.Split(s, "x")
-	if len(parts) != 2 {
-		return ""
-	}
-	w, errW := strconv.Atoi(strings.TrimSpace(parts[0]))
-	h, errH := strconv.Atoi(strings.TrimSpace(parts[1]))
-	if errW != nil || errH != nil || w <= 0 || h <= 0 {
+	w, h, ok := parseSizeDimensions(size)
+	if !ok {
 		return ""
 	}
 	aspect := float64(w) / float64(h)

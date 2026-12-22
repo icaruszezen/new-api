@@ -71,7 +71,28 @@ interface ModelsTabProps {
   groupRatios: Record<string, number>
 }
 
-type MediaFilter = 'all' | 'video' | 'image'
+type MediaFilter = 'all' | 'video' | 'image' | 'audio'
+
+function extractCapabilityResolutions(
+  capabilities: Record<string, unknown>
+): string[] {
+  const raw = capabilities.resolutions
+  if (Array.isArray(raw)) {
+    return raw.filter(
+      (v): v is string => typeof v === 'string' && v.trim() !== ''
+    )
+  }
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    Array.isArray((raw as { values?: unknown }).values)
+  ) {
+    return (raw as { values: unknown[] }).values.filter(
+      (v): v is string => typeof v === 'string' && v.trim() !== ''
+    )
+  }
+  return []
+}
 
 export function ModelsTab(props: ModelsTabProps) {
   const { t } = useTranslation()
@@ -203,6 +224,7 @@ export function ModelsTab(props: ModelsTabProps) {
     { key: 'all', label: t('All') },
     { key: 'video', label: t('Video') },
     { key: 'image', label: t('Image') },
+    { key: 'audio', label: t('Audio') },
   ]
 
   return (
@@ -489,14 +511,17 @@ export function ModelsTab(props: ModelsTabProps) {
                     {t('Media Kind')}:{' '}
                     {formatMediaKind(editingModel.media_kind)}
                   </div>
-                  {Array.isArray(editingModel.capabilities.resolutions) && (
-                    <div>
-                      {t('Resolutions')}:{' '}
-                      {(editingModel.capabilities.resolutions as string[]).join(
-                        ' / '
-                      )}
-                    </div>
-                  )}
+                  {(() => {
+                    const resolutions = extractCapabilityResolutions(
+                      editingModel.capabilities
+                    )
+                    if (resolutions.length === 0) return null
+                    return (
+                      <div>
+                        {t('Resolutions')}: {resolutions.join(' / ')}
+                      </div>
+                    )
+                  })()}
                   {typeof editingModel.capabilities.min_duration === 'number' &&
                     typeof editingModel.capabilities.max_duration ===
                       'number' && (

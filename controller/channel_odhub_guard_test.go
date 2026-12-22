@@ -29,24 +29,31 @@ func TestManagedOpenDesignChannelReadOnlyGuards(t *testing.T) {
 	require.NoError(t, err)
 
 	oldDB := model.DB
+	oldLogDB := model.LOG_DB
 	oldMainDBType := common.MainDatabaseType()
+	oldLogDBType := common.LogDatabaseType()
 	oldMemCache := common.MemoryCacheEnabled
+	oldRedisEnabled := common.RedisEnabled
 	oldOptionMap := common.OptionMap
-	common.SetMainDatabaseType(common.DatabaseTypeSQLite)
+	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
 	common.MemoryCacheEnabled = false
+	common.RedisEnabled = false
 	if common.OptionMap == nil {
 		common.OptionMap = make(map[string]string)
 	}
 	model.DB = db
+	model.LOG_DB = db
 	t.Cleanup(func() {
 		odhub.Reset()
 		model.DB = oldDB
-		common.SetMainDatabaseType(oldMainDBType)
+		model.LOG_DB = oldLogDB
+		common.SetDatabaseTypes(oldMainDBType, oldLogDBType)
 		common.MemoryCacheEnabled = oldMemCache
+		common.RedisEnabled = oldRedisEnabled
 		common.OptionMap = oldOptionMap
 	})
 
-	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Ability{}, &model.Option{}, &model.Task{}, &model.BillingCorrectionRule{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}, &model.Channel{}, &model.Ability{}, &model.Option{}, &model.Task{}, &model.BillingCorrectionRule{}))
 	require.NoError(t, odhub.Init(db))
 
 	cfg, err := odhub.GetOrCreateConfig(db)
@@ -279,10 +286,12 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 
 	oldDB := model.DB
 	oldMemCache := common.MemoryCacheEnabled
+	oldRedisEnabled := common.RedisEnabled
 	fetchSetting := system_setting.GetFetchSetting()
 	oldFetch := *fetchSetting
 	model.DB = db
 	common.MemoryCacheEnabled = false
+	common.RedisEnabled = false
 	// Allow localhost httptest server for SSRF check inside this unit test.
 	fetchSetting.EnableSSRFProtection = false
 	fetchSetting.AllowPrivateIp = true
@@ -291,16 +300,25 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 	t.Cleanup(func() {
 		model.DB = oldDB
 		common.MemoryCacheEnabled = oldMemCache
+		common.RedisEnabled = oldRedisEnabled
 		*fetchSetting = oldFetch
 	})
 
 	require.NoError(t, db.AutoMigrate(&model.Channel{}, &model.Task{}))
 
-	var receivedAuth, receivedPath string
+	var receivedAuth, receivedPath, receivedRange string
 	fakeMP4 := []byte("\x00\x00\x00\x18ftypmp42opendesign-video")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedAuth = r.Header.Get("Authorization")
 		receivedPath = r.URL.Path
+		receivedRange = r.Header.Get("Range")
+		if receivedRange == "bytes=0-7" {
+			w.Header().Set("Content-Type", "video/mp4")
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-7/%d", len(fakeMP4)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(fakeMP4[:8])
+			return
+		}
 		w.Header().Set("Content-Type", "video/mp4")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(fakeMP4)
@@ -423,4 +441,60 @@ func TestVideoProxyOpenDesignUsesTaskPrivateKey(t *testing.T) {
 	assert.Equal(t, "Bearer sk-key-redir", apiAuthOnRedirect)
 	assert.Empty(t, cdnAuth, "Authorization header must be stripped when OpenDesign /content 302-redirects to presigned CDN/S3 URL")
 	assert.Equal(t, fakeMP4, w3.Body.Bytes())
+
+	// Admin session (role >= RoleAdminUser) can preview another user's video; non-admin user/API key gets 404.
+	wAdmin := httptest.NewRecorder()
+	cAdmin, _ := gin.CreateTestContext(wAdmin)
+	cAdmin.Set("id", 1)
+	cAdmin.Set("role", common.RoleAdminUser)
+	cAdmin.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_1"}}
+	cAdmin.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_1/content", nil)
+	VideoProxy(cAdmin)
+	require.Equal(t, http.StatusOK, wAdmin.Code)
+	assert.Equal(t, fakeMP4, wAdmin.Body.Bytes())
+
+	wOther := httptest.NewRecorder()
+	cOther, _ := gin.CreateTestContext(wOther)
+	cOther.Set("id", 99)
+	cOther.Set("role", common.RoleCommonUser)
+	cOther.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_1"}}
+	cOther.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_1/content", nil)
+	VideoProxy(cOther)
+	assert.Equal(t, http.StatusNotFound, wOther.Code)
+
+	// Range header forwarding + 206 Partial Content passthrough.
+	wRange := httptest.NewRecorder()
+	cRange, _ := gin.CreateTestContext(wRange)
+	cRange.Set("id", 7)
+	cRange.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_1"}}
+	cRange.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_1/content", nil)
+	cRange.Request.Header.Set("Range", "bytes=0-7")
+	VideoProxy(cRange)
+	require.Equal(t, http.StatusPartialContent, wRange.Code)
+	assert.Equal(t, "bytes=0-7", receivedRange)
+	assert.Equal(t, fakeMP4[:8], wRange.Body.Bytes())
+
+	// Strict SSRF protection returns 403; admin gets Fetch Settings guidance, non-admin does not.
+	fetchSetting.EnableSSRFProtection = true
+	fetchSetting.AllowPrivateIp = false
+	service.InitHttpClient()
+
+	wSSRFAdmin := httptest.NewRecorder()
+	cSSRFAdmin, _ := gin.CreateTestContext(wSSRFAdmin)
+	cSSRFAdmin.Set("id", 1)
+	cSSRFAdmin.Set("role", common.RoleAdminUser)
+	cSSRFAdmin.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_1"}}
+	cSSRFAdmin.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_1/content", nil)
+	VideoProxy(cSSRFAdmin)
+	require.Equal(t, http.StatusForbidden, wSSRFAdmin.Code)
+	assert.Contains(t, wSSRFAdmin.Body.String(), "Fetch Settings")
+
+	wSSRFUser := httptest.NewRecorder()
+	cSSRFUser, _ := gin.CreateTestContext(wSSRFUser)
+	cSSRFUser.Set("id", 7)
+	cSSRFUser.Params = gin.Params{{Key: "task_id", Value: "task_od_proxy_1"}}
+	cSSRFUser.Request = httptest.NewRequest(http.MethodGet, "/v1/videos/task_od_proxy_1/content", nil)
+	VideoProxy(cSSRFUser)
+	require.Equal(t, http.StatusForbidden, wSSRFUser.Code)
+	assert.NotContains(t, wSSRFUser.Body.String(), "Fetch Settings")
 }

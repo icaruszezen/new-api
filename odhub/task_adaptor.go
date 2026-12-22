@@ -29,10 +29,16 @@ import (
 )
 
 const (
-	contextKeyNormalizedReq = "odhub_normalized_req"
-	contextKeyODModel       = "odhub_model"
-	contextKeyBillingRatios = "odhub_billing_ratios"
+	contextKeyNormalizedReq  = "odhub_normalized_req"
+	contextKeyODModel        = "odhub_model"
+	contextKeyBillingRatios  = "odhub_billing_ratios"
+	contextKeyUploadedAssets = "odhub_uploaded_assets"
 )
+
+type cachedUploadedAssets struct {
+	assetsByKey map[string][]UploadedAsset
+	keyOrder    map[string]int
+}
 
 type upstreamTaskSubmitResponse struct {
 	TaskID string `json:"task_id"`
@@ -239,6 +245,17 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 	}
 	if idempotencyKey == "" && info != nil {
 		idempotencyKey = strings.TrimSpace(info.PublicTaskID)
+		// When I2V failover retries on a different key with freshly uploaded asset_ids,
+		// scope the auto-generated Idempotency-Key per key slot to avoid payload hash mismatch.
+		if idempotencyKey != "" {
+			if v, exists := c.Get(contextKeyUploadedAssets); exists {
+				if cache, ok := v.(*cachedUploadedAssets); ok && cache != nil {
+					if slot, okSlot := cache.keyOrder[a.apiKey]; okSlot && slot > 0 {
+						idempotencyKey = fmt.Sprintf("%s-k%d", idempotencyKey, slot)
+					}
+				}
+			}
+		}
 	}
 	if idempotencyKey != "" {
 		req.Header.Set("Idempotency-Key", idempotencyKey)
@@ -258,30 +275,47 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 
 	var uploaded []UploadedAsset
 	if len(normReq.Images) > 0 {
-		client, err := NewClient(a.baseURL, a.proxy)
-		if err != nil {
-			return nil, err
+		var uploadCache *cachedUploadedAssets
+		if v, exists := c.Get(contextKeyUploadedAssets); exists {
+			uploadCache, _ = v.(*cachedUploadedAssets)
 		}
-		var taskErr *taskdto.TaskError
-		uploaded, taskErr = ResolveAndUploadImages(c.Request.Context(), client, a.apiKey, normReq.Images)
-		if taskErr != nil {
-			statusCode := taskErr.StatusCode
-			if statusCode <= 0 {
-				statusCode = http.StatusBadGateway
+		if uploadCache == nil {
+			uploadCache = &cachedUploadedAssets{
+				assetsByKey: make(map[string][]UploadedAsset, 2),
+				keyOrder:    make(map[string]int, 2),
 			}
-			opts := make([]types.NewAPIErrorOptions, 0, 2)
-			if taskErr.UpstreamStatusCode > 0 {
-				opts = append(opts, types.ErrOptionWithUpstreamStatusCode(taskErr.UpstreamStatusCode))
+			c.Set(contextKeyUploadedAssets, uploadCache)
+		}
+		if cached, okCached := uploadCache.assetsByKey[a.apiKey]; okCached {
+			uploaded = cached
+		} else {
+			client, err := NewClient(a.baseURL, a.proxy)
+			if err != nil {
+				return nil, err
 			}
-			if taskErr.LocalError {
-				opts = append(opts, types.ErrOptionWithSkipRetry())
+			var taskErr *taskdto.TaskError
+			uploaded, taskErr = ResolveAndUploadImages(c.Request.Context(), client, a.apiKey, normReq.Images)
+			if taskErr != nil {
+				statusCode := taskErr.StatusCode
+				if statusCode <= 0 {
+					statusCode = http.StatusBadGateway
+				}
+				opts := make([]types.NewAPIErrorOptions, 0, 2)
+				if taskErr.UpstreamStatusCode > 0 {
+					opts = append(opts, types.ErrOptionWithUpstreamStatusCode(taskErr.UpstreamStatusCode))
+				}
+				if taskErr.LocalError {
+					opts = append(opts, types.ErrOptionWithSkipRetry())
+				}
+				return nil, types.NewErrorWithStatusCode(
+					fmt.Errorf("%s: %s", taskErr.Code, taskErr.Message),
+					types.ErrorCode(taskErr.Code),
+					statusCode,
+					opts...,
+				)
 			}
-			return nil, types.NewErrorWithStatusCode(
-				fmt.Errorf("%s: %s", taskErr.Code, taskErr.Message),
-				types.ErrorCode(taskErr.Code),
-				statusCode,
-				opts...,
-			)
+			uploadCache.keyOrder[a.apiKey] = len(uploadCache.assetsByKey)
+			uploadCache.assetsByKey[a.apiKey] = uploaded
 		}
 	}
 

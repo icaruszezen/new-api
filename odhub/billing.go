@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"gorm.io/gorm"
 )
@@ -262,13 +263,21 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 			continue
 		}
 
-		// Load baseline for diff: prefer last saved snapshot, fallback to model's previous upstream_pricing_json.
-		baseline := make(map[string]UpstreamSpecPrice)
-		if prevSnap, sErr := GetLatestPriceSnapshot(db, m.UpstreamModel); sErr == nil && prevSnap != nil && prevSnap.PricingJSON != "" {
-			_ = common.UnmarshalJsonStr(prevSnap.PricingJSON, &baseline)
-		}
+		// Load confirmed drift baseline so cumulative gradual upstream hikes cannot
+		// bypass the threshold across consecutive snapshots. Fall back to the last
+		// saved snapshot or previous upstream pricing for pre-existing rows.
+		baseline := m.GetBaselinePricing()
+		seedBaselineFromLegacy := false
 		if len(baseline) == 0 {
-			baseline = m.GetUpstreamPricing()
+			if prevSnap, sErr := GetLatestPriceSnapshot(db, m.UpstreamModel); sErr == nil && prevSnap != nil && prevSnap.PricingJSON != "" {
+				_ = common.UnmarshalJsonStr(prevSnap.PricingJSON, &baseline)
+			}
+			if len(baseline) == 0 {
+				baseline = m.GetUpstreamPricing()
+			}
+			if len(baseline) > 0 {
+				seedBaselineFromLegacy = true
+			}
 		}
 
 		probed := make(map[string]UpstreamSpecPrice, len(specs))
@@ -362,6 +371,14 @@ func ProbePricing(ctx context.Context, db *gorm.DB, upstreamModel, source string
 			"upstream_pricing_json": m.UpstreamPricingJSON,
 			"last_price_probe_at":   now,
 			"updated_at":            now,
+		}
+		if len(baseline) == 0 {
+			// First-ever probe establishes the initial confirmed baseline.
+			m.SetBaselinePricing(probed)
+			probeUpdates["baseline_pricing_json"] = m.BaselinePricingJSON
+		} else if seedBaselineFromLegacy {
+			m.SetBaselinePricing(baseline)
+			probeUpdates["baseline_pricing_json"] = m.BaselinePricingJSON
 		}
 		if hasDrift {
 			m.HasPriceDrift = true
@@ -511,8 +528,11 @@ func SimulatePricing(db *gorm.DB, req PriceSimulateRequest) (*PriceSimulateRespo
 		return nil, err
 	}
 	resRatio := ratios["resolution"]
-	secondsRatio := ratios["seconds"]
-	chargeQuota, _ := common.QuotaFromFloatChecked(float64(baseQuota) * secondsRatio * resRatio)
+	priceData := hosttypes.PriceData{}
+	for k, v := range ratios {
+		priceData.AddOtherRatio(k, v)
+	}
+	chargeQuota, _ := common.QuotaFromFloatChecked(priceData.ApplyOtherRatiosToFloat(float64(baseQuota)))
 	siteChargeUSD := float64(chargeQuota) / qpu
 
 	upstreamPricing := working.GetUpstreamPricing()
@@ -789,8 +809,8 @@ func BuildOverviewStats(db *gorm.DB, startTS, endTS int64) (*OverviewStats, erro
 	stats.TotalRevenueUSD = round6(float64(stats.TotalRevenueQuota) / qpu)
 	stats.EstimatedUpstreamCost = round6(stats.EstimatedUpstreamCost)
 	stats.EstimatedProfitUSD = round6(stats.TotalRevenueUSD - stats.EstimatedUpstreamCost)
-	if stats.TotalTasks > 0 {
-		stats.SuccessRatePct = math.Round((float64(stats.SucceededTasks)/float64(stats.TotalTasks))*10000) / 100
+	if finished := stats.SucceededTasks + stats.FailedTasks; finished > 0 {
+		stats.SuccessRatePct = math.Round((float64(stats.SucceededTasks)/float64(finished))*10000) / 100
 	}
 	if stats.TotalRevenueUSD > 0 {
 		stats.EstimatedMarginPct = math.Round((stats.EstimatedProfitUSD/stats.TotalRevenueUSD)*10000) / 100
@@ -799,8 +819,8 @@ func BuildOverviewStats(db *gorm.DB, startTS, endTS int64) (*OverviewStats, erro
 	rows := make([]OverviewBreakdownRow, 0, len(accMap))
 	for _, acc := range accMap {
 		r := acc.row
-		if r.TaskCount > 0 {
-			r.SuccessRatePct = math.Round((float64(r.SucceededCount)/float64(r.TaskCount))*10000) / 100
+		if rowFinished := r.SucceededCount + r.FailedCount; rowFinished > 0 {
+			r.SuccessRatePct = math.Round((float64(r.SucceededCount)/float64(rowFinished))*10000) / 100
 		}
 		if acc.latencyCount > 0 {
 			r.AvgLatencySeconds = math.Round((float64(acc.latencySum)/float64(acc.latencyCount))*10) / 10

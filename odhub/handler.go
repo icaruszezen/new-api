@@ -688,13 +688,20 @@ func handleUpdateModel(c *gin.Context) {
 		}
 		m.SetSitePricing(validated)
 		modelUpdates["site_pricing_json"] = m.SitePricingJSON
-		// Saving updated site pricing acknowledges any prior upstream drift warning.
+		// Saving updated site pricing acknowledges any prior upstream drift warning
+		// and resets the confirmed drift baseline to the latest upstream pricing.
 		modelUpdates["has_price_drift"] = false
 		modelUpdates["price_drift_summary"] = ""
+		if strings.TrimSpace(m.UpstreamPricingJSON) != "" {
+			modelUpdates["baseline_pricing_json"] = m.UpstreamPricingJSON
+		}
 	}
 	if req.ClearPriceDrift {
 		modelUpdates["has_price_drift"] = false
 		modelUpdates["price_drift_summary"] = ""
+		if strings.TrimSpace(m.UpstreamPricingJSON) != "" {
+			modelUpdates["baseline_pricing_json"] = m.UpstreamPricingJSON
+		}
 	}
 
 	m.AdapterSupported = IsProfileSupported(m.UpstreamModel)

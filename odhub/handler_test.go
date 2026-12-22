@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -889,4 +890,208 @@ func TestWaiverAppliedZeroUpstreamCostInSimulateAndOverview(t *testing.T) {
 	assert.InDelta(t, 0.0, stats.EstimatedUpstreamCost, 1e-9)
 	assert.InDelta(t, 0.0, stats.MonthEstimatedCostUSD, 1e-9)
 	assert.InDelta(t, 2.0, stats.EstimatedProfitUSD, 1e-6)
+}
+
+func TestSimulatePricingMatchesRelayTaskFloatOrder(t *testing.T) {
+	db := openODHubTestDB(t)
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"vip":0.8}`))
+
+	profile := kling45Profile{}
+	pricingCases := []struct {
+		name  string
+		rates map[string]float64
+	}{
+		{name: "1.2x markup", rates: map[string]float64{"480p": 0.0706, "1080p": 0.2638}},
+		{name: "3.0x markup", rates: map[string]float64{"480p": 0.1764, "1080p": 0.6594}},
+	}
+
+	for _, pc := range pricingCases {
+		t.Run(pc.name, func(t *testing.T) {
+			m, err := GetModelByUpstream(db, Kling45ModelID)
+			require.NoError(t, err)
+			m.SetSitePricing(pc.rates)
+			require.NoError(t, SaveModel(db, m))
+
+			for _, res := range []string{"480p", "1080p"} {
+				for dur := Kling45MinDuration; dur <= Kling45MaxDuration; dur++ {
+					sim, err := SimulatePricing(db, PriceSimulateRequest{
+						UpstreamModel: Kling45ModelID,
+						Resolution:    res,
+						Duration:      dur,
+						Group:         "default",
+					})
+					require.NoError(t, err)
+
+					// Compute exact RelayTaskSubmit quota via hosttypes.PriceData.ApplyOtherRatiosToFloat.
+					ratios, err := profile.ComputeBillingRatios(&NormalizedRequest{Resolution: res, Duration: dur}, m)
+					require.NoError(t, err)
+					baseQuota, err := common.QuotaFromFloatStrict(pc.rates["1080p"] * common.QuotaPerUnit)
+					require.NoError(t, err)
+					pd := hosttypes.PriceData{}
+					for k, v := range ratios {
+						pd.AddOtherRatio(k, v)
+					}
+					expectedQuota, _ := common.QuotaFromFloatChecked(pd.ApplyOtherRatiosToFloat(float64(baseQuota)))
+					assert.Equal(t, expectedQuota, sim.SiteChargeQuota, "mismatch for %s %s %ds", pc.name, res, dur)
+				}
+			}
+		})
+	}
+
+	// Specifically pin the previously-divergent 3.0x 480p 11s boundary case.
+	sim11, err := SimulatePricing(db, PriceSimulateRequest{
+		UpstreamModel: Kling45ModelID,
+		Resolution:    "480p",
+		Duration:      11,
+		Group:         "default",
+		SitePricing:   map[string]float64{"480p": 0.1764, "1080p": 0.6594},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 970199, sim11.SiteChargeQuota)
+}
+
+func TestGradualCumulativePriceDriftAndBaselineReset(t *testing.T) {
+	db := openODHubTestDB(t)
+
+	cfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.APIKeys = "sk-amr-gradual-drift"
+	cfg.DriftThresholdPct = 1.0
+	require.NoError(t, SaveConfig(db, cfg))
+
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	m.SetSitePricing(map[string]float64{"480p": 0.07, "1080p": 0.25})
+	require.NoError(t, SaveModel(db, m))
+
+	var credits1080 atomic.Int64
+	credits1080.Store(2198) // $0.2198 baseline
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]any
+		require.NoError(t, common.DecodeJson(r.Body, &req))
+		c := credits1080.Load()
+		if req["resolution"] == "480p" {
+			c = 588
+		}
+		body, _ := common.Marshal(map[string]any{
+			"currency":       "credits",
+			"credits":        c,
+			"waiver_applied": false,
+		})
+		_, _ = w.Write(body)
+	}))
+	defer srv.Close()
+	client := &Client{BaseURL: srv.URL, HTTPClient: srv.Client()}
+
+	// Probe 1 establishes baseline at $0.2198.
+	res1, err := ProbePricing(context.Background(), db, Kling45ModelID, SnapshotSourceManual, false, client)
+	require.NoError(t, err)
+	require.Len(t, res1, 1)
+	assert.False(t, res1[0].HasDrift)
+
+	// Probe 2: +0.82% (2198 -> 2216), below 1.0% threshold.
+	credits1080.Store(2216)
+	res2, err := ProbePricing(context.Background(), db, Kling45ModelID, SnapshotSourceScheduled, true, client)
+	require.NoError(t, err)
+	assert.False(t, res2[0].HasDrift)
+
+	// Probe 3: another +0.81% (2216 -> 2234), cumulative +1.64% vs baseline 2198 -> MUST trigger drift!
+	credits1080.Store(2234)
+	res3, err := ProbePricing(context.Background(), db, Kling45ModelID, SnapshotSourceScheduled, true, client)
+	require.NoError(t, err)
+	assert.True(t, res3[0].HasDrift, "cumulative gradual upstream price increase above threshold must trigger drift")
+	require.Contains(t, res3[0].Diff, "1080p")
+	assert.InDelta(t, 0.2198, res3[0].Diff["1080p"].OldUSD, 1e-6)
+	assert.InDelta(t, 0.2234, res3[0].Diff["1080p"].NewUSD, 1e-6)
+
+	// Admin acknowledges via clear_price_drift: true -> resets confirmed baseline to $0.2234.
+	router := gin.New()
+	od := router.Group("/api/od-hub")
+	od.Use(func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("role", common.RoleRootUser)
+		c.Next()
+	})
+	od.PUT("/models/:upstream_model", handleUpdateModel)
+
+	ackBody, _ := common.Marshal(map[string]any{"clear_price_drift": true})
+	w := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/od-hub/models/"+Kling45ModelID, bytes.NewReader(ackBody))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"success":true`)
+
+	// Subsequent probe at $0.2234 must show no drift.
+	res4, err := ProbePricing(context.Background(), db, Kling45ModelID, SnapshotSourceScheduled, true, client)
+	require.NoError(t, err)
+	assert.False(t, res4[0].HasDrift, "after confirming drift baseline, identical upstream price must not re-trigger drift")
+}
+
+func TestBuildOverviewStatsExcludesInProgressFromSuccessRate(t *testing.T) {
+	db := openODHubTestDB(t)
+	oldQuotaPerUnit := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = oldQuotaPerUnit })
+
+	cfg, err := GetOrCreateConfig(db)
+	require.NoError(t, err)
+	cfg.Enabled = true
+	cfg.APIKeys = "sk-amr-rate-test"
+	require.NoError(t, SaveConfig(db, cfg))
+
+	m, err := GetModelByUpstream(db, Kling45ModelID)
+	require.NoError(t, err)
+	m.Enabled = true
+	require.NoError(t, SaveModel(db, m))
+
+	syncRes, err := SyncManagedResources(db)
+	require.NoError(t, err)
+
+	now := common.GetTimestamp()
+	seedTasks := []model.Task{
+		{
+			TaskID: "task_rate_ok", ChannelId: syncRes.ManagedChannelID, Status: model.TaskStatusSuccess,
+			Quota: 500000, SubmitTime: now - 100, FinishTime: now - 50,
+			Properties:  model.Properties{OriginModelName: Kling45ModelID},
+			PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{BillingSpec: "1080p", OtherRatios: map[string]float64{"seconds": 5}}},
+		},
+		{
+			TaskID: "task_rate_fail", ChannelId: syncRes.ManagedChannelID, Status: model.TaskStatusFailure,
+			Quota: 0, SubmitTime: now - 90,
+			Properties:  model.Properties{OriginModelName: Kling45ModelID},
+			PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{BillingSpec: "1080p", OtherRatios: map[string]float64{"seconds": 5}}},
+		},
+		{
+			TaskID: "task_rate_prog_1", ChannelId: syncRes.ManagedChannelID, Status: model.TaskStatusInProgress,
+			Quota: 500000, SubmitTime: now - 20,
+			Properties:  model.Properties{OriginModelName: Kling45ModelID},
+			PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{BillingSpec: "1080p", OtherRatios: map[string]float64{"seconds": 5}}},
+		},
+		{
+			TaskID: "task_rate_prog_2", ChannelId: syncRes.ManagedChannelID, Status: model.TaskStatusQueued,
+			Quota: 500000, SubmitTime: now - 10,
+			Properties:  model.Properties{OriginModelName: Kling45ModelID},
+			PrivateData: model.TaskPrivateData{BillingContext: &model.TaskBillingContext{BillingSpec: "1080p", OtherRatios: map[string]float64{"seconds": 5}}},
+		},
+	}
+	for i := range seedTasks {
+		require.NoError(t, db.Create(&seedTasks[i]).Error)
+	}
+
+	stats, err := BuildOverviewStats(db, now-3600, now+60)
+	require.NoError(t, err)
+	assert.Equal(t, 4, stats.TotalTasks)
+	assert.Equal(t, 1, stats.SucceededTasks)
+	assert.Equal(t, 1, stats.FailedTasks)
+	assert.Equal(t, 2, stats.InProgressTasks)
+	assert.InDelta(t, 50.0, stats.SuccessRatePct, 1e-6, "in-progress tasks must not dilute terminal success rate")
+	require.Len(t, stats.Breakdown, 1)
+	assert.InDelta(t, 50.0, stats.Breakdown[0].SuccessRatePct, 1e-6)
 }

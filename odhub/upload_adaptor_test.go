@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -178,6 +179,136 @@ func TestUploadRejectsInvalidMIMEAndOversizedImageLocally(t *testing.T) {
 		assert.Equal(t, "image_too_large", taskErr.Code)
 		assert.False(t, upstreamHit)
 	})
+
+	t.Run("raw base64 PNG and JPEG accepted while non-image/oversized/ftp rejected", func(t *testing.T) {
+		rawPNG := base64.StdEncoding.EncodeToString(tinyValidPNG())
+		// Minimal valid JPEG SOI + APP0 header for http.DetectContentType("image/jpeg").
+		jpegHeader := []byte{0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 'J', 'F', 'I', 'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9}
+		rawJPEG := base64.StdEncoding.EncodeToString(jpegHeader)
+
+		prepared, taskErr := PrepareAndValidateImages([]InputImage{
+			{Source: rawPNG, Role: "first_frame"},
+			{Source: rawJPEG, Role: "last_frame"},
+		})
+		require.Nil(t, taskErr)
+		require.Len(t, prepared, 2)
+		assert.Equal(t, "image/png", prepared[0].ContentType)
+		assert.Equal(t, tinyValidPNG(), prepared[0].RawBytes)
+		assert.Equal(t, "image/jpeg", prepared[1].ContentType)
+		assert.Equal(t, jpegHeader, prepared[1].RawBytes)
+
+		// Raw base64 of plain text must be rejected by magic-byte MIME check.
+		rawText := base64.StdEncoding.EncodeToString([]byte("hello plain text not an image"))
+		_, taskErr = PrepareAndValidateImages([]InputImage{{Source: rawText, Role: "first_frame"}})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "unsupported_image_mime", taskErr.Code)
+
+		// Oversized raw base64 rejected before decode.
+		hugeRaw := strings.Repeat("A", (MaxUploadImageBytes+1024)*4/3)
+		_, taskErr = PrepareAndValidateImages([]InputImage{{Source: hugeRaw, Role: "first_frame"}})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "image_too_large", taskErr.Code)
+
+		// Non-http(s) URL schemes like ftp:// remain rejected locally.
+		_, taskErr = PrepareAndValidateImages([]InputImage{{Source: "ftp://example.com/a.png", Role: "first_frame"}})
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_image", taskErr.Code)
+	})
+}
+
+func TestBuildRequestBodyCachesUploadsPerKeyAndScopesCrossKeyIdempotency(t *testing.T) {
+	var initCount atomic.Int32
+	var putCount atomic.Int32
+	var commitCount atomic.Int32
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/media/uploads":
+			n := initCount.Add(1)
+			assetID := "ast_key1"
+			if n > 1 {
+				assetID = "ast_key2"
+			}
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"asset_id":"` + assetID + `","upload_url":"` + srv.URL + `/s3-put","upload_headers":{"Content-Type":"image/png"}}`))
+		case r.Method == http.MethodPut && r.URL.Path == "/s3-put":
+			putCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/commit"):
+			commitCount.Add(1)
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"status":"committed"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	bodyJSON := `{"model":"kling-4.5-preview","prompt":"retry test","duration":4,"resolution":"480p","images":["` + tinyValidPNGDataURI() + `"]}`
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", bytes.NewBufferString(bodyJSON))
+	c.Request.Header.Set("Content-Type", "application/json")
+
+	info1 := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeOpenDesign,
+			ChannelBaseUrl: srv.URL,
+			ApiKey:         "sk-amr-key-1",
+		},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_pub_retry"},
+	}
+	adaptor := &TaskAdaptor{}
+	adaptor.Init(info1)
+	require.Nil(t, adaptor.ValidateRequestAndSetAction(c, info1))
+
+	// Attempt 1 with key-1: uploads once and gets unmodified auto Idempotency-Key.
+	r1, err := adaptor.BuildRequestBody(c, info1)
+	require.NoError(t, err)
+	b1, _ := io.ReadAll(r1)
+	assert.Contains(t, string(b1), `"ast_key1"`)
+	req1, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/media/videos/tasks", nil)
+	require.NoError(t, adaptor.BuildRequestHeader(c, req1, info1))
+	assert.Equal(t, "task_pub_retry", req1.Header.Get("Idempotency-Key"))
+	assert.Equal(t, int32(1), initCount.Load())
+	assert.Equal(t, int32(1), putCount.Load())
+	assert.Equal(t, int32(1), commitCount.Load())
+
+	// Attempt 2 same-key retry: reuses cached asset without re-uploading, same Idempotency-Key.
+	r2, err := adaptor.BuildRequestBody(c, info1)
+	require.NoError(t, err)
+	b2, _ := io.ReadAll(r2)
+	assert.Contains(t, string(b2), `"ast_key1"`)
+	req2, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/media/videos/tasks", nil)
+	require.NoError(t, adaptor.BuildRequestHeader(c, req2, info1))
+	assert.Equal(t, "task_pub_retry", req2.Header.Get("Idempotency-Key"))
+	assert.Equal(t, int32(1), initCount.Load(), "same-key retry must reuse cached uploaded asset")
+
+	// Attempt 3 cross-key failover to key-2: uploads fresh asset bound to key-2 and scopes auto Idempotency-Key.
+	info2 := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType:    constant.ChannelTypeOpenDesign,
+			ChannelBaseUrl: srv.URL,
+			ApiKey:         "sk-amr-key-2",
+		},
+		TaskRelayInfo: &relaycommon.TaskRelayInfo{PublicTaskID: "task_pub_retry"},
+	}
+	adaptor.Init(info2)
+	r3, err := adaptor.BuildRequestBody(c, info2)
+	require.NoError(t, err)
+	b3, _ := io.ReadAll(r3)
+	assert.Contains(t, string(b3), `"ast_key2"`)
+	req3, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/media/videos/tasks", nil)
+	require.NoError(t, adaptor.BuildRequestHeader(c, req3, info2))
+	assert.Equal(t, "task_pub_retry-k1", req3.Header.Get("Idempotency-Key"))
+	assert.Equal(t, int32(2), initCount.Load())
+
+	// Explicit client Idempotency-Key header is always preserved unchanged.
+	c.Request.Header.Set("Idempotency-Key", "client-custom-idem-42")
+	req4, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/media/videos/tasks", nil)
+	require.NoError(t, adaptor.BuildRequestHeader(c, req4, info2))
+	assert.Equal(t, "client-custom-idem-42", req4.Header.Get("Idempotency-Key"))
 }
 
 func TestParseTaskResultAndConvertToOpenAIVideo(t *testing.T) {

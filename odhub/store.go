@@ -182,6 +182,7 @@ type ODHubModel struct {
 	MarkupMultiplier    float64 `json:"markup_multiplier" gorm:"not null"`
 	SitePricingJSON     string  `json:"-" gorm:"type:text;not null"`
 	UpstreamPricingJSON string  `json:"-" gorm:"type:text"`
+	BaselinePricingJSON string  `json:"-" gorm:"type:text"`
 	CapabilitiesJSON    string  `json:"-" gorm:"type:text"`
 	HasPriceDrift       bool    `json:"has_price_drift" gorm:"not null"`
 	PriceDriftSummary   string  `json:"-" gorm:"type:text"`
@@ -249,6 +250,26 @@ func (m *ODHubModel) SetUpstreamPricing(prices map[string]UpstreamSpecPrice) {
 		return
 	}
 	m.UpstreamPricingJSON = string(b)
+}
+
+func (m *ODHubModel) GetBaselinePricing() map[string]UpstreamSpecPrice {
+	out := make(map[string]UpstreamSpecPrice)
+	if strings.TrimSpace(m.BaselinePricingJSON) != "" {
+		_ = common.UnmarshalJsonStr(m.BaselinePricingJSON, &out)
+	}
+	return out
+}
+
+func (m *ODHubModel) SetBaselinePricing(prices map[string]UpstreamSpecPrice) {
+	if prices == nil {
+		prices = map[string]UpstreamSpecPrice{}
+	}
+	b, err := common.Marshal(prices)
+	if err != nil {
+		m.BaselinePricingJSON = "{}"
+		return
+	}
+	m.BaselinePricingJSON = string(b)
 }
 
 func (m *ODHubModel) GetPriceDrift() map[string]PriceDriftEntry {

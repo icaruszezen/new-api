@@ -46,6 +46,7 @@ func TestKling45NormalizeRequestValidationTable(t *testing.T) {
 		wantRatio      string
 		wantAction     string
 		wantWatermark  *bool
+		wantRoles      []string
 	}{
 		{
 			name:        "empty prompt rejected",
@@ -153,6 +154,45 @@ func TestKling45NormalizeRequestValidationTable(t *testing.T) {
 			wantAction:     constant.TaskActionTextGenerate,
 		},
 		{
+			name:           "openai size 1480x1080 maps to 1080p not 480p",
+			input:          &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Size: "1480x1080"},
+			wantDuration:   10,
+			wantResolution: "1080p",
+			wantRatio:      "4:3",
+			wantAction:     constant.TaskActionTextGenerate,
+		},
+		{
+			name:           "openai portrait size 1080x1920 maps to 1080p and 9:16",
+			input:          &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Size: "1080x1920"},
+			wantDuration:   10,
+			wantResolution: "1080p",
+			wantRatio:      "9:16",
+			wantAction:     constant.TaskActionTextGenerate,
+		},
+		{
+			name:           "openai portrait size 480x848 maps to 480p and 9:16",
+			input:          &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Size: "480x848"},
+			wantDuration:   10,
+			wantResolution: "480p",
+			wantRatio:      "9:16",
+			wantAction:     constant.TaskActionTextGenerate,
+		},
+		{
+			name:        "unsupported pixel size 1280x720 rejected",
+			input:       &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Size: "1280x720"},
+			wantErrCode: "invalid_resolution",
+		},
+		{
+			name:        "unsupported pixel size 2560x1440 rejected",
+			input:       &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Size: "2560x1440"},
+			wantErrCode: "invalid_resolution",
+		},
+		{
+			name:        "unrecognized size string rejected",
+			input:       &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Size: "invalid"},
+			wantErrCode: "invalid_resolution",
+		},
+		{
 			name:        "T2V with adaptive ratio rejected",
 			input:       &UnifiedInput{Model: Kling45ModelID, Prompt: "wave", Ratio: "adaptive"},
 			wantErrCode: "invalid_ratio",
@@ -171,16 +211,29 @@ func TestKling45NormalizeRequestValidationTable(t *testing.T) {
 			wantAction:     constant.TaskActionGenerate,
 		},
 		{
-			name: "standalone last_frame allowed",
+			name: "standalone last_frame rejected locally",
 			input: &UnifiedInput{
 				Model:  Kling45ModelID,
 				Prompt: "end on this frame",
 				Images: []InputImage{{Source: tinyValidPNGDataURI(), Role: "last_frame"}},
 			},
+			wantErrCode: "invalid_image_role",
+		},
+		{
+			name: "last_frame followed by untagged image assigns first_frame and orders canonically",
+			input: &UnifiedInput{
+				Model:  Kling45ModelID,
+				Prompt: "transition",
+				Images: []InputImage{
+					{Source: tinyValidPNGDataURI(), Role: "last_frame"},
+					{Source: tinyValidPNGDataURI()},
+				},
+			},
 			wantDuration:   10,
 			wantResolution: "1080p",
 			wantRatio:      "adaptive",
-			wantAction:     constant.TaskActionGenerate,
+			wantAction:     constant.TaskActionFirstTailGenerate,
+			wantRoles:      []string{"first_frame", "last_frame"},
 		},
 		{
 			name: "first and last frames produce FIRST_TAIL_GENERATE action",
@@ -272,6 +325,12 @@ func TestKling45NormalizeRequestValidationTable(t *testing.T) {
 				assert.Equal(t, *tc.wantWatermark, *norm.Watermark)
 			} else {
 				assert.Nil(t, norm.Watermark)
+			}
+			if len(tc.wantRoles) > 0 {
+				require.Len(t, norm.Images, len(tc.wantRoles))
+				for i, role := range tc.wantRoles {
+					assert.Equal(t, role, norm.Images[i].Role)
+				}
 			}
 		})
 	}
@@ -388,9 +447,9 @@ func TestTaskAdaptorThreeProtocolEntryPoints(t *testing.T) {
 		assert.NotEmpty(t, norm.Images[0].RawBytes)
 	})
 
-	t.Run("Kling wrapped /kling/v1/videos/image2video with image_tail and mode std", func(t *testing.T) {
+	t.Run("Kling wrapped /kling/v1/videos/image2video with image + image_tail and mode std", func(t *testing.T) {
 		// Mirrors middleware.KlingRequestConvert() output format.
-		body := `{"model":"kling-4.5","prompt":"reverse pan","metadata":{"model_name":"kling-4.5","prompt":"reverse pan","mode":"std","duration":"6","aspect_ratio":"16:9","image_tail":"` + tinyValidPNGDataURI() + `"}}`
+		body := `{"model":"kling-4.5","prompt":"reverse pan","metadata":{"model_name":"kling-4.5","prompt":"reverse pan","mode":"std","duration":"6","aspect_ratio":"16:9","image":"` + tinyValidPNGDataURI() + `","image_tail":"` + tinyValidPNGDataURI() + `"}}`
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", bytes.NewBufferString(body))
@@ -406,7 +465,26 @@ func TestTaskAdaptorThreeProtocolEntryPoints(t *testing.T) {
 		assert.Equal(t, "480p", norm.Resolution)
 		assert.Equal(t, 6, norm.Duration)
 		assert.Equal(t, "adaptive", norm.Ratio)
-		require.Len(t, norm.Images, 1)
-		assert.Equal(t, "last_frame", norm.Images[0].Role)
+		assert.Equal(t, constant.TaskActionFirstTailGenerate, norm.Action)
+		require.Len(t, norm.Images, 2)
+		assert.Equal(t, "first_frame", norm.Images[0].Role)
+		assert.Equal(t, "last_frame", norm.Images[1].Role)
+	})
+
+	t.Run("Kling wrapped standalone image_tail without image rejected locally", func(t *testing.T) {
+		body := `{"model":"kling-4.5","prompt":"tail only","metadata":{"model_name":"kling-4.5","prompt":"tail only","mode":"std","duration":"6","image_tail":"` + tinyValidPNGDataURI() + `"}}`
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations", bytes.NewBufferString(body))
+		c.Request.Header.Set("Content-Type", "application/json")
+
+		info := &relaycommon.RelayInfo{TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		adaptor := &TaskAdaptor{}
+		adaptor.Init(info)
+
+		taskErr := adaptor.ValidateRequestAndSetAction(c, info)
+		require.NotNil(t, taskErr)
+		assert.Equal(t, "invalid_image_role", taskErr.Code)
+		assert.Equal(t, http.StatusBadRequest, taskErr.StatusCode)
 	})
 }

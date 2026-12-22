@@ -168,11 +168,64 @@ func loadImageBytes(img InputImage) ([]byte, *dto.TaskError) {
 		return decoded, nil
 	}
 
+	if !strings.Contains(src, "://") && !strings.ContainsRune(src, ':') {
+		if decoded, taskErr := decodeRawBase64Image(src); taskErr == nil {
+			return decoded, nil
+		} else if taskErr.Code == "image_too_large" {
+			return nil, taskErr
+		}
+	}
+
 	return nil, service.TaskErrorWrapperLocal(
-		fmt.Errorf("unsupported image source format: expected multipart file, data URI, or http(s) URL"),
+		fmt.Errorf("unsupported image source format: expected multipart file, data URI, raw base64 JPEG/PNG, or http(s) URL"),
 		"invalid_image",
 		http.StatusBadRequest,
 	)
+}
+
+func decodeRawBase64Image(raw string) ([]byte, *dto.TaskError) {
+	// Reject absurdly long inputs before stripping whitespace to avoid memory amplification.
+	const maxRawBase64Chars = ((MaxUploadImageBytes + 3) * 4 / 3) + 1024*1024
+	if len(raw) > maxRawBase64Chars {
+		return nil, service.TaskErrorWrapperLocal(
+			fmt.Errorf("base64 image exceeds maximum size of %d bytes", MaxUploadImageBytes),
+			"image_too_large",
+			http.StatusBadRequest,
+		)
+	}
+	cleaned := strings.Map(func(r rune) rune {
+		switch r {
+		case ' ', '\t', '\r', '\n':
+			return -1
+		default:
+			return r
+		}
+	}, raw)
+	if len(cleaned) < 16 {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid base64 image"), "invalid_image", http.StatusBadRequest)
+	}
+	if base64.StdEncoding.DecodedLen(len(cleaned)) > MaxUploadImageBytes+3 {
+		return nil, service.TaskErrorWrapperLocal(
+			fmt.Errorf("base64 image exceeds maximum size of %d bytes", MaxUploadImageBytes),
+			"image_too_large",
+			http.StatusBadRequest,
+		)
+	}
+	decoded, err := base64.StdEncoding.DecodeString(cleaned)
+	if err != nil {
+		decoded, err = base64.RawStdEncoding.DecodeString(cleaned)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid base64 image data: %w", err), "invalid_image", http.StatusBadRequest)
+		}
+	}
+	if len(decoded) > MaxUploadImageBytes {
+		return nil, service.TaskErrorWrapperLocal(
+			fmt.Errorf("image exceeds maximum size of %d bytes", MaxUploadImageBytes),
+			"image_too_large",
+			http.StatusBadRequest,
+		)
+	}
+	return decoded, nil
 }
 
 func decodeDataURIImage(dataURI string) ([]byte, *dto.TaskError) {

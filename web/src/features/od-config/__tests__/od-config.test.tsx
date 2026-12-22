@@ -755,4 +755,69 @@ describe('ODConfigPage', () => {
       expect(screen.getAllByText('100.00%')).toHaveLength(2)
     })
   })
+
+  test('renders Resolutions from object capabilities format and filters Audio models on Models tab', async () => {
+    vi.spyOn(odApi, 'listODModels').mockResolvedValueOnce({
+      ...mockModelsData,
+      models: [
+        {
+          ...mockModelsData.models[0],
+          capabilities: {
+            ...mockModelsData.models[0].capabilities,
+            resolutions: { default: '1080p', values: ['1080p', '480p'] },
+          },
+        },
+        mockModelsData.models[1],
+        {
+          id: 3,
+          upstream_model: 'elevenlabs-tts-v3',
+          public_model: 'elevenlabs-tts-v3',
+          display_name: 'ElevenLabs TTS v3',
+          media_kind: 'audio',
+          adapter_supported: false,
+          enabled: false,
+          groups: ['default'],
+          billing_mode: 'markup',
+          markup_multiplier: 1.2,
+          site_pricing: {},
+          upstream_pricing: {},
+          capabilities: {},
+          has_price_drift: false,
+          price_drift: {},
+          last_price_probe_at: 0,
+          updated_at: 1734480000,
+        },
+      ],
+    })
+
+    renderWithQueryClient(<ODConfigPage />)
+    await waitFor(() => {
+      expect(screen.getByText('sk-amr-demo...1234')).toBeInTheDocument()
+    })
+
+    fireEvent.click(screen.getByRole('tab', { name: /Models & Groups/i }))
+
+    await waitFor(() => {
+      expect(screen.getByText('ElevenLabs TTS v3')).toBeInTheDocument()
+      expect(screen.getByText('Seedream 5.5')).toBeInTheDocument()
+    })
+
+    // Audio media-kind filter isolates audio models cleanly.
+    fireEvent.click(screen.getByRole('button', { name: /^Audio$/i }))
+    await waitFor(() => {
+      expect(screen.getByText('ElevenLabs TTS v3')).toBeInTheDocument()
+      expect(screen.queryByText('Seedream 5.5')).not.toBeInTheDocument()
+    })
+
+    // Switch to Video and open Configure drawer for kling-4.5-preview; object-shaped resolutions must render.
+    fireEvent.click(screen.getByRole('button', { name: /^Video$/i }))
+    const configureBtn = await screen.findByRole('button', {
+      name: /Configure/i,
+    })
+    fireEvent.click(configureBtn)
+
+    await waitFor(() => {
+      expect(screen.getByText(/1080p \/ 480p/)).toBeInTheDocument()
+    })
+  })
 })

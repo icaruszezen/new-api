@@ -98,15 +98,15 @@ describe('MonitorCard', () => {
     expect(screen.getByText('91.15%')).toBeInTheDocument()
   })
 
-  test('paints the success rate using the 98% normal / 0% abnormal colour thresholds', () => {
+  test('paints the success rate with emerald >=98%, continuous HSL in (0%,98%), and red at 0%', () => {
     const { rerender } = renderCard({ uptime: 0 })
     expect(screen.getByText('0.00%')).toHaveClass('text-red-600')
 
-    rerender(<MonitorCard monitor={monitor({ uptime: 0.1 })} slots={12} />)
-    expect(screen.getByText('0.10%')).toHaveClass('text-amber-600')
+    rerender(<MonitorCard monitor={monitor({ uptime: 49 })} slots={12} />)
+    expect(screen.getByText('49.00%')).toHaveStyle({ '--uptime-hue': '55' })
 
-    rerender(<MonitorCard monitor={monitor({ uptime: 97.99 })} slots={12} />)
-    expect(screen.getByText('97.99%')).toHaveClass('text-amber-600')
+    rerender(<MonitorCard monitor={monitor({ uptime: 97.9 })} slots={12} />)
+    expect(screen.getByText('97.90%')).toHaveStyle({ '--uptime-hue': '89.9' })
 
     rerender(<MonitorCard monitor={monitor({ uptime: 98 })} slots={12} />)
     expect(screen.getByText('98.00%')).toHaveClass('text-emerald-600')

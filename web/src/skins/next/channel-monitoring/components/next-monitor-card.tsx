@@ -21,7 +21,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { uptimeValueClass } from '@/features/channel-monitoring/lib/monitor-colors'
+import { uptimeDisplayStyle } from '@/features/channel-monitoring/lib/monitor-colors'
 import type {
   MonitorStatus,
   MonitorView,
@@ -115,6 +115,8 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
       ? props.monitor.cache_rate.toFixed(1)
       : null
 
+  const uptimeStyle = uptimeDisplayStyle(props.monitor.uptime)
+
   return (
     <article
       data-slot='next-monitor-card'
@@ -175,8 +177,9 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
             data-slot='monitor-success-rate'
             className={cn(
               'mt-1 text-[23px] leading-none font-bold tracking-tight tabular-nums',
-              uptimeValueClass(props.monitor.uptime)
+              uptimeStyle.className
             )}
+            style={uptimeStyle.style}
           >
             {props.monitor.uptime === null
               ? '--'

@@ -26,7 +26,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
-import { uptimeValueClass } from '../lib/monitor-colors'
+import { uptimeDisplayStyle } from '../lib/monitor-colors'
 import type { MonitorStatus, MonitorView } from '../types'
 import { BeatBar } from './beat-bar'
 
@@ -102,6 +102,8 @@ export function MonitorCard(props: MonitorCardProps) {
       ? props.monitor.cache_rate.toFixed(1)
       : null
 
+  const uptimeStyle = uptimeDisplayStyle(props.monitor.uptime)
+
   return (
     <Card className='rounded-2xl py-5'>
       <CardHeader className='px-5'>
@@ -169,8 +171,9 @@ export function MonitorCard(props: MonitorCardProps) {
           <span
             className={cn(
               'text-2xl font-semibold tabular-nums',
-              uptimeValueClass(props.monitor.uptime)
+              uptimeStyle.className
             )}
+            style={uptimeStyle.style}
           >
             {props.monitor.uptime == null
               ? '--'

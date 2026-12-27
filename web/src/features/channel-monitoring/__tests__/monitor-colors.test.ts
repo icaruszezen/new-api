@@ -20,38 +20,48 @@ import { describe, expect, test } from 'vitest'
 
 import {
   BEAT_HEIGHT_PCT,
-  HEALTH_SCORE_COLORS,
+  MONITOR_STATUS_COLORS,
   beatBarColor,
   beatHeightPct,
   beatWindowSuccessRate,
   buildAlignedBeatSlots,
+  degradedGradientColor,
+  degradedRateHue,
   formatBeatTimeRange,
-  scoreToBand,
-  uptimeValueClass,
+  uptimeDisplayStyle,
 } from '../lib/monitor-colors'
 import { BEAT_STATUS_DOWN, BEAT_STATUS_SLOW, BEAT_STATUS_UP } from '../types'
 
 describe('monitor colors', () => {
-  test('aligns card uptime text colour with the 98% normal and 0% abnormal boundaries', () => {
-    expect(uptimeValueClass(100)).toContain('text-emerald-600')
-    expect(uptimeValueClass(98)).toContain('text-emerald-600')
-    expect(uptimeValueClass(97.99)).toContain('text-amber-600')
-    expect(uptimeValueClass(50)).toContain('text-amber-600')
-    expect(uptimeValueClass(0.01)).toContain('text-amber-600')
-    expect(uptimeValueClass(0)).toContain('text-red-600')
-    expect(uptimeValueClass(null)).toBe('text-muted-foreground')
+  test('maps [0, 98] onto a continuous red -> yellow -> yellow-green hue arc', () => {
+    expect(degradedRateHue(0)).toBe(0)
+    expect(degradedRateHue(49)).toBe(55)
+    expect(degradedRateHue(98)).toBe(90)
+    expect(degradedRateHue(97.9)).toBe(89.9)
+    expect(degradedRateHue(10)).toBe(11.2)
   })
 
-  test('maps window success rate onto calibrated bands aligned with 98% and 0% boundaries', () => {
-    expect(scoreToBand(100)).toBe('score10')
-    expect(scoreToBand(98)).toBe('score9')
-    expect(scoreToBand(97.9)).toBe('score8')
-    expect(scoreToBand(80)).toBe('score7')
-    expect(scoreToBand(50)).toBe('score5')
-    expect(scoreToBand(10)).toBe('score2')
-    expect(scoreToBand(0.1)).toBe('score1')
-    expect(scoreToBand(0)).toBe('score0')
-    expect(scoreToBand(null)).toBe('unknown')
+  test('styles card uptime with emerald >=98%, continuous HSL in (0%,98%), red at 0%, and muted on null', () => {
+    expect(uptimeDisplayStyle(100)).toEqual({
+      className: 'text-emerald-600 dark:text-emerald-400',
+    })
+    expect(uptimeDisplayStyle(98)).toEqual({
+      className: 'text-emerald-600 dark:text-emerald-400',
+    })
+
+    const mid = uptimeDisplayStyle(49)
+    expect(mid.className).toContain('--uptime-hue')
+    expect(mid.style).toEqual({ '--uptime-hue': '55' })
+
+    const nearThreshold = uptimeDisplayStyle(97.9)
+    expect(nearThreshold.style).toEqual({ '--uptime-hue': '89.9' })
+
+    expect(uptimeDisplayStyle(0)).toEqual({
+      className: 'text-red-600 dark:text-rose-400',
+    })
+    expect(uptimeDisplayStyle(null)).toEqual({
+      className: 'text-muted-foreground',
+    })
   })
 
   test('uses explicit success_rate and avoids fabricating 100% for degraded beats', () => {
@@ -74,41 +84,29 @@ describe('monitor colors', () => {
     expect(beatHeightPct(undefined)).toBe(BEAT_HEIGHT_PCT.empty)
   })
 
-  test('paints normal, degraded, and abnormal windows with distinct calibrated colours', () => {
+  test('paints >=98% green, (0%,98%) continuous HSL gradient, 0% red, and missing gray', () => {
     expect(
-      beatBarColor({
-        ts: 1,
-        status: BEAT_STATUS_UP,
-        success_rate: 98,
-      })
-    ).toBe(HEALTH_SCORE_COLORS.score9)
+      beatBarColor({ ts: 1, status: BEAT_STATUS_UP, success_rate: 100 })
+    ).toBe(MONITOR_STATUS_COLORS.normalFull)
     expect(
-      beatBarColor({
-        ts: 1,
-        status: BEAT_STATUS_SLOW,
-        success_rate: 97.9,
-      })
-    ).toBe(HEALTH_SCORE_COLORS.score8)
+      beatBarColor({ ts: 1, status: BEAT_STATUS_UP, success_rate: 98 })
+    ).toBe(MONITOR_STATUS_COLORS.normal)
     expect(
-      beatBarColor({
-        ts: 1,
-        status: BEAT_STATUS_SLOW,
-        success_rate: 10,
-      })
-    ).toBe(HEALTH_SCORE_COLORS.score2)
+      beatBarColor({ ts: 1, status: BEAT_STATUS_SLOW, success_rate: 97.9 })
+    ).toBe(degradedGradientColor(97.9))
     expect(
-      beatBarColor({
-        ts: 1,
-        status: BEAT_STATUS_SLOW,
-      })
-    ).toBe(HEALTH_SCORE_COLORS.score6)
+      beatBarColor({ ts: 1, status: BEAT_STATUS_SLOW, success_rate: 49 })
+    ).toBe('hsl(55 84% 52%)')
     expect(
-      beatBarColor({
-        ts: 1,
-        status: BEAT_STATUS_DOWN,
-        success_rate: 0,
-      })
-    ).toBe(HEALTH_SCORE_COLORS.score0)
+      beatBarColor({ ts: 1, status: BEAT_STATUS_SLOW, success_rate: 10 })
+    ).toBe('hsl(11.2 84% 52%)')
+    expect(beatBarColor({ ts: 1, status: BEAT_STATUS_SLOW })).toBe(
+      'hsl(55 84% 52%)'
+    )
+    expect(
+      beatBarColor({ ts: 1, status: BEAT_STATUS_DOWN, success_rate: 0 })
+    ).toBe(MONITOR_STATUS_COLORS.abnormal)
+    expect(beatBarColor(undefined)).toBe(MONITOR_STATUS_COLORS.unknown)
   })
 
   test('aligns 5-minute slots chronologically and preserves interior gaps', () => {

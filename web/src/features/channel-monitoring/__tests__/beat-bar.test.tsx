@@ -109,7 +109,7 @@ describe('BeatBar', () => {
           beat(10, BEAT_STATUS_UP, 100),
           beat(15, BEAT_STATUS_UP, 98),
           beat(20, BEAT_STATUS_SLOW, 97.9),
-          beat(25, BEAT_STATUS_SLOW, 10),
+          beat(25, BEAT_STATUS_SLOW, 49),
           beat(30, BEAT_STATUS_DOWN, 0),
         ]}
         slots={5}
@@ -124,10 +124,10 @@ describe('BeatBar', () => {
       backgroundColor: 'rgb(34, 197, 94)',
     })
     expect(slotTrigger(rendered[2])).toHaveStyle({
-      backgroundColor: 'rgb(250, 204, 21)',
+      backgroundColor: 'hsl(89.9 84% 52%)',
     })
     expect(slotTrigger(rendered[3])).toHaveStyle({
-      backgroundColor: 'rgb(234, 88, 12)',
+      backgroundColor: 'hsl(55 84% 52%)',
     })
     expect(slotTrigger(rendered[4])).toHaveStyle({
       backgroundColor: 'rgb(239, 67, 67)',

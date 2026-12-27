@@ -58,35 +58,32 @@ const SAMPLE_MONITORS: MonitorView[] = [
   {
     id: 'm1',
     name: 'gpt pool',
-    model: 'gpt-6.1-sol',
     icon: 'OpenAI',
     status: 'up',
     avg_ttft_ms: 2000,
-    ping_ms: 20,
     uptime: 99.5,
-    beats: [{ ts: 1_700_000_000, status: BEAT_STATUS_UP, ttft_ms: 2000 }],
+    cache_rate: 84.2,
+    beats: [{ ts: 1_700_000_100, status: BEAT_STATUS_UP, success_rate: 100 }],
   },
   {
     id: 'm2',
     name: 'kiro channel',
-    model: 'claude-sonnet-4',
     icon: 'Claude.Color',
     status: 'down',
     avg_ttft_ms: 0,
-    ping_ms: 132,
     uptime: 65.08,
-    beats: [{ ts: 1_700_000_000, status: BEAT_STATUS_DOWN, ttft_ms: 0 }],
+    cache_rate: 76.5,
+    beats: [{ ts: 1_700_000_100, status: BEAT_STATUS_DOWN, success_rate: 0 }],
   },
   {
     id: 'm3',
     name: 'grok heavy',
-    model: 'grok-4.6',
     icon: 'Grok',
     status: 'degraded',
     avg_ttft_ms: 4000,
-    ping_ms: 12,
     uptime: 94.0,
-    beats: [{ ts: 1_700_000_000, status: BEAT_STATUS_UP, ttft_ms: 4000 }],
+    cache_rate: null,
+    beats: [{ ts: 1_700_000_100, status: BEAT_STATUS_UP, success_rate: 100 }],
   },
 ]
 
@@ -96,8 +93,10 @@ function mockLoadedState(overrides: Record<string, unknown> = {}) {
   statusMocks.useMonitoringStatus.mockReturnValue({
     data: {
       enabled: true,
-      sample_window_seconds: 20,
-      beat_limit: 60,
+      show_cache_rate: false,
+      sample_window_seconds: 300,
+      beat_limit: 12,
+      window_start_ts: 1_700_000_100,
       monitors: SAMPLE_MONITORS,
     },
     isLoading: false,
@@ -248,8 +247,9 @@ describe('NextChannelMonitoring page', () => {
     statusMocks.useMonitoringStatus.mockReturnValue({
       data: {
         enabled: false,
-        sample_window_seconds: 20,
-        beat_limit: 60,
+        show_cache_rate: false,
+        sample_window_seconds: 300,
+        beat_limit: 12,
         monitors: [],
       },
       isLoading: false,
@@ -267,8 +267,9 @@ describe('NextChannelMonitoring page', () => {
     statusMocks.useMonitoringStatus.mockReturnValue({
       data: {
         enabled: true,
-        sample_window_seconds: 20,
-        beat_limit: 60,
+        show_cache_rate: false,
+        sample_window_seconds: 300,
+        beat_limit: 12,
         monitors: [],
       },
       isLoading: false,

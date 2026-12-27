@@ -17,6 +17,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
+import dayjs from 'dayjs'
+
+import { DEFAULT_SAMPLE_WINDOW_SECONDS } from '../constants'
 import {
   BEAT_STATUS_DOWN,
   BEAT_STATUS_SLOW,
@@ -66,6 +69,12 @@ export const BEAT_HEIGHT_PCT = {
   empty: 15,
 } as const
 
+export type AlignedBeatSlot = {
+  id: string
+  slotTs?: number
+  beat?: Beat
+}
+
 export function hslForPct(pct: number | null | undefined): string | undefined {
   if (pct === null || pct === undefined || Number.isNaN(pct)) return undefined
   const clamped = Math.max(0, Math.min(100, pct))
@@ -83,9 +92,11 @@ export function scoreToBand(
 }
 
 export function beatWindowSuccessRate(beat: Beat): number | null {
-  const total = beat.request_total ?? 0
-  if (total > 0) {
-    return (((beat.request_up ?? 0) + (beat.request_slow ?? 0)) / total) * 100
+  if (
+    typeof beat.success_rate === 'number' &&
+    Number.isFinite(beat.success_rate)
+  ) {
+    return beat.success_rate
   }
   if (beat.status === BEAT_STATUS_UP || beat.status === BEAT_STATUS_SLOW) {
     return 100
@@ -106,4 +117,60 @@ export function beatHeightPct(status: number | undefined): number {
 export function beatBarColor(beat?: Beat): string {
   if (!beat) return HEALTH_SCORE_COLORS.unknown
   return HEALTH_SCORE_COLORS[scoreToBand(beatWindowSuccessRate(beat))]
+}
+
+/**
+ * Aligns beats onto a continuous chronological grid when `windowStartTs` is provided
+ * (leaving empty 5-minute windows as gray gaps in their true time positions),
+ * or falls back to left-padding for fixtures without a server window anchor.
+ */
+export function buildAlignedBeatSlots(
+  beats: readonly Beat[],
+  slots: number,
+  windowStartTs?: number,
+  windowSeconds = DEFAULT_SAMPLE_WINDOW_SECONDS
+): AlignedBeatSlot[] {
+  const safeSlots = Math.max(0, slots)
+  if (safeSlots === 0) return []
+
+  if (
+    typeof windowStartTs === 'number' &&
+    windowStartTs > 0 &&
+    windowSeconds > 0
+  ) {
+    const byTs = new Map<number, Beat>()
+    for (const beat of beats) {
+      byTs.set(beat.ts, beat)
+    }
+    return Array.from({ length: safeSlots }, (_, idx) => {
+      const slotTs = windowStartTs + idx * windowSeconds
+      return {
+        id: `slot-${slotTs}`,
+        slotTs,
+        beat: byTs.get(slotTs),
+      }
+    })
+  }
+
+  const visible = beats.slice(-safeSlots)
+  const gapCount = Math.max(0, safeSlots - visible.length)
+  return [
+    ...Array.from({ length: gapCount }, (_, offset) => ({
+      id: `gap-${gapCount - offset}`,
+    })),
+    ...visible.map((beat) => ({
+      id: `beat-${beat.ts}`,
+      slotTs: beat.ts,
+      beat,
+    })),
+  ]
+}
+
+export function formatBeatTimeRange(
+  ts: number,
+  windowSeconds = DEFAULT_SAMPLE_WINDOW_SECONDS
+): string {
+  if (!ts || ts <= 0) return ''
+  const step = windowSeconds > 0 ? windowSeconds : DEFAULT_SAMPLE_WINDOW_SECONDS
+  return `${dayjs.unix(ts).format('HH:mm')}–${dayjs.unix(ts + step).format('HH:mm')}`
 }

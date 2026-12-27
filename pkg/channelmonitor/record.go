@@ -17,29 +17,41 @@ type beatKey struct {
 	bucketTs  int64
 }
 
-// hotBeat 同时保存窗口代表样本和该窗计入的全部请求计数。
+// hotBeat 同时保存窗口代表样本、该窗计入的全部请求计数以及双轨缓存 token 累计。
 //
-// 代表样本规则：成功优先于失败，多个成功取首字最快的一次，只决定趋势条高度。
+// 代表样本规则：成功优先于失败，多个成功取首字最快的一次。
 // 计数规则：每次计入的请求都累加，失败不会被同窗成功盖掉。
 type hotBeat struct {
-	mu        sync.Mutex
-	filled    bool
-	sample    Sample
-	upCount   int64
-	slowCount int64
-	downCount int64
-	ttftSumMs int64
-	ttftCount int64
+	mu                    sync.Mutex
+	filled                bool
+	sample                Sample
+	upCount               int64
+	slowCount             int64
+	downCount             int64
+	ttftSumMs             int64
+	ttftCount             int64
+	cacheInputTokens      int64
+	cacheHitTokens        int64
+	cachedOnlyInputTokens int64
+	cachedOnlyHitTokens   int64
+	firstSampleTs         int64
+	lastSampleTs          int64
 }
 
 // beatSnapshot 是 flush 取出的完整窗口状态，restore 时必须整份回写以免丢计数。
 type beatSnapshot struct {
-	sample    Sample
-	upCount   int64
-	slowCount int64
-	downCount int64
-	ttftSumMs int64
-	ttftCount int64
+	sample                Sample
+	upCount               int64
+	slowCount             int64
+	downCount             int64
+	ttftSumMs             int64
+	ttftCount             int64
+	cacheInputTokens      int64
+	cacheHitTokens        int64
+	cachedOnlyInputTokens int64
+	cachedOnlyHitTokens   int64
+	firstSampleTs         int64
+	lastSampleTs          int64
 }
 
 func (s beatSnapshot) total() int64 {
@@ -47,22 +59,29 @@ func (s beatSnapshot) total() int64 {
 }
 
 func (s beatSnapshot) view(bucketTs int64) BeatView {
-	return BeatView{
-		Ts:           bucketTs,
-		Status:       s.sample.Status,
-		TtftMs:       s.sample.TtftMs,
-		RequestTotal: s.total(),
-		RequestUp:    s.upCount,
-		RequestSlow:  s.slowCount,
-		RequestDown:  s.downCount,
-		TtftSumMs:    s.ttftSumMs,
-		TtftCount:    s.ttftCount,
+	beat := BeatView{
+		Ts:                    bucketTs,
+		Status:                s.sample.Status,
+		TtftMs:                s.sample.TtftMs,
+		RequestTotal:          s.total(),
+		RequestUp:             s.upCount,
+		RequestSlow:           s.slowCount,
+		RequestDown:           s.downCount,
+		TtftSumMs:             s.ttftSumMs,
+		TtftCount:             s.ttftCount,
+		CacheInputTokens:      s.cacheInputTokens,
+		CacheHitTokens:        s.cacheHitTokens,
+		CachedOnlyInputTokens: s.cachedOnlyInputTokens,
+		CachedOnlyHitTokens:   s.cachedOnlyHitTokens,
 	}
+	beat.Status = resolveBeatStatus(beat)
+	beat.SuccessRate = beatSuccessRatePtr(beat)
+	return beat
 }
 
-// RecordRelaySample 在请求结束时采集监控样本。
+// RecordRelaySample 在请求结束时采集监控样本（按分组覆盖全部模型）。
 // 只统计流式请求；系统探测走 RecordProbeResult，这里显式排除以避免重复计数。
-func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
+func RecordRelaySample(info *relaycommon.RelayInfo, success bool, cacheStats *CacheStats) {
 	if info == nil || !info.IsStream || info.IsChannelTest {
 		return
 	}
@@ -80,7 +99,7 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
 			if attempt.Succeeded || attempt.Group == info.UsingGroup || !attempt.HasCountableFailure {
 				continue
 			}
-			if failedMonitor, ok := Lookup(attempt.Group, info.OriginModelName); ok {
+			for _, failedMonitor := range LookupByGroup(attempt.Group) {
 				Record(Sample{
 					MonitorId: failedMonitor.Id,
 					Status:    model.ChannelMonitorStatusDown,
@@ -90,19 +109,27 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
 			}
 		}
 
-		monitor, ok := Lookup(info.UsingGroup, info.OriginModelName)
-		if !ok {
+		monitors := LookupByGroup(info.UsingGroup)
+		if len(monitors) == 0 {
 			return
 		}
 		ttftMs, hasTtft := info.AttemptTtftMs()
-		Record(Sample{
-			MonitorId: monitor.Id,
-			Status:    resolveStatus(true, hasTtft, ttftMs),
-			TtftMs:    ttftMs,
-			HasTtft:   hasTtft,
-			ChannelId: info.GetChannelID(),
-			Source:    model.ChannelMonitorSourceUser,
-		})
+		status := resolveStatus(true, hasTtft, ttftMs)
+		cacheInput, cacheHit, cachedOnlyInput, cachedOnlyHit := normalizeCacheTracks(cacheStats)
+		for _, monitor := range monitors {
+			Record(Sample{
+				MonitorId:             monitor.Id,
+				Status:                status,
+				TtftMs:                ttftMs,
+				HasTtft:               hasTtft,
+				ChannelId:             info.GetChannelID(),
+				Source:                model.ChannelMonitorSourceUser,
+				CacheInputTokens:      cacheInput,
+				CacheHitTokens:        cacheHit,
+				CachedOnlyInputTokens: cachedOnlyInput,
+				CachedOnlyHitTokens:   cachedOnlyHit,
+			})
+		}
 		return
 	}
 
@@ -111,7 +138,7 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
 			if attempt.Succeeded || !attempt.HasCountableFailure {
 				continue
 			}
-			if monitor, ok := Lookup(attempt.Group, info.OriginModelName); ok {
+			for _, monitor := range LookupByGroup(attempt.Group) {
 				Record(Sample{
 					MonitorId: monitor.Id,
 					Status:    model.ChannelMonitorStatusDown,
@@ -126,23 +153,46 @@ func RecordRelaySample(info *relaycommon.RelayInfo, success bool) {
 	if shouldIgnoreMonitorError(info.LastError) {
 		return
 	}
-	monitor, ok := Lookup(info.UsingGroup, info.OriginModelName)
-	if !ok {
+	monitors := LookupByGroup(info.UsingGroup)
+	if len(monitors) == 0 {
 		return
 	}
 
 	ttftMs, hasTtft := info.AttemptTtftMs()
-	Record(Sample{
-		MonitorId: monitor.Id,
-		Status:    resolveStatus(false, hasTtft, ttftMs),
-		TtftMs:    ttftMs,
-		HasTtft:   hasTtft,
-		ChannelId: info.GetChannelID(),
-		Source:    model.ChannelMonitorSourceUser,
-	})
+	status := resolveStatus(false, hasTtft, ttftMs)
+	for _, monitor := range monitors {
+		Record(Sample{
+			MonitorId: monitor.Id,
+			Status:    status,
+			TtftMs:    ttftMs,
+			HasTtft:   hasTtft,
+			ChannelId: info.GetChannelID(),
+			Source:    model.ChannelMonitorSourceUser,
+		})
+	}
 }
 
-// RecordProbeResult 记录一次系统主动探测的结果。
+// normalizeCacheTracks 把单次成功流式请求的归一化 token 拆成全量与仅有缓存两套轨道。
+func normalizeCacheTracks(stats *CacheStats) (input int64, hit int64, cachedOnlyInput int64, cachedOnlyHit int64) {
+	if stats == nil || stats.InputTokens <= 0 {
+		return 0, 0, 0, 0
+	}
+	hit = stats.CacheTokens
+	if hit < 0 {
+		hit = 0
+	}
+	if hit > stats.InputTokens {
+		hit = stats.InputTokens
+	}
+	input = stats.InputTokens
+	if hit > 0 {
+		cachedOnlyInput = input
+		cachedOnlyHit = hit
+	}
+	return input, hit, cachedOnlyInput, cachedOnlyHit
+}
+
+// RecordProbeResult 记录一次系统主动探测的结果。系统探测不计入缓存率。
 func RecordProbeResult(monitorId string, success bool, ttftMs int, channelId int) {
 	if monitorId == "" {
 		return
@@ -171,22 +221,41 @@ func Record(sample Sample) {
 		return
 	}
 
+	ts := sample.Timestamp
+	if ts <= 0 {
+		ts = time.Now().Unix()
+		sample.Timestamp = ts
+	}
 	key := beatKey{
 		monitorId: sample.MonitorId,
-		bucketTs:  bucketStart(time.Now().Unix(), int64(setting.SampleWindowSeconds)),
+		bucketTs:  bucketStart(ts, int64(setting.SampleWindowSeconds)),
 	}
 	actual, _ := hotBeats.LoadOrStore(key, &hotBeat{})
 	actual.(*hotBeat).offer(sample)
 }
 
-// HasActivitySince 报告该监控是否还有未刷盘的热桶。
-// 采样窗口可以长于探测间隔，所以只要内存里有当选样本，就视为仍有流量，
-// 不能只拿已落库的 LastBeatTs 判断空闲。
-func HasActivitySince(monitorId string, sinceTs int64) bool {
+// HasActivityInBucket 报告指定监控在指定 5 分钟采样桶内是否已有未刷盘样本。
+func HasActivityInBucket(monitorId string, bucketTs int64) bool {
 	if monitorId == "" {
 		return false
 	}
-	found := false
+	value, ok := hotBeats.Load(beatKey{monitorId: monitorId, bucketTs: bucketTs})
+	if !ok {
+		return false
+	}
+	beat := value.(*hotBeat)
+	beat.mu.Lock()
+	filled := beat.filled
+	beat.mu.Unlock()
+	return filled
+}
+
+// LatestHotSampleTs 返回该监控内存中所有未刷盘热桶里最近一次样本的时间戳。
+func LatestHotSampleTs(monitorId string) int64 {
+	if monitorId == "" {
+		return 0
+	}
+	var latest int64
 	hotBeats.Range(func(key, value any) bool {
 		k := key.(beatKey)
 		if k.monitorId != monitorId {
@@ -194,17 +263,44 @@ func HasActivitySince(monitorId string, sinceTs int64) bool {
 		}
 		beat := value.(*hotBeat)
 		beat.mu.Lock()
-		filled := beat.filled
+		if beat.filled {
+			ts := beat.lastSampleTs
+			if ts < k.bucketTs {
+				ts = k.bucketTs
+			}
+			if ts > latest {
+				latest = ts
+			}
+		}
 		beat.mu.Unlock()
-		if !filled {
+		return true
+	})
+	return latest
+}
+
+// HasActivitySince 报告该监控在 sinceTs 之后是否有未刷盘热桶活跃。
+func HasActivitySince(monitorId string, sinceTs int64) bool {
+	return LatestHotSampleTs(monitorId) >= sinceTs && LatestHotSampleTs(monitorId) > 0
+}
+
+// clearHotCacheStats 仅清空内存中指定监控的缓存率计数，保留可用性与首字统计。
+func clearHotCacheStats(monitorId string) {
+	if monitorId == "" {
+		return
+	}
+	hotBeats.Range(func(key, value any) bool {
+		if key.(beatKey).monitorId != monitorId {
 			return true
 		}
-		// 窗口起点可能早于 sinceTs（采样窗口长于探测间隔），只要热桶里还有样本就算活跃。
-		_ = sinceTs
-		found = true
-		return false
+		beat := value.(*hotBeat)
+		beat.mu.Lock()
+		beat.cacheInputTokens = 0
+		beat.cacheHitTokens = 0
+		beat.cachedOnlyInputTokens = 0
+		beat.cachedOnlyHitTokens = 0
+		beat.mu.Unlock()
+		return true
 	})
-	return found
 }
 
 func (b *hotBeat) offer(sample Sample) {
@@ -222,6 +318,22 @@ func (b *hotBeat) offer(sample Sample) {
 		b.ttftSumMs += int64(sample.TtftMs)
 		b.ttftCount++
 	}
+	if sample.CacheInputTokens > 0 {
+		b.cacheInputTokens += sample.CacheInputTokens
+		b.cacheHitTokens += sample.CacheHitTokens
+	}
+	if sample.CachedOnlyInputTokens > 0 {
+		b.cachedOnlyInputTokens += sample.CachedOnlyInputTokens
+		b.cachedOnlyHitTokens += sample.CachedOnlyHitTokens
+	}
+	if sample.Timestamp > 0 {
+		if b.firstSampleTs == 0 || sample.Timestamp < b.firstSampleTs {
+			b.firstSampleTs = sample.Timestamp
+		}
+		if sample.Timestamp > b.lastSampleTs {
+			b.lastSampleTs = sample.Timestamp
+		}
+	}
 	if !b.filled || preferSample(sample, b.sample) {
 		b.sample = sample
 		b.filled = true
@@ -235,12 +347,18 @@ func (b *hotBeat) take() (beatSnapshot, bool) {
 		return beatSnapshot{}, false
 	}
 	snap := beatSnapshot{
-		sample:    b.sample,
-		upCount:   b.upCount,
-		slowCount: b.slowCount,
-		downCount: b.downCount,
-		ttftSumMs: b.ttftSumMs,
-		ttftCount: b.ttftCount,
+		sample:                b.sample,
+		upCount:               b.upCount,
+		slowCount:             b.slowCount,
+		downCount:             b.downCount,
+		ttftSumMs:             b.ttftSumMs,
+		ttftCount:             b.ttftCount,
+		cacheInputTokens:      b.cacheInputTokens,
+		cacheHitTokens:        b.cacheHitTokens,
+		cachedOnlyInputTokens: b.cachedOnlyInputTokens,
+		cachedOnlyHitTokens:   b.cachedOnlyHitTokens,
+		firstSampleTs:         b.firstSampleTs,
+		lastSampleTs:          b.lastSampleTs,
 	}
 	b.filled = false
 	b.sample = Sample{}
@@ -249,6 +367,12 @@ func (b *hotBeat) take() (beatSnapshot, bool) {
 	b.downCount = 0
 	b.ttftSumMs = 0
 	b.ttftCount = 0
+	b.cacheInputTokens = 0
+	b.cacheHitTokens = 0
+	b.cachedOnlyInputTokens = 0
+	b.cachedOnlyHitTokens = 0
+	b.firstSampleTs = 0
+	b.lastSampleTs = 0
 	return snap, true
 }
 
@@ -264,6 +388,12 @@ func (b *hotBeat) restore(snap beatSnapshot) {
 		b.downCount = snap.downCount
 		b.ttftSumMs = snap.ttftSumMs
 		b.ttftCount = snap.ttftCount
+		b.cacheInputTokens = snap.cacheInputTokens
+		b.cacheHitTokens = snap.cacheHitTokens
+		b.cachedOnlyInputTokens = snap.cachedOnlyInputTokens
+		b.cachedOnlyHitTokens = snap.cachedOnlyHitTokens
+		b.firstSampleTs = snap.firstSampleTs
+		b.lastSampleTs = snap.lastSampleTs
 		return
 	}
 	b.upCount += snap.upCount
@@ -271,6 +401,16 @@ func (b *hotBeat) restore(snap beatSnapshot) {
 	b.downCount += snap.downCount
 	b.ttftSumMs += snap.ttftSumMs
 	b.ttftCount += snap.ttftCount
+	b.cacheInputTokens += snap.cacheInputTokens
+	b.cacheHitTokens += snap.cacheHitTokens
+	b.cachedOnlyInputTokens += snap.cachedOnlyInputTokens
+	b.cachedOnlyHitTokens += snap.cachedOnlyHitTokens
+	if snap.firstSampleTs > 0 && (b.firstSampleTs == 0 || snap.firstSampleTs < b.firstSampleTs) {
+		b.firstSampleTs = snap.firstSampleTs
+	}
+	if snap.lastSampleTs > b.lastSampleTs {
+		b.lastSampleTs = snap.lastSampleTs
+	}
 }
 
 func (b *hotBeat) view(bucketTs int64) (BeatView, bool) {
@@ -280,12 +420,16 @@ func (b *hotBeat) view(bucketTs int64) (BeatView, bool) {
 		return BeatView{}, false
 	}
 	return beatSnapshot{
-		sample:    b.sample,
-		upCount:   b.upCount,
-		slowCount: b.slowCount,
-		downCount: b.downCount,
-		ttftSumMs: b.ttftSumMs,
-		ttftCount: b.ttftCount,
+		sample:                b.sample,
+		upCount:               b.upCount,
+		slowCount:             b.slowCount,
+		downCount:             b.downCount,
+		ttftSumMs:             b.ttftSumMs,
+		ttftCount:             b.ttftCount,
+		cacheInputTokens:      b.cacheInputTokens,
+		cacheHitTokens:        b.cacheHitTokens,
+		cachedOnlyInputTokens: b.cachedOnlyInputTokens,
+		cachedOnlyHitTokens:   b.cachedOnlyHitTokens,
 	}.view(bucketTs), true
 }
 
@@ -305,7 +449,7 @@ func preferSample(candidate Sample, current Sample) bool {
 	return candidate.TtftMs < current.TtftMs
 }
 
-// resolveStatus 把请求结果映射到状态条高度：失败为矮红，首字超过慢阈值为黄，其余为绿。
+// resolveStatus 把单次请求结果映射为状态：失败为 down，首字超过慢阈值为 slow，其余为 up。
 func resolveStatus(success bool, hasTtft bool, ttftMs int) int {
 	if !success {
 		return model.ChannelMonitorStatusDown

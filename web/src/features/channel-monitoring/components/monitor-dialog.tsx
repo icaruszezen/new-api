@@ -41,26 +41,49 @@ import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { getGroupModels } from '../api'
 import {
+  CACHE_RATE_PERIOD_PRESETS,
+  CACHE_RATE_SCOPE_ALL,
+  CACHE_RATE_SCOPE_PERIOD,
+  DEFAULT_CACHE_RATE_PERIOD_HOURS,
+  DEFAULT_MAX_CACHE_RATE_PERIOD_HOURS,
+  MAX_CACHE_RATE_OFFSET,
   MAX_MONITOR_NAME_LENGTH,
+  MIN_CACHE_RATE_OFFSET,
+  MIN_CACHE_RATE_PERIOD_HOURS,
   UPTIME_SCOPE_ALL,
   UPTIME_SCOPE_RECENT,
-  monitorPairKey,
+  normalizeCacheRatePeriodHours,
+  normalizeCacheRateScope,
   normalizeUptimeScope,
 } from '../constants'
 import type { ChannelMonitor } from '../types'
 
 const MONITOR_FORM_ID = 'channel-monitor-form'
 
-const monitorFormSchema = z.object({
-  name: z.string().trim().min(1).max(MAX_MONITOR_NAME_LENGTH),
-  group: z.string().trim().min(1),
-  model: z.string().trim().min(1),
-  icon: z.string().trim().max(128),
-  enabled: z.boolean(),
-  uptime_scope: z.enum([UPTIME_SCOPE_RECENT, UPTIME_SCOPE_ALL]),
-})
+function createMonitorFormSchema(maxPeriodHours: number) {
+  return z.object({
+    name: z.string().trim().min(1).max(MAX_MONITOR_NAME_LENGTH),
+    group: z.string().trim().min(1),
+    model: z.string().trim().min(1),
+    icon: z.string().trim().max(128),
+    enabled: z.boolean(),
+    uptime_scope: z.enum([UPTIME_SCOPE_RECENT, UPTIME_SCOPE_ALL]),
+    cache_rate_scope: z.enum([CACHE_RATE_SCOPE_ALL, CACHE_RATE_SCOPE_PERIOD]),
+    cache_rate_period_hours: z
+      .number()
+      .int()
+      .min(MIN_CACHE_RATE_PERIOD_HOURS)
+      .max(maxPeriodHours),
+    cache_rate_offset: z
+      .number()
+      .min(MIN_CACHE_RATE_OFFSET)
+      .max(MAX_CACHE_RATE_OFFSET),
+  })
+}
 
-export type MonitorFormValues = z.infer<typeof monitorFormSchema>
+export type MonitorFormValues = z.infer<
+  ReturnType<typeof createMonitorFormSchema>
+>
 
 type MonitorDialogProps = {
   open: boolean
@@ -68,8 +91,10 @@ type MonitorDialogProps = {
   /** Monitor being edited, or undefined when adding a new one. */
   editData?: ChannelMonitor
   groups: string[]
-  /** Group + model pairs already taken by other monitors. */
-  takenPairs: string[]
+  /** Groups already monitored by other rows. */
+  takenGroups: string[]
+  /** Maximum rolling period hours allowed by StatRetentionDays. */
+  maxCacheRatePeriodHours?: number
   onSave: (values: MonitorFormValues) => void
 }
 
@@ -80,18 +105,32 @@ const EMPTY_VALUES: MonitorFormValues = {
   icon: '',
   enabled: true,
   uptime_scope: UPTIME_SCOPE_RECENT,
+  cache_rate_scope: CACHE_RATE_SCOPE_ALL,
+  cache_rate_period_hours: DEFAULT_CACHE_RATE_PERIOD_HOURS,
+  cache_rate_offset: 0,
 }
 
 export function MonitorDialog(props: MonitorDialogProps) {
   const { t } = useTranslation()
   const isEditMode = Boolean(props.editData)
+  const maxPeriodHours = Math.max(
+    MIN_CACHE_RATE_PERIOD_HOURS,
+    props.maxCacheRatePeriodHours ?? DEFAULT_MAX_CACHE_RATE_PERIOD_HOURS
+  )
+
+  const formSchema = useMemo(
+    () => createMonitorFormSchema(maxPeriodHours),
+    [maxPeriodHours]
+  )
 
   const form = useForm<MonitorFormValues>({
-    resolver: zodResolver(monitorFormSchema),
+    resolver: zodResolver(formSchema),
     defaultValues: EMPTY_VALUES,
   })
 
   const selectedGroup = form.watch('group')
+  const selectedCacheScope = form.watch('cache_rate_scope')
+  const selectedPeriodHours = form.watch('cache_rate_period_hours')
 
   useEffect(() => {
     if (!props.open) return
@@ -103,11 +142,29 @@ export function MonitorDialog(props: MonitorDialogProps) {
         icon: props.editData.icon ?? '',
         enabled: props.editData.enabled,
         uptime_scope: normalizeUptimeScope(props.editData.uptime_scope),
+        cache_rate_scope: normalizeCacheRateScope(
+          props.editData.cache_rate_scope
+        ),
+        cache_rate_period_hours: normalizeCacheRatePeriodHours(
+          props.editData.cache_rate_period_hours,
+          maxPeriodHours
+        ),
+        cache_rate_offset:
+          typeof props.editData.cache_rate_offset === 'number' &&
+          Number.isFinite(props.editData.cache_rate_offset)
+            ? props.editData.cache_rate_offset
+            : 0,
       })
       return
     }
-    form.reset(EMPTY_VALUES)
-  }, [props.editData, props.open, form])
+    form.reset({
+      ...EMPTY_VALUES,
+      cache_rate_period_hours: Math.min(
+        DEFAULT_CACHE_RATE_PERIOD_HOURS,
+        maxPeriodHours
+      ),
+    })
+  }, [props.editData, props.open, form, maxPeriodHours])
 
   const groupModelsQuery = useQuery({
     queryKey: ['group-models', selectedGroup],
@@ -132,16 +189,33 @@ export function MonitorDialog(props: MonitorDialogProps) {
 
   const uptimeScopeOptions = useMemo(
     () => [
-      { value: UPTIME_SCOPE_RECENT, label: t('Recent windows') },
+      { value: UPTIME_SCOPE_RECENT, label: t('Last 1 hour') },
       { value: UPTIME_SCOPE_ALL, label: t('All historical samples') },
     ],
     [t]
   )
 
+  const cacheRateScopeOptions = useMemo(
+    () => [
+      {
+        value: CACHE_RATE_SCOPE_ALL,
+        label: t('All requests (retained history)'),
+      },
+      { value: CACHE_RATE_SCOPE_PERIOD, label: t('Custom rolling period') },
+    ],
+    [t]
+  )
+
+  const availablePresets = useMemo(
+    () =>
+      CACHE_RATE_PERIOD_PRESETS.filter((hours) => hours <= maxPeriodHours),
+    [maxPeriodHours]
+  )
+
   const handleSubmit = (values: MonitorFormValues) => {
-    if (props.takenPairs.includes(monitorPairKey(values.group, values.model))) {
-      form.setError('model', {
-        message: t('This group and model pair is already monitored.'),
+    if (props.takenGroups.includes(values.group)) {
+      form.setError('group', {
+        message: t('This group is already monitored.'),
       })
       return
     }
@@ -157,9 +231,9 @@ export function MonitorDialog(props: MonitorDialogProps) {
       onOpenChange={props.onOpenChange}
       title={isEditMode ? t('Edit monitor') : t('Add monitor')}
       description={t(
-        'Monitor one model inside one group and control how it appears on the public status page.'
+        'Monitor all streaming requests in one group and control how it appears on the public status page.'
       )}
-      contentClassName='sm:max-w-[520px]'
+      contentClassName='sm:max-w-[540px]'
       bodyClassName='space-y-4'
       footer={
         <>
@@ -219,13 +293,18 @@ export function MonitorDialog(props: MonitorDialogProps) {
                       if (value === null) return
                       field.onChange(value)
                       // The model list is scoped to the group, so any previous
-                      // selection may no longer be routable.
+                      // probe model selection may no longer be routable.
                       form.setValue('model', '', { shouldDirty: true })
                     }}
                     placeholder={t('Select a group')}
                     searchPlaceholder={t('Search groups...')}
                   />
                 </FormControl>
+                <FormDescription>
+                  {t(
+                    'Monitors all streaming requests routed to this group across every model. Each group can have at most one monitor.'
+                  )}
+                </FormDescription>
                 <FormMessage />
               </FormItem>
             )}
@@ -236,7 +315,7 @@ export function MonitorDialog(props: MonitorDialogProps) {
             name='model'
             render={({ field }) => (
               <FormItem>
-                <FormLabel>{t('Model')}</FormLabel>
+                <FormLabel>{t('Probe model')}</FormLabel>
                 <FormControl>
                   <Combobox
                     options={modelOptions}
@@ -255,7 +334,7 @@ export function MonitorDialog(props: MonitorDialogProps) {
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Only streaming requests to this model in this group are recorded.'
+                    'Used only to send a minimal-token health probe when no streaming requests occur for 5 minutes (and for default icon detection). Hidden on the public page.'
                   )}
                 </FormDescription>
                 <FormMessage />
@@ -277,12 +356,15 @@ export function MonitorDialog(props: MonitorDialogProps) {
                     {getLobeIcon(iconPreview, 20)}
                   </span>
                   <FormControl>
-                    <Input placeholder={t('Auto-detected from model')} {...field} />
+                    <Input
+                      placeholder={t('Auto-detected from probe model')}
+                      {...field}
+                    />
                   </FormControl>
                 </div>
                 <FormDescription>
                   {t(
-                    'Leave empty to derive the provider icon from the model name.'
+                    'Leave empty to derive the provider icon from the probe model name.'
                   )}
                 </FormDescription>
                 <FormMessage />
@@ -315,7 +397,120 @@ export function MonitorDialog(props: MonitorDialogProps) {
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Recent windows count every scored request in those trend slots. All historical samples use the retained hourly totals.'
+                    'Last 1 hour counts scored streaming requests across the 12 five-minute trend slots. All historical samples use the retained hourly totals.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='cache_rate_scope'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Cache rate window')}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    options={cacheRateScopeOptions}
+                    value={field.value}
+                    onValueChange={(value: string | null) => {
+                      if (
+                        value !== CACHE_RATE_SCOPE_ALL &&
+                        value !== CACHE_RATE_SCOPE_PERIOD
+                      ) {
+                        return
+                      }
+                      field.onChange(value)
+                    }}
+                    placeholder={t('Select a cache rate window')}
+                    searchPlaceholder={t('Search...')}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Defaults to all retained requests for this group. Switch to custom rolling period to calculate cache rate over the recent N hours.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          {selectedCacheScope === CACHE_RATE_SCOPE_PERIOD ? (
+            <FormField
+              control={form.control}
+              name='cache_rate_period_hours'
+              render={({ field }) => (
+                <FormItem>
+                  <FormLabel>{t('Cache rate period (hours)')}</FormLabel>
+                  <div className='flex flex-wrap items-center gap-1.5'>
+                    {availablePresets.map((hours) => (
+                      <Button
+                        key={hours}
+                        type='button'
+                        size='sm'
+                        variant={
+                          selectedPeriodHours === hours ? 'default' : 'outline'
+                        }
+                        onClick={() =>
+                          form.setValue('cache_rate_period_hours', hours, {
+                            shouldDirty: true,
+                            shouldValidate: true,
+                          })
+                        }
+                      >
+                        {t('{{hours}}h', { hours })}
+                      </Button>
+                    ))}
+                  </div>
+                  <FormControl>
+                    <Input
+                      type='number'
+                      min={MIN_CACHE_RATE_PERIOD_HOURS}
+                      max={maxPeriodHours}
+                      step={1}
+                      value={Number.isFinite(field.value) ? field.value : ''}
+                      onChange={(event) => {
+                        const raw = event.target.value
+                        field.onChange(raw === '' ? Number.NaN : Number(raw))
+                      }}
+                    />
+                  </FormControl>
+                  <FormDescription>
+                    {t('Enter an integer between 1 and {{max}} hours.', {
+                      max: maxPeriodHours,
+                    })}
+                  </FormDescription>
+                  <FormMessage />
+                </FormItem>
+              )}
+            />
+          ) : null}
+
+          <FormField
+            control={form.control}
+            name='cache_rate_offset'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Cache rate display offset (%)')}</FormLabel>
+                <FormControl>
+                  <Input
+                    type='number'
+                    min={MIN_CACHE_RATE_OFFSET}
+                    max={MAX_CACHE_RATE_OFFSET}
+                    step='0.1'
+                    value={Number.isFinite(field.value) ? field.value : ''}
+                    onChange={(event) => {
+                      const raw = event.target.value
+                      field.onChange(raw === '' ? 0 : Number(raw))
+                    }}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Optional percentage-point adjustment applied only to public display (e.g. +2 turns 81% into 83%). Never affects billing and clamps to 0%–100%.'
                   )}
                 </FormDescription>
                 <FormMessage />

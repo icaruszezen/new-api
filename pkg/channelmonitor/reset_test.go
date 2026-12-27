@@ -27,6 +27,46 @@ func TestResetMonitorDataClearsHotBeatsForThatMonitor(t *testing.T) {
 	assert.Equal(t, 1, countFilledHotBeats("m2"), "reset must not drop another monitor's pending sample")
 }
 
+func TestResetMonitorCacheDataClearsOnlyCacheTokensInHotBeats(t *testing.T) {
+	setupResetTestDB(t)
+	enableChannelMonitoring(t)
+	t.Cleanup(clearHotBeats)
+
+	Record(Sample{
+		MonitorId:             "m1",
+		Status:                model.ChannelMonitorStatusUp,
+		TtftMs:                250,
+		HasTtft:               true,
+		CacheInputTokens:      1000,
+		CacheHitTokens:        800,
+		CachedOnlyInputTokens: 1000,
+		CachedOnlyHitTokens:   800,
+	})
+	Record(Sample{
+		MonitorId:        "m2",
+		Status:           model.ChannelMonitorStatusUp,
+		TtftMs:           200,
+		HasTtft:          true,
+		CacheInputTokens: 500,
+		CacheHitTokens:   400,
+	})
+
+	require.NoError(t, ResetMonitorCacheData("m1"))
+
+	hot := collectHotBeats(1<<60, 300)
+	require.Len(t, hot["m1"], 1)
+	assert.Equal(t, int64(1), hot["m1"][0].RequestUp, "availability must remain intact after cache-only reset")
+	assert.Equal(t, int64(250), hot["m1"][0].TtftSumMs)
+	assert.Zero(t, hot["m1"][0].CacheInputTokens)
+	assert.Zero(t, hot["m1"][0].CacheHitTokens)
+	assert.Zero(t, hot["m1"][0].CachedOnlyInputTokens)
+	assert.Zero(t, hot["m1"][0].CachedOnlyHitTokens)
+
+	require.Len(t, hot["m2"], 1)
+	assert.Equal(t, int64(500), hot["m2"][0].CacheInputTokens)
+	assert.Equal(t, int64(400), hot["m2"][0].CacheHitTokens)
+}
+
 func setupResetTestDB(t *testing.T) {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

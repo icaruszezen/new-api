@@ -26,12 +26,15 @@ import type { AdminMonitor } from '../types'
 const apiMocks = vi.hoisted(() => ({
   getChannelMonitoringConfig: vi.fn(),
   resetChannelMonitor: vi.fn(),
+  resetChannelMonitorCacheRate: vi.fn(),
+  updateChannelMonitoringConfig: vi.fn(),
 }))
 
 vi.mock('../api', () => ({
   getChannelMonitoringConfig: apiMocks.getChannelMonitoringConfig,
   resetChannelMonitor: apiMocks.resetChannelMonitor,
-  updateChannelMonitoringConfig: vi.fn(),
+  resetChannelMonitorCacheRate: apiMocks.resetChannelMonitorCacheRate,
+  updateChannelMonitoringConfig: apiMocks.updateChannelMonitoringConfig,
 }))
 
 vi.mock('@/features/users/api', () => ({
@@ -85,10 +88,98 @@ describe('ChannelMonitoringSettings load error', () => {
   })
 })
 
-describe('ChannelMonitoringSettings reset', () => {
+describe('ChannelMonitoringSettings toggles and reset', () => {
+  test('toggles global show_cache_rate and cache_rate_exclude_uncached switches', async () => {
+    apiMocks.getChannelMonitoringConfig.mockResolvedValue({
+      enabled: true,
+      show_cache_rate: false,
+      cache_rate_exclude_uncached: false,
+      max_cache_rate_period_hours: 168,
+      monitors: [monitor()],
+    })
+    apiMocks.updateChannelMonitoringConfig.mockResolvedValue({
+      success: true,
+      message: '',
+      data: {
+        enabled: true,
+        show_cache_rate: true,
+        cache_rate_exclude_uncached: false,
+        max_cache_rate_period_hours: 168,
+        monitors: [monitor()],
+      },
+    })
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    expect(await screen.findByText('Pro')).toBeInTheDocument()
+    await user.click(screen.getByRole('switch', { name: 'Show cache rate' }))
+    await waitFor(() => {
+      expect(apiMocks.updateChannelMonitoringConfig).toHaveBeenCalledWith({
+        show_cache_rate: true,
+      })
+    })
+
+    await user.click(
+      screen.getByRole('switch', { name: 'Only count cached requests' })
+    )
+    await waitFor(() => {
+      expect(apiMocks.updateChannelMonitoringConfig).toHaveBeenCalledWith({
+        cache_rate_exclude_uncached: true,
+      })
+    })
+  })
+
+  test('asks for confirmation then resets cache rate only for the selected monitor', async () => {
+    apiMocks.getChannelMonitoringConfig.mockResolvedValue({
+      enabled: true,
+      show_cache_rate: true,
+      cache_rate_exclude_uncached: false,
+      max_cache_rate_period_hours: 168,
+      monitors: [
+        monitor({
+          cache_rate_scope: 'period',
+          cache_rate_period_hours: 12,
+          cache_rate_offset: 2,
+        }),
+      ],
+    })
+    apiMocks.resetChannelMonitorCacheRate.mockResolvedValue({
+      success: true,
+      message: '',
+      data: null,
+    })
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    expect(await screen.findByText('Pro')).toBeInTheDocument()
+    expect(screen.getByText('Cache offset +2%')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Reset cache rate' }))
+
+    const dialog = await screen.findByRole('alertdialog')
+    expect(
+      within(dialog).getByText(
+        'This will clear recorded cache rate history for Pro and restart sampling from now. Availability stats, first-token latency, and trend bars will be kept.'
+      )
+    ).toBeInTheDocument()
+
+    await user.click(
+      within(dialog).getByRole('button', { name: 'Reset cache rate' })
+    )
+
+    await waitFor(() => {
+      expect(apiMocks.resetChannelMonitorCacheRate).toHaveBeenCalledWith('m1')
+    })
+  })
+
   test('asks for confirmation then resets the selected monitor history', async () => {
     apiMocks.getChannelMonitoringConfig.mockResolvedValue({
       enabled: true,
+      show_cache_rate: false,
+      cache_rate_exclude_uncached: false,
+      max_cache_rate_period_hours: 168,
       monitors: [monitor()],
     })
     apiMocks.resetChannelMonitor.mockResolvedValue({
@@ -106,7 +197,7 @@ describe('ChannelMonitoringSettings reset', () => {
     const dialog = await screen.findByRole('alertdialog')
     expect(
       within(dialog).getByText(
-        'This will delete all recorded samples, uptime stats, and ping data for Pro. Monitoring will start over.'
+        'This will delete all recorded samples, uptime stats, and cache rate history for Pro. Monitoring will start over.'
       )
     ).toBeInTheDocument()
 
@@ -119,9 +210,12 @@ describe('ChannelMonitoringSettings reset', () => {
     })
   })
 
-  test('hides reset when the monitor has not been saved yet', async () => {
+  test('hides reset buttons when the monitor has not been saved yet', async () => {
     apiMocks.getChannelMonitoringConfig.mockResolvedValue({
       enabled: true,
+      show_cache_rate: false,
+      cache_rate_exclude_uncached: false,
+      max_cache_rate_period_hours: 168,
       monitors: [monitor({ id: '' })],
     })
 
@@ -130,6 +224,9 @@ describe('ChannelMonitoringSettings reset', () => {
     expect(await screen.findByText('Pro')).toBeInTheDocument()
     expect(
       screen.queryByRole('button', { name: 'Reset history' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: 'Reset cache rate' })
     ).not.toBeInTheDocument()
   })
 })

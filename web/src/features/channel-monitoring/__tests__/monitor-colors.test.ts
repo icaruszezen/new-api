@@ -24,6 +24,8 @@ import {
   beatBarColor,
   beatHeightPct,
   beatWindowSuccessRate,
+  buildAlignedBeatSlots,
+  formatBeatTimeRange,
   hslForPct,
   scoreToBand,
 } from '../lib/monitor-colors'
@@ -45,23 +47,16 @@ describe('monitor colors', () => {
     expect(scoreToBand(null)).toBe('unknown')
   })
 
-  test('uses request counts for the window rate and falls back to status', () => {
+  test('uses explicit success_rate and falls back to status', () => {
     expect(
       beatWindowSuccessRate({
         ts: 1,
-        status: BEAT_STATUS_UP,
-        ttft_ms: 0,
-        request_total: 10,
-        request_up: 1,
-        request_down: 9,
+        status: BEAT_STATUS_SLOW,
+        success_rate: 10,
       })
     ).toBe(10)
-    expect(
-      beatWindowSuccessRate({ ts: 1, status: BEAT_STATUS_UP, ttft_ms: 0 })
-    ).toBe(100)
-    expect(
-      beatWindowSuccessRate({ ts: 1, status: BEAT_STATUS_DOWN, ttft_ms: 0 })
-    ).toBe(0)
+    expect(beatWindowSuccessRate({ ts: 1, status: BEAT_STATUS_UP })).toBe(100)
+    expect(beatWindowSuccessRate({ ts: 1, status: BEAT_STATUS_DOWN })).toBe(0)
   })
 
   test('encodes beat height by representative status', () => {
@@ -71,16 +66,33 @@ describe('monitor colors', () => {
     expect(beatHeightPct(undefined)).toBe(BEAT_HEIGHT_PCT.empty)
   })
 
-  test('paints a mixed window with the score-band colour, not the representative green', () => {
+  test('paints a mixed window with the score-band colour', () => {
     expect(
       beatBarColor({
         ts: 1,
-        status: BEAT_STATUS_UP,
-        ttft_ms: 120,
-        request_total: 10,
-        request_up: 1,
-        request_down: 9,
+        status: BEAT_STATUS_SLOW,
+        success_rate: 10,
       })
     ).toBe(HEALTH_SCORE_COLORS.score1)
+  })
+
+  test('aligns 5-minute slots chronologically and preserves interior gaps', () => {
+    const start = 1_700_000_100
+    const aligned = buildAlignedBeatSlots(
+      [
+        { ts: start, status: BEAT_STATUS_UP, success_rate: 100 },
+        { ts: start + 600, status: BEAT_STATUS_SLOW, success_rate: 75 },
+      ],
+      4,
+      start,
+      300
+    )
+
+    expect(aligned).toHaveLength(4)
+    expect(aligned[0].beat?.ts).toBe(start)
+    expect(aligned[1].beat).toBeUndefined()
+    expect(aligned[2].beat?.ts).toBe(start + 600)
+    expect(aligned[3].beat).toBeUndefined()
+    expect(formatBeatTimeRange(start, 300)).toMatch(/^\d{2}:\d{2}–\d{2}:\d{2}$/)
   })
 })

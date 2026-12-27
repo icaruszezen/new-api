@@ -155,9 +155,6 @@ export function filterMonitors(
     if (monitor.name.toLowerCase().includes(trimmedQuery)) {
       return true
     }
-    if (monitor.model.toLowerCase().includes(trimmedQuery)) {
-      return true
-    }
     if (vendor) {
       const displayLabel = translateLabel
         ? translateLabel(vendor)

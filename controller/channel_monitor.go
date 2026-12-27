@@ -23,12 +23,11 @@ type channelMonitorProbeSummary struct {
 	Monitors int `json:"monitors"`
 	Probed   int `json:"probed"`
 	Failed   int `json:"failed"`
-	Pinged   int `json:"pinged"`
 }
 
-// runChannelMonitorProbeTask 每个周期做两件事：
-// 为所有启用的监控刷新端点 ping；只对超过探测间隔没有用户流量的监控补发合成流式探测。
-// 探测与 ping 均按整个分组的生产选渠与重试策略回退，而不是只盯分组下第一个渠道。
+// runChannelMonitorProbeTask 先确保新监控项完成首次 24 小时历史日志回填，
+// 再对 5 分钟内无任何流式请求的监控分组使用配置的测试模型发出一次最小 token 探测，
+// 按生产选渠与重试策略回退并记录分组状态（成功即记该 5 分钟格成功率为 100%）。
 func runChannelMonitorProbeTask(ctx context.Context, report func(processed, total int)) (channelMonitorProbeSummary, error) {
 	summary := channelMonitorProbeSummary{}
 	setting := channel_monitoring_setting.GetSetting()
@@ -41,6 +40,8 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 	if len(monitors) == 0 {
 		return summary, nil
 	}
+
+	channelmonitor.EnsureBackfilled(ctx, monitors)
 
 	probeUserID, err := resolveChannelTestUserID(nil)
 	if err != nil {
@@ -60,25 +61,28 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 		lastBeatById[state.MonitorId] = state.LastBeatTs
 	}
 
-	idleCutoff := time.Now().Unix() - int64(setting.ProbeIntervalSeconds)
+	now := time.Now().Unix()
+	windowSeconds := int64(setting.SampleWindowSeconds)
+	currentBucket := now - (now % windowSeconds)
+	idleSeconds := int64(setting.ProbeIntervalSeconds)
+	finalCheckMargin := int64(channel_monitoring_setting.ProbeCheckIntervalSeconds)
+
 	for index, monitor := range monitors {
 		if ctx.Err() != nil {
 			break
 		}
 
-		// 用户流量优先：只有该监控在一个探测周期内没有任何 beat 时才补发合成请求。
-		// 未刷盘的热桶也算活跃，避免长采样窗口下对正在使用的模型重复打上游。
-		isIdle := lastBeatById[monitor.Id] < idleCutoff &&
-			!channelmonitor.HasActivitySince(monitor.Id, idleCutoff)
+		// 用户流量优先：当前 5 分钟格已有任意模型流式请求或已探测过时跳过；
+		// 仅当当前 5 分钟格为空且满足「首次采样 / 距上次活动满 5 分钟 / 已进入当前 5 分钟格最后一分钟」时补发最小 token 探测。
+		hotLatest := channelmonitor.LatestHotSampleTs(monitor.Id)
+		lastActivityTs := max(lastBeatById[monitor.Id], hotLatest)
+		hasCurrentBucketActivity := channelmonitor.HasActivityInBucket(monitor.Id, currentBucket) ||
+			lastBeatById[monitor.Id] >= currentBucket
+		isIdle := !hasCurrentBucketActivity && (lastActivityTs == 0 ||
+			now-lastActivityTs >= idleSeconds ||
+			now-currentBucket >= windowSeconds-finalCheckMargin)
 
 		if !isIdle {
-			pingMs, pingChannelId, _ := measureMonitorGroupPing(ctx, monitor, nil)
-			if pingMs > 0 {
-				summary.Pinged++
-			}
-			if err := model.UpsertChannelMonitorPing(monitor.Id, pingMs, pingChannelId, time.Now().Unix()); err != nil {
-				common.SysError("failed to persist channel monitor ping: " + err.Error())
-			}
 			if report != nil {
 				report(index+1, len(monitors))
 			}
@@ -88,41 +92,16 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 		outcome := probeChannelMonitorGroup(ctx, monitor, probeUserID)
 		switch {
 		case outcome.noAvailableChannel:
-			if err := model.UpsertChannelMonitorPing(monitor.Id, 0, 0, time.Now().Unix()); err != nil {
-				common.SysError("failed to persist channel monitor ping: " + err.Error())
-			}
 			// 分组内没有可用渠道时用户请求同样会失败，记一次失败 beat。
 			channelmonitor.RecordProbeResult(monitor.Id, false, 0, 0)
 			summary.Failed++
 		case outcome.skipped:
-			if ctx.Err() == nil {
-				pingMs, pingChannelId, _ := measureMonitorGroupPing(ctx, monitor, outcome.attemptedChannels)
-				if pingMs > 0 {
-					summary.Pinged++
-				}
-				if err := model.UpsertChannelMonitorPing(monitor.Id, pingMs, pingChannelId, time.Now().Unix()); err != nil {
-					common.SysError("failed to persist channel monitor ping: " + err.Error())
-				}
-			}
+			// 跳过 embedding / 出图 / rerank / 视频等合成探测。
 		case outcome.probed && outcome.success:
 			summary.Probed++
-			pingMs := measureChannelEndpointPing(ctx, outcome.winningChannel)
-			if pingMs > 0 {
-				summary.Pinged++
-			}
-			if err := model.UpsertChannelMonitorPing(monitor.Id, pingMs, outcome.winningChannel.Id, time.Now().Unix()); err != nil {
-				common.SysError("failed to persist channel monitor ping: " + err.Error())
-			}
 			channelmonitor.RecordProbeResult(monitor.Id, true, outcome.ttftMs, outcome.winningChannel.Id)
 		case outcome.probed:
 			summary.Probed++
-			pingMs, pingChannelId, _ := measureMonitorGroupPing(ctx, monitor, outcome.attemptedChannels)
-			if pingMs > 0 {
-				summary.Pinged++
-			}
-			if err := model.UpsertChannelMonitorPing(monitor.Id, pingMs, pingChannelId, time.Now().Unix()); err != nil {
-				common.SysError("failed to persist channel monitor ping: " + err.Error())
-			}
 			if !outcome.ignored {
 				summary.Failed++
 				channelmonitor.RecordProbeResult(monitor.Id, false, 0, outcome.lastChannelId)
@@ -159,7 +138,7 @@ type channelMonitorGroupProbeOutcome struct {
 }
 
 // probeChannelMonitorGroup 按生产选渠与重试策略（单渠道重试 + 跨渠道/多 Key 排除 +
-// 全局 RetryTimes 上限）对整个监控分组执行流式探测。不写消费/错误日志，也不触发自动禁用。
+// 全局 RetryTimes 上限）对整个监控分组执行最小 token 流式探测。不写消费/错误日志，也不触发自动禁用。
 func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monitor, probeUserID int) channelMonitorGroupProbeOutcome {
 	if shouldSkipChannelMonitorSyntheticProbe(nil, monitor.Model) {
 		return channelMonitorGroupProbeOutcome{skipped: true}
@@ -334,92 +313,6 @@ func channelMonitorProbeResultFromTest(result testResult) channelMonitorProbeRes
 	return channelMonitorProbeResult{success: true, ttftMs: result.ttftMs}
 }
 
-// measureChannelEndpointPing 复用渠道 relay 客户端测量单渠道端点往返时延。
-// 返回 0 表示不可达或无法测量，状态页据此显示 "--" 而非残留旧值。
-func measureChannelEndpointPing(ctx context.Context, channel *model.Channel) int {
-	if channel == nil || ctx.Err() != nil {
-		return 0
-	}
-	channelSettings := channel.GetSetting()
-	pingClient, clientErr := service.GetHttpClientWithProxySettings(channelSettings.Proxy, channelSettings)
-	if clientErr != nil {
-		common.SysError("failed to build channel monitor ping client: " + clientErr.Error())
-		return 0
-	}
-	return channelmonitor.MeasureEndpointPing(ctx, pingClient, channel.GetBaseURL())
-}
-
-// measureMonitorGroupPing 按生产选渠与全局重试上限在分组内测量端点 ping：
-// 首选渠道不可达时继续按整渠道排除回退尝试组内其他渠道，全部不可达才返回 0。
-func measureMonitorGroupPing(ctx context.Context, monitor channelmonitor.Monitor, initialCandidates []*model.Channel) (int, int, bool) {
-	maxRetries := max(common.RetryTimes, 0)
-	maxChannels := maxRetries + 1
-	measuredIds := make(map[int]struct{}, maxChannels)
-	lastChannelId := 0
-	hasAvailableChannel := false
-
-	for _, channel := range initialCandidates {
-		if ctx.Err() != nil || len(measuredIds) >= maxChannels {
-			break
-		}
-		if channel == nil {
-			continue
-		}
-		if _, seen := measuredIds[channel.Id]; seen {
-			continue
-		}
-		measuredIds[channel.Id] = struct{}{}
-		lastChannelId = channel.Id
-		hasAvailableChannel = true
-		if pingMs := measureChannelEndpointPing(ctx, channel); pingMs > 0 {
-			return pingMs, channel.Id, true
-		}
-	}
-
-	if ctx.Err() != nil || len(measuredIds) >= maxChannels {
-		return 0, lastChannelId, hasAvailableChannel
-	}
-
-	requestPath := channelMonitorRequestPath(monitor.Model)
-	retryParam := &service.RetryParam{
-		Ctx:         newChannelMonitorSelectionContext(ctx, monitor, requestPath),
-		TokenGroup:  monitor.Group,
-		ModelName:   monitor.Model,
-		RequestPath: requestPath,
-		Retry:       common.GetPointer(len(measuredIds)),
-	}
-	for id := range measuredIds {
-		// Ping 只测端点网络可达性，不依赖单把 Key，按整渠道排除以免在同一失效端点上循环多 Key。
-		retryParam.RecordFailedChannel(id, false, 0)
-	}
-
-	for ; retryParam.GetRetry() <= maxRetries; retryParam.IncreaseRetry() {
-		if ctx.Err() != nil {
-			break
-		}
-		channel, _, selectErr := service.CacheGetRandomSatisfiedChannel(retryParam)
-		if selectErr != nil || channel == nil {
-			if !hasAvailableChannel {
-				reason := fmt.Sprintf("no channel available for group %s model %s", monitor.Group, monitor.Model)
-				if selectErr != nil {
-					reason = selectErr.Error()
-				}
-				common.SysError(fmt.Sprintf("channel monitor %s has no available channel: %s", monitor.Id, reason))
-			}
-			break
-		}
-		hasAvailableChannel = true
-		lastChannelId = channel.Id
-		measuredIds[channel.Id] = struct{}{}
-		if pingMs := measureChannelEndpointPing(ctx, channel); pingMs > 0 {
-			return pingMs, channel.Id, true
-		}
-		retryParam.RecordFailedChannel(channel.Id, false, 0)
-	}
-
-	return 0, lastChannelId, hasAvailableChannel
-}
-
 func newChannelMonitorSelectionContext(ctx context.Context, monitor channelmonitor.Monitor, requestPath string) *gin.Context {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
@@ -450,7 +343,7 @@ func channelMonitorRequestPath(modelName string) string {
 }
 
 // shouldSkipChannelMonitorSyntheticProbe 跳过 embedding / 出图 / rerank / 视频类合成请求。
-// 这些路径复用渠道测试时会打出高价上游调用；状态条仍靠用户流量和 ping。
+// 这些路径复用渠道测试时会打出高价上游调用；状态条仍靠用户流量维持。
 func shouldSkipChannelMonitorSyntheticProbe(channel *model.Channel, modelName string) bool {
 	modelName = strings.TrimSpace(modelName)
 	lower := strings.ToLower(modelName)

@@ -18,9 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import dayjs from 'dayjs'
 import { describe, expect, test, vi } from 'vitest'
 
+import { formatBeatTimeRange } from '@/features/channel-monitoring/lib/monitor-colors'
 import {
   BEAT_STATUS_DOWN,
   BEAT_STATUS_SLOW,
@@ -39,50 +39,75 @@ function makeMonitor(overrides: Partial<MonitorView> = {}): MonitorView {
   return {
     id: 'm1',
     name: 'gpt混池监控',
-    model: 'gpt-6.1-sol',
     icon: 'OpenAI',
     status: 'up',
     avg_ttft_ms: 8922,
-    ping_ms: 2,
     uptime: 99.26,
+    cache_rate: 82.4,
     beats: [
-      { ts: 1_700_000_000, status: BEAT_STATUS_UP, ttft_ms: 800 },
-      { ts: 1_700_000_060, status: BEAT_STATUS_SLOW, ttft_ms: 4200 },
-      { ts: 1_700_000_120, status: BEAT_STATUS_DOWN, ttft_ms: 0 },
+      { ts: 1_700_000_100, status: BEAT_STATUS_UP, success_rate: 100 },
+      { ts: 1_700_000_400, status: BEAT_STATUS_SLOW, success_rate: 80 },
+      { ts: 1_700_000_700, status: BEAT_STATUS_DOWN, success_rate: 0 },
     ],
     ...overrides,
   }
 }
 
 describe('NextMonitorCard', () => {
-  test('renders header identity, side-by-side success rate and compact latency tiles, and countdown', () => {
+  test('renders header identity without probe model and shows only first token when cache rate display is off', () => {
     render(
-      <NextMonitorCard monitor={makeMonitor()} slots={10} countdown={42} />
+      <NextMonitorCard
+        monitor={makeMonitor()}
+        slots={12}
+        showCacheRate={false}
+        countdown={42}
+      />
     )
 
     expect(screen.getByText('gpt混池监控')).toBeInTheDocument()
     expect(screen.getByText('OpenAI')).toBeInTheDocument()
-    expect(screen.getByText('gpt-6.1-sol')).toBeInTheDocument()
     expect(screen.getByTestId('monitor-icon-OpenAI')).toBeInTheDocument()
     expect(screen.getByText('Normal')).toBeInTheDocument()
     expect(screen.getByText('99.26%')).toBeInTheDocument()
     expect(screen.getByText('First token')).toBeInTheDocument()
     expect(screen.getByText('8922')).toBeInTheDocument()
-    expect(screen.getByText('Ping')).toBeInTheDocument()
-    expect(screen.getByText('2')).toBeInTheDocument()
+    expect(screen.queryByText('Ping')).not.toBeInTheDocument()
+    expect(screen.queryByText('Cache rate')).not.toBeInTheDocument()
     expect(screen.getByText('Refreshing in 42s')).toBeInTheDocument()
-    expect(screen.getByText('Earliest')).toBeInTheDocument()
+    expect(screen.getByText('1h ago')).toBeInTheDocument()
     expect(screen.getByText('Now')).toBeInTheDocument()
   })
 
-  test('renders uniform-height beat slots with padded gaps matching the requested slot count', () => {
+  test('shows first token and cache rate side by side when cache rate display is on', () => {
+    render(
+      <NextMonitorCard
+        monitor={makeMonitor({ cache_rate: 83.46 })}
+        slots={12}
+        showCacheRate
+      />
+    )
+
+    expect(screen.getByText('First token')).toBeInTheDocument()
+    expect(screen.getByText('Cache rate')).toBeInTheDocument()
+    expect(screen.getByText('83.5')).toBeInTheDocument()
+    expect(screen.getByText('%')).toBeInTheDocument()
+    expect(screen.queryByText('Ping')).not.toBeInTheDocument()
+  })
+
+  test('renders uniform-height beat slots with chronological gaps matching the 1-hour slot count', () => {
+    const start = 1_700_000_100
     const { container } = render(
-      <NextMonitorCard monitor={makeMonitor()} slots={10} />
+      <NextMonitorCard
+        monitor={makeMonitor()}
+        slots={12}
+        windowStartTs={start}
+        windowSeconds={300}
+      />
     )
 
     const gaps = container.querySelectorAll('[data-slot="beat-gap"]')
     const cells = container.querySelectorAll('[data-slot="beat-cell"]')
-    expect(gaps).toHaveLength(7)
+    expect(gaps).toHaveLength(9)
     expect(cells).toHaveLength(3)
 
     for (const cell of cells) {
@@ -96,11 +121,12 @@ describe('NextMonitorCard', () => {
       <NextMonitorCard
         monitor={makeMonitor({
           avg_ttft_ms: 0,
-          ping_ms: 0,
           uptime: null,
+          cache_rate: null,
           status: 'unknown',
         })}
-        slots={5}
+        slots={12}
+        showCacheRate
       />
     )
 
@@ -110,17 +136,18 @@ describe('NextMonitorCard', () => {
     rerender(
       <NextMonitorCard
         monitor={makeMonitor({ uptime: 0, status: 'down' })}
-        slots={5}
+        slots={12}
+        showCacheRate
       />
     )
     expect(screen.getByText('0.00%')).toBeInTheDocument()
     expect(screen.getByText('Abnormal')).toBeInTheDocument()
   })
 
-  test('shows status, timestamp, and first token latency on beat hover without request counts', async () => {
+  test('shows status, 5-minute range, and window success rate on beat hover without first token or request counts', async () => {
     const user = userEvent.setup()
-    const ts = 1_700_000_000
-    const expectedTime = dayjs.unix(ts).format('MM-DD HH:mm')
+    const ts = 1_700_000_100
+    const expectedRange = formatBeatTimeRange(ts, 300)
 
     const { container } = render(
       <NextMonitorCard
@@ -128,16 +155,14 @@ describe('NextMonitorCard', () => {
           beats: [
             {
               ts,
-              status: BEAT_STATUS_UP,
-              ttft_ms: 800,
-              request_total: 20,
-              request_up: 18,
-              request_slow: 0,
-              request_down: 2,
+              status: BEAT_STATUS_SLOW,
+              success_rate: 90,
             },
           ],
         })}
-        slots={5}
+        slots={12}
+        windowStartTs={ts}
+        windowSeconds={300}
       />
     )
 
@@ -148,18 +173,18 @@ describe('NextMonitorCard', () => {
     }
     await user.hover(cell)
 
-    const tooltip = await screen.findByText(expectedTime)
+    const tooltip = await screen.findByText(expectedRange)
     const tooltipContent = tooltip.closest('[data-slot="tooltip-content"]')
     expect(tooltipContent).toBeInstanceOf(HTMLElement)
     if (!(tooltipContent instanceof HTMLElement)) {
       throw new Error('Expected tooltip content element to be rendered')
     }
-    expect(within(tooltipContent).getByText('Normal')).toBeInTheDocument()
+    expect(within(tooltipContent).getByText('Degraded')).toBeInTheDocument()
     expect(
-      within(tooltipContent).getByText('First token 800 ms')
+      within(tooltipContent).getByText('Success rate 90.0%')
     ).toBeInTheDocument()
     expect(
-      within(tooltipContent).queryByText(/Success rate|18\/20/)
+      within(tooltipContent).queryByText(/First token|18\/20/)
     ).not.toBeInTheDocument()
   })
 })

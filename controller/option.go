@@ -411,6 +411,9 @@ func UpdateOption(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if strings.HasPrefix(option.Key, "channel_monitoring_setting.") {
+		channelmonitor.InvalidateStatusCache()
+	}
 	// 出于安全考虑只记录被修改的配置项名称，不记录配置值（可能含密钥等敏感信息）。
 	recordManageAudit(c, "option.update", map[string]interface{}{
 		"key": option.Key,

@@ -1270,3 +1270,51 @@ func TestUsageFromGeminiBillingUsageNormalizesModalityNames(t *testing.T) {
 	require.Equal(t, 40, usage.PromptTokensDetails.AudioTokens)
 	require.Equal(t, 10, usage.CompletionTokenDetails.ImageTokens)
 }
+
+func TestBuildChannelMonitorCacheStatsNormalizesByUsageSemantic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("claude adds cache read and write to prompt tokens", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{IsStream: true}
+		origin := &dto.Usage{PromptTokens: 100}
+		summary := textQuotaSummary{
+			IsClaudeUsageSemantic: true,
+			PromptTokens:          100,
+			CacheTokens:           600,
+			CacheCreationTokens5m: 200,
+			CacheCreationTokens1h: 100,
+		}
+		got := buildChannelMonitorCacheStats(c, info, origin, origin, summary)
+		require.NotNil(t, got)
+		assert.Equal(t, int64(1000), got.InputTokens)
+		assert.Equal(t, int64(900), got.CacheTokens)
+	})
+
+	t.Run("openai keeps prompt tokens as total and clamps cache overlap", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		info := &relaycommon.RelayInfo{IsStream: true}
+		origin := &dto.Usage{PromptTokens: 1000}
+		summary := textQuotaSummary{
+			PromptTokens:        1000,
+			CacheTokens:         700,
+			CacheCreationTokens: 100,
+		}
+		got := buildChannelMonitorCacheStats(c, info, origin, origin, summary)
+		require.NotNil(t, got)
+		assert.Equal(t, int64(1000), got.InputTokens)
+		assert.Equal(t, int64(800), got.CacheTokens)
+	})
+
+	t.Run("skips non-stream, nil usage, and local-estimated usage", func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		summary := textQuotaSummary{PromptTokens: 1000, CacheTokens: 500}
+		origin := &dto.Usage{PromptTokens: 1000}
+
+		assert.Nil(t, buildChannelMonitorCacheStats(c, &relaycommon.RelayInfo{IsStream: false}, origin, origin, summary))
+		assert.Nil(t, buildChannelMonitorCacheStats(c, &relaycommon.RelayInfo{IsStream: true}, nil, nil, summary))
+
+		common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
+		assert.Nil(t, buildChannelMonitorCacheStats(c, &relaycommon.RelayInfo{IsStream: true}, origin, origin, summary))
+	})
+}

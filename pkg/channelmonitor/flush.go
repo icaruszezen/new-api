@@ -20,9 +20,10 @@ const (
 	hourSeconds     = 3600
 )
 
-// Init 启动后台刷盘循环。
+// Init 启动后台刷盘循环，并异步检查未回填的启用监控项。
 func Init() {
 	go flushLoop()
+	TriggerBackfillAsync()
 }
 
 func flushLoop() {
@@ -83,29 +84,37 @@ func persistBeat(key beatKey, snap beatSnapshot) error {
 		return nil
 	}
 	stat := &model.ChannelMonitorStat{
-		MonitorId: key.monitorId,
-		HourTs:    key.bucketTs - (key.bucketTs % hourSeconds),
-		Total:     total,
-		UpCount:   snap.upCount,
-		SlowCount: snap.slowCount,
-		DownCount: snap.downCount,
-		TtftSumMs: snap.ttftSumMs,
-		TtftCount: snap.ttftCount,
+		MonitorId:             key.monitorId,
+		HourTs:                key.bucketTs - (key.bucketTs % hourSeconds),
+		Total:                 total,
+		UpCount:               snap.upCount,
+		SlowCount:             snap.slowCount,
+		DownCount:             snap.downCount,
+		TtftSumMs:             snap.ttftSumMs,
+		TtftCount:             snap.ttftCount,
+		CacheInputTokens:      snap.cacheInputTokens,
+		CacheHitTokens:        snap.cacheHitTokens,
+		CachedOnlyInputTokens: snap.cachedOnlyInputTokens,
+		CachedOnlyHitTokens:   snap.cachedOnlyHitTokens,
 	}
 	return model.PersistChannelMonitorSample(model.ChannelMonitorBeat{
-		MonitorId:    key.monitorId,
-		BucketTs:     key.bucketTs,
-		Status:       snap.sample.Status,
-		TtftMs:       snap.sample.TtftMs,
-		ChannelId:    snap.sample.ChannelId,
-		Source:       snap.sample.Source,
-		RequestTotal: total,
-		RequestUp:    snap.upCount,
-		RequestSlow:  snap.slowCount,
-		RequestDown:  snap.downCount,
-		TtftSumMs:    snap.ttftSumMs,
-		TtftCount:    snap.ttftCount,
-	}, stat)
+		MonitorId:             key.monitorId,
+		BucketTs:              key.bucketTs,
+		Status:                snap.sample.Status,
+		TtftMs:                snap.sample.TtftMs,
+		ChannelId:             snap.sample.ChannelId,
+		Source:                snap.sample.Source,
+		RequestTotal:          total,
+		RequestUp:             snap.upCount,
+		RequestSlow:           snap.slowCount,
+		RequestDown:           snap.downCount,
+		TtftSumMs:             snap.ttftSumMs,
+		TtftCount:             snap.ttftCount,
+		CacheInputTokens:      snap.cacheInputTokens,
+		CacheHitTokens:        snap.cacheHitTokens,
+		CachedOnlyInputTokens: snap.cachedOnlyInputTokens,
+		CachedOnlyHitTokens:   snap.cachedOnlyHitTokens,
+	}, stat, snap.lastSampleTs)
 }
 
 func cleanupExpiredData(beatRetentionHours int, statRetentionDays int) {

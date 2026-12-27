@@ -22,7 +22,6 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { ChannelMonitor } from '../types'
-import { monitorPairKey } from '../constants'
 
 const apiMocks = vi.hoisted(() => ({
   getGroupModels: vi.fn(),
@@ -41,7 +40,8 @@ const { MonitorDialog } = await import('../components/monitor-dialog')
 
 function renderDialog(options: {
   editData?: ChannelMonitor
-  takenPairs?: string[]
+  takenGroups?: string[]
+  maxCacheRatePeriodHours?: number
   onSave?: (values: unknown) => void
 }) {
   const client = new QueryClient({
@@ -56,7 +56,8 @@ function renderDialog(options: {
         onOpenChange={vi.fn()}
         editData={options.editData}
         groups={['default', 'vip']}
-        takenPairs={options.takenPairs ?? []}
+        takenGroups={options.takenGroups ?? []}
+        maxCacheRatePeriodHours={options.maxCacheRatePeriodHours ?? 168}
         onSave={onSave}
       />
     </QueryClientProvider>
@@ -66,7 +67,7 @@ function renderDialog(options: {
 }
 
 describe('MonitorDialog', () => {
-  test('loads models scoped to the selected group', async () => {
+  test('loads probe models scoped to the selected group', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5', 'claude-4'])
 
     renderDialog({
@@ -90,8 +91,6 @@ describe('MonitorDialog', () => {
 
     renderDialog({})
 
-    // A group-less request would return every model in the deployment, which is
-    // not routable for the monitor being created.
     await waitFor(() => {
       expect(apiMocks.getGroupModels).not.toHaveBeenCalled()
     })
@@ -100,7 +99,7 @@ describe('MonitorDialog', () => {
     ).toBeInTheDocument()
   })
 
-  test('blocks submission and reports the clash for an already monitored pair', async () => {
+  test('blocks submission and reports the clash for an already monitored group', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -113,20 +112,20 @@ describe('MonitorDialog', () => {
         enabled: true,
         sort: 0,
       },
-      takenPairs: [monitorPairKey('vip', 'gpt-5')],
+      takenGroups: ['vip'],
     })
 
     await user.click(screen.getByRole('button', { name: 'Update' }))
 
     await waitFor(() => {
       expect(
-        screen.getByText('This group and model pair is already monitored.')
+        screen.getByText('This group is already monitored.')
       ).toBeInTheDocument()
     })
     expect(onSave).not.toHaveBeenCalled()
   })
 
-  test('submits the edited monitor when the pair is free', async () => {
+  test('submits default cache rate config when edited monitor is saved', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -152,11 +151,14 @@ describe('MonitorDialog', () => {
         icon: 'OpenAI',
         enabled: true,
         uptime_scope: 'recent',
+        cache_rate_scope: 'all',
+        cache_rate_period_hours: 24,
+        cache_rate_offset: 0,
       })
     })
   })
 
-  test('submits the chosen success rate window for the monitor', async () => {
+  test('submits custom rolling cache rate period and percentage offset', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -170,18 +172,21 @@ describe('MonitorDialog', () => {
         enabled: true,
         sort: 0,
         uptime_scope: 'recent',
+        cache_rate_scope: 'all',
       },
     })
 
-    await user.click(screen.getByDisplayValue('Recent windows'))
+    await user.click(screen.getByDisplayValue('All requests (retained history)'))
     await user.click(
-      await screen.findByRole('option', { name: 'All historical samples' })
+      await screen.findByRole('option', { name: 'Custom rolling period' })
     )
-    expect(
-      screen.getByText(
-        'Recent windows count every scored request in those trend slots. All historical samples use the retained hourly totals.'
-      )
-    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '6h' }))
+
+    const offsetInput = screen.getByLabelText('Cache rate display offset (%)')
+    await user.clear(offsetInput)
+    await user.type(offsetInput, '2.5')
+
     await user.click(screen.getByRole('button', { name: 'Update' }))
 
     await waitFor(() => {
@@ -191,7 +196,10 @@ describe('MonitorDialog', () => {
         model: 'gpt-5',
         icon: 'OpenAI',
         enabled: true,
-        uptime_scope: 'all',
+        uptime_scope: 'recent',
+        cache_rate_scope: 'period',
+        cache_rate_period_hours: 6,
+        cache_rate_offset: 2.5,
       })
     })
   })

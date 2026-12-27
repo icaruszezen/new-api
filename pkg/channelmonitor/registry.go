@@ -2,6 +2,7 @@ package channelmonitor
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 
@@ -17,14 +18,14 @@ const (
 	MaxMonitorIconLength = 128
 )
 
-// registry 缓存已解析的监控项，并按 group|model 建索引供请求热路径查询。
+// registry 缓存已解析的监控项，并按 group 建索引供请求热路径查询。
 // 配置存在 option 表中并由 SyncOptions 周期性热更新，因此这里以原始 JSON
 // 字符串作为版本标记，只在内容变化时重建。
 type registry struct {
 	mu       sync.RWMutex
 	raw      string
 	monitors []Monitor
-	byPair   map[string]Monitor
+	byGroup  map[string][]Monitor
 }
 
 var monitorRegistry registry
@@ -49,19 +50,19 @@ func EnabledMonitors() []Monitor {
 	return out
 }
 
-// Lookup 按 (group, model) 查找启用中的监控项，供请求埋点在热路径调用。
-func Lookup(group string, modelName string) (Monitor, bool) {
-	if group == "" || modelName == "" {
-		return Monitor{}, false
+// LookupByGroup 按分组查找启用中的监控项，供请求埋点在热路径调用。
+// 返回切片以兼容旧版配置里同分组可能残留多条监控项的平滑升级。
+func LookupByGroup(group string) []Monitor {
+	if group == "" {
+		return nil
 	}
 	snapshot := monitorRegistry.load()
-	monitor, ok := snapshot.byPair[pairKey(group, modelName)]
-	return monitor, ok
+	return snapshot.byGroup[group]
 }
 
 type registrySnapshot struct {
 	monitors []Monitor
-	byPair   map[string]Monitor
+	byGroup  map[string][]Monitor
 }
 
 func (r *registry) load() registrySnapshot {
@@ -69,7 +70,7 @@ func (r *registry) load() registrySnapshot {
 
 	r.mu.RLock()
 	if r.raw == raw {
-		snapshot := registrySnapshot{monitors: r.monitors, byPair: r.byPair}
+		snapshot := registrySnapshot{monitors: r.monitors, byGroup: r.byGroup}
 		r.mu.RUnlock()
 		return snapshot
 	}
@@ -79,28 +80,24 @@ func (r *registry) load() registrySnapshot {
 	if err != nil {
 		common.SysError("failed to parse channel monitoring monitors: " + err.Error())
 		r.mu.RLock()
-		snapshot := registrySnapshot{monitors: r.monitors, byPair: r.byPair}
+		snapshot := registrySnapshot{monitors: r.monitors, byGroup: r.byGroup}
 		r.mu.RUnlock()
 		return snapshot
 	}
-	byPair := make(map[string]Monitor, len(monitors))
+	byGroup := make(map[string][]Monitor, len(monitors))
 	for _, monitor := range monitors {
 		if monitor.Enabled {
-			byPair[pairKey(monitor.Group, monitor.Model)] = monitor
+			byGroup[monitor.Group] = append(byGroup[monitor.Group], monitor)
 		}
 	}
 
 	r.mu.Lock()
 	r.raw = raw
 	r.monitors = monitors
-	r.byPair = byPair
-	snapshot := registrySnapshot{monitors: r.monitors, byPair: r.byPair}
+	r.byGroup = byGroup
+	snapshot := registrySnapshot{monitors: r.monitors, byGroup: r.byGroup}
 	r.mu.Unlock()
 	return snapshot
-}
-
-func pairKey(group string, modelName string) string {
-	return group + "\x00" + modelName
 }
 
 // ParseMonitors 解析监控项 JSON 数组并按展示顺序排序。空输入返回空切片。
@@ -124,8 +121,9 @@ func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelIn
 		return nil, fmt.Errorf("at most %d channel monitors are allowed", MaxMonitors)
 	}
 
+	maxPeriodHours := channel_monitoring_setting.MaxCacheRatePeriodHours()
 	seenIds := make(map[string]struct{}, len(monitors))
-	seenPairs := make(map[string]struct{}, len(monitors))
+	seenGroups := make(map[string]struct{}, len(monitors))
 	normalized := make([]Monitor, 0, len(monitors))
 
 	for index := range monitors {
@@ -149,7 +147,7 @@ func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelIn
 			return nil, fmt.Errorf("monitor %q: group is required", monitor.Name)
 		}
 		if monitor.Model == "" {
-			return nil, fmt.Errorf("monitor %q: model is required", monitor.Name)
+			return nil, fmt.Errorf("monitor %q: probe model is required", monitor.Name)
 		}
 		if groupExists != nil && !groupExists(monitor.Group) {
 			return nil, fmt.Errorf("monitor %q: group %q does not exist", monitor.Name, monitor.Group)
@@ -158,11 +156,10 @@ func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelIn
 			return nil, fmt.Errorf("monitor %q: model %q is not available in group %q", monitor.Name, monitor.Model, monitor.Group)
 		}
 
-		pair := pairKey(monitor.Group, monitor.Model)
-		if _, exists := seenPairs[pair]; exists {
-			return nil, fmt.Errorf("duplicated monitor for group %q and model %q", monitor.Group, monitor.Model)
+		if _, exists := seenGroups[monitor.Group]; exists {
+			return nil, fmt.Errorf("duplicated monitor for group %q", monitor.Group)
 		}
-		seenPairs[pair] = struct{}{}
+		seenGroups[monitor.Group] = struct{}{}
 
 		if monitor.Id == "" {
 			monitor.Id = common.GetRandomString(16)
@@ -180,6 +177,33 @@ func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelIn
 			return nil, fmt.Errorf("monitor %q: %w", monitor.Name, err)
 		}
 		monitor.UptimeScope = scope
+
+		cacheScope, err := normalizeCacheRateScope(monitor.CacheRateScope)
+		if err != nil {
+			return nil, fmt.Errorf("monitor %q: %w", monitor.Name, err)
+		}
+		monitor.CacheRateScope = cacheScope
+
+		if cacheScope == CacheRateScopePeriod {
+			hours := monitor.CacheRatePeriodHours
+			if hours == 0 {
+				hours = DefaultCacheRatePeriodHours
+			}
+			if hours < MinCacheRatePeriodHours || hours > maxPeriodHours {
+				return nil, fmt.Errorf("monitor %q: cache rate period hours must be between %d and %d", monitor.Name, MinCacheRatePeriodHours, maxPeriodHours)
+			}
+			monitor.CacheRatePeriodHours = hours
+		} else {
+			monitor.CacheRatePeriodHours = 0
+		}
+
+		if math.IsNaN(monitor.CacheRateOffset) || math.IsInf(monitor.CacheRateOffset, 0) ||
+			monitor.CacheRateOffset < MinCacheRateOffset || monitor.CacheRateOffset > MaxCacheRateOffset {
+			return nil, fmt.Errorf("monitor %q: cache rate offset must be between %.0f and %.0f", monitor.Name, MinCacheRateOffset, MaxCacheRateOffset)
+		}
+		if monitor.CacheRateOffset == 0 {
+			monitor.CacheRateOffset = 0
+		}
 
 		monitor.Sort = index
 		normalized = append(normalized, monitor)
@@ -204,6 +228,35 @@ func uptimeScopeOf(monitor Monitor) string {
 		return UptimeScopeAll
 	}
 	return UptimeScopeRecent
+}
+
+func normalizeCacheRateScope(scope string) (string, error) {
+	switch strings.TrimSpace(scope) {
+	case "", CacheRateScopeAll:
+		return CacheRateScopeAll, nil
+	case CacheRateScopePeriod:
+		return CacheRateScopePeriod, nil
+	default:
+		return "", fmt.Errorf("cache rate scope must be %q or %q", CacheRateScopeAll, CacheRateScopePeriod)
+	}
+}
+
+func cacheRateScopeOf(monitor Monitor) string {
+	if strings.TrimSpace(monitor.CacheRateScope) == CacheRateScopePeriod {
+		return CacheRateScopePeriod
+	}
+	return CacheRateScopeAll
+}
+
+func cacheRatePeriodHoursOf(monitor Monitor, maxHours int) int {
+	hours := monitor.CacheRatePeriodHours
+	if hours < MinCacheRatePeriodHours {
+		hours = DefaultCacheRatePeriodHours
+	}
+	if maxHours > 0 && hours > maxHours {
+		hours = maxHours
+	}
+	return hours
 }
 
 func sortMonitors(monitors []Monitor) {

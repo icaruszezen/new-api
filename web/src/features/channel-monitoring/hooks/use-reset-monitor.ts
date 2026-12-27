@@ -21,12 +21,13 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { resetChannelMonitor } from '../api'
+import { resetChannelMonitor, resetChannelMonitorCacheRate } from '../api'
 
 export function useResetMonitor() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
   const [isResetting, setIsResetting] = useState(false)
+  const [isResettingCacheRate, setIsResettingCacheRate] = useState(false)
 
   const resetMonitor = async (id: string) => {
     setIsResetting(true)
@@ -52,5 +53,34 @@ export function useResetMonitor() {
     }
   }
 
-  return { resetMonitor, isResetting }
+  const resetMonitorCacheRate = async (id: string) => {
+    setIsResettingCacheRate(true)
+    try {
+      const response = await resetChannelMonitorCacheRate(id)
+      if (!response.success) {
+        toast.error(response.message || t('Failed to reset cache rate history'))
+        return false
+      }
+      queryClient.invalidateQueries({ queryKey: ['channel-monitoring-config'] })
+      queryClient.invalidateQueries({ queryKey: ['channel-monitoring-status'] })
+      toast.success(t('Cache rate history has been reset.'))
+      return true
+    } catch (error) {
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : t('Failed to reset cache rate history')
+      )
+      return false
+    } finally {
+      setIsResettingCacheRate(false)
+    }
+  }
+
+  return {
+    resetMonitor,
+    isResetting,
+    resetMonitorCacheRate,
+    isResettingCacheRate,
+  }
 }

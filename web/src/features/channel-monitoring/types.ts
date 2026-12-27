@@ -27,35 +27,34 @@ export type MonitorStatus = 'up' | 'degraded' | 'down' | 'unknown'
 export type Beat = {
   ts: number
   status: number
-  ttft_ms: number
-  request_total?: number
-  request_up?: number
-  request_slow?: number
-  request_down?: number
+  success_rate?: number | null
 }
 
 /**
- * Public status card payload. The backend deliberately omits group and channel
- * identity so the page can stay reachable without authentication.
+ * Public status card payload. The backend deliberately omits group, channel,
+ * probe model, and offset configuration so the page stays safe without auth.
  */
 export type MonitorView = {
   id: string
   name: string
-  model: string
   icon: string
   status: MonitorStatus
   avg_ttft_ms: number
-  ping_ms: number
   /** Null means no samples yet; 0 means every sample failed. */
   uptime: number | null
+  /** Present only when show_cache_rate is enabled and samples exist. */
+  cache_rate?: number | null
   beats: Beat[]
 }
 
 export type ChannelMonitoringStatus = {
   enabled: boolean
+  show_cache_rate: boolean
   sample_window_seconds: number
-  /** Slot count behind the availability trend bar. */
+  /** Slot count behind the 1-hour availability trend bar (12 × 5m). */
   beat_limit: number
+  /** Unix timestamp (seconds) of the earliest 5-minute slot in the bar. */
+  window_start_ts?: number
   monitors: MonitorView[]
 }
 
@@ -68,8 +67,14 @@ export type ChannelMonitor = {
   icon?: string
   enabled: boolean
   sort: number
-  /** recent = recent trend windows; all = retained hourly totals. */
+  /** recent = last 1 hour (12 × 5m); all = retained hourly totals. */
   uptime_scope?: string
+  /** all = retained hourly totals (default); period = custom rolling hours. */
+  cache_rate_scope?: string
+  /** Rolling window in hours when cache_rate_scope is period. */
+  cache_rate_period_hours?: number
+  /** Display-only percentage adjustment (-100 to +100). */
+  cache_rate_offset?: number
 }
 
 export type AdminMonitor = ChannelMonitor & {
@@ -78,5 +83,8 @@ export type AdminMonitor = ChannelMonitor & {
 
 export type ChannelMonitorsConfig = {
   enabled: boolean
+  show_cache_rate: boolean
+  cache_rate_exclude_uncached: boolean
+  max_cache_rate_period_hours: number
   monitors: AdminMonitor[]
 }

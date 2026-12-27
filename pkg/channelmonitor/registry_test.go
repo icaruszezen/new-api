@@ -1,6 +1,8 @@
 package channelmonitor
 
 import (
+	"fmt"
+	"math"
 	"strings"
 	"testing"
 
@@ -41,8 +43,8 @@ func TestParseMonitorsRejectsMalformedJSON(t *testing.T) {
 
 func TestValidateMonitorsNormalizesAndAssignsIdentity(t *testing.T) {
 	normalized, err := ValidateMonitors([]Monitor{
-		{Name: "  Pro  ", Group: " vip ", Model: " gpt-5 ", Enabled: true, Sort: 99},
-		{Id: "keep-me", Name: "Plus", Group: "default", Model: "gpt-5", Enabled: false},
+		{Name: "  Pro  ", Group: " vip ", Model: " gpt-5 ", Enabled: true, Sort: 99, CacheRateScope: CacheRateScopePeriod, CacheRateOffset: 2.5},
+		{Id: "keep-me", Name: "Plus", Group: "default", Model: "gpt-5", Enabled: false, CacheRateScope: CacheRateScopeAll, CacheRatePeriodHours: 12, CacheRateOffset: -3},
 	}, allowAll, allowAllPairs)
 	require.NoError(t, err)
 	require.Len(t, normalized, 2)
@@ -51,35 +53,34 @@ func TestValidateMonitorsNormalizesAndAssignsIdentity(t *testing.T) {
 	assert.Equal(t, "vip", normalized[0].Group)
 	assert.Equal(t, "gpt-5", normalized[0].Model)
 	assert.NotEmpty(t, normalized[0].Id, "a missing id must be generated so beats stay attributable")
-	// Sort is rewritten from the submitted order so the admin list order wins.
 	assert.Equal(t, 0, normalized[0].Sort)
+	assert.Equal(t, CacheRateScopePeriod, normalized[0].CacheRateScope)
+	assert.Equal(t, DefaultCacheRatePeriodHours, normalized[0].CacheRatePeriodHours)
+	assert.InDelta(t, 2.5, normalized[0].CacheRateOffset, 0.0001)
 
 	assert.Equal(t, "keep-me", normalized[1].Id, "an existing id must survive so historical beats stay linked")
 	assert.Equal(t, 1, normalized[1].Sort)
 	assert.Equal(t, UptimeScopeRecent, normalized[0].UptimeScope)
 	assert.Equal(t, UptimeScopeRecent, normalized[1].UptimeScope)
+	assert.Equal(t, CacheRateScopeAll, normalized[1].CacheRateScope)
+	assert.Zero(t, normalized[1].CacheRatePeriodHours)
+	assert.InDelta(t, -3.0, normalized[1].CacheRateOffset, 0.0001)
 }
 
-func TestParseMonitorsReadsUptimeScopeAndDefaultsMissingToEmpty(t *testing.T) {
+func TestParseMonitorsReadsScopesAndDefaultsMissing(t *testing.T) {
 	monitors, err := ParseMonitors(`[
 		{"id":"a","name":"Recent","group":"default","model":"gpt-5","enabled":true,"sort":1},
-		{"id":"b","name":"All","group":"vip","model":"gpt-5","enabled":true,"sort":2,"uptime_scope":"all"}
+		{"id":"b","name":"All","group":"vip","model":"gpt-5","enabled":true,"sort":2,"uptime_scope":"all","cache_rate_scope":"period","cache_rate_period_hours":6,"cache_rate_offset":2}
 	]`)
 	require.NoError(t, err)
 	require.Len(t, monitors, 2)
 	assert.Empty(t, monitors[0].UptimeScope)
 	assert.Equal(t, UptimeScopeRecent, uptimeScopeOf(monitors[0]))
+	assert.Equal(t, CacheRateScopeAll, cacheRateScopeOf(monitors[0]))
 	assert.Equal(t, UptimeScopeAll, monitors[1].UptimeScope)
-}
-
-func TestValidateMonitorsNormalizesUptimeScope(t *testing.T) {
-	normalized, err := ValidateMonitors([]Monitor{
-		{Name: "Recent", Group: "default", Model: "gpt-5", UptimeScope: "  "},
-		{Name: "All", Group: "vip", Model: "gpt-5", UptimeScope: UptimeScopeAll},
-	}, allowAll, allowAllPairs)
-	require.NoError(t, err)
-	assert.Equal(t, UptimeScopeRecent, normalized[0].UptimeScope)
-	assert.Equal(t, UptimeScopeAll, normalized[1].UptimeScope)
+	assert.Equal(t, CacheRateScopePeriod, cacheRateScopeOf(monitors[1]))
+	assert.Equal(t, 6, monitors[1].CacheRatePeriodHours)
+	assert.InDelta(t, 2.0, monitors[1].CacheRateOffset, 0.0001)
 }
 
 func TestValidateMonitorsRejectsInvalidInput(t *testing.T) {
@@ -112,11 +113,11 @@ func TestValidateMonitorsRejectsInvalidInput(t *testing.T) {
 			wantMessage:  "group is required",
 		},
 		{
-			name:         "missing model",
+			name:         "missing probe model",
 			monitors:     []Monitor{{Name: "Pro", Group: "default"}},
 			groupExists:  allowAll,
 			modelInGroup: allowAllPairs,
-			wantMessage:  "model is required",
+			wantMessage:  "probe model is required",
 		},
 		{
 			name:         "unknown group",
@@ -133,10 +134,10 @@ func TestValidateMonitorsRejectsInvalidInput(t *testing.T) {
 			wantMessage:  "is not available in group",
 		},
 		{
-			name: "duplicated group and model pair",
+			name: "duplicated group even with different models",
 			monitors: []Monitor{
 				{Name: "Pro", Group: "default", Model: "gpt-5"},
-				{Name: "Pro copy", Group: "default", Model: "gpt-5"},
+				{Name: "Claude", Group: "default", Model: "claude-sonnet-4"},
 			},
 			groupExists:  allowAll,
 			modelInGroup: allowAllPairs,
@@ -159,6 +160,41 @@ func TestValidateMonitorsRejectsInvalidInput(t *testing.T) {
 			modelInGroup: allowAllPairs,
 			wantMessage:  "uptime scope must be",
 		},
+		{
+			name:         "invalid cache rate scope",
+			monitors:     []Monitor{{Name: "Pro", Group: "default", Model: "gpt-5", CacheRateScope: "recent"}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "cache rate scope must be",
+		},
+		{
+			name:         "negative cache rate period hours",
+			monitors:     []Monitor{{Name: "Pro", Group: "default", Model: "gpt-5", CacheRateScope: CacheRateScopePeriod, CacheRatePeriodHours: -1}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "cache rate period hours must be between",
+		},
+		{
+			name:         "cache rate period hours above retention max",
+			monitors:     []Monitor{{Name: "Pro", Group: "default", Model: "gpt-5", CacheRateScope: CacheRateScopePeriod, CacheRatePeriodHours: 999}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "cache rate period hours must be between",
+		},
+		{
+			name:         "cache rate offset above 100",
+			monitors:     []Monitor{{Name: "Pro", Group: "default", Model: "gpt-5", CacheRateOffset: 100.5}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "cache rate offset must be between",
+		},
+		{
+			name:         "cache rate offset NaN",
+			monitors:     []Monitor{{Name: "Pro", Group: "default", Model: "gpt-5", CacheRateOffset: math.NaN()}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "cache rate offset must be between",
+		},
 	}
 
 	for _, testCase := range cases {
@@ -175,8 +211,8 @@ func TestValidateMonitorsEnforcesMaxCount(t *testing.T) {
 	for index := 0; index <= MaxMonitors; index++ {
 		monitors = append(monitors, Monitor{
 			Name:  "Monitor",
-			Group: "default",
-			Model: "model-" + strings.Repeat("x", index+1),
+			Group: fmt.Sprintf("group-%d", index),
+			Model: "gpt-5",
 		})
 	}
 
@@ -213,11 +249,11 @@ func resetMonitorRegistry() {
 	monitorRegistry.mu.Lock()
 	monitorRegistry.raw = ""
 	monitorRegistry.monitors = nil
-	monitorRegistry.byPair = nil
+	monitorRegistry.byGroup = nil
 	monitorRegistry.mu.Unlock()
 }
 
-func TestValidateMonitorsAllowsSameModelAcrossGroups(t *testing.T) {
+func TestValidateMonitorsAllowsSameProbeModelAcrossGroups(t *testing.T) {
 	normalized, err := ValidateMonitors([]Monitor{
 		{Name: "Default", Group: "default", Model: "gpt-5"},
 		{Name: "VIP", Group: "vip", Model: "gpt-5"},

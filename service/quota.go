@@ -385,9 +385,20 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	var cacheStats *channelmonitor.CacheStats
+	if usage != nil && !common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) && usage.PromptTokens > 0 {
+		cacheRead := max(usage.PromptTokensDetails.CachedTokens, 0)
+		cacheWrite := max(usage.PromptTokensDetails.CacheCreationTokensTotal(), 0)
+		cacheTotal := cacheRead + cacheWrite
+		totalInput := max(usage.PromptTokens, cacheTotal)
+		cacheStats = &channelmonitor.CacheStats{
+			InputTokens: int64(totalInput),
+			CacheTokens: int64(min(cacheTotal, totalInput)),
+		}
+	}
 	gopool.Go(func() {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(usage.CompletionTokens))
-		channelmonitor.RecordRelaySample(relayInfo, true)
+		channelmonitor.RecordRelaySample(relayInfo, true, cacheStats)
 	})
 }
 

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Gauge, Timer } from 'lucide-react'
+import { Database, Timer } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -24,6 +24,7 @@ import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { getLobeIcon } from '@/lib/lobe-icon'
+import { cn } from '@/lib/utils'
 
 import { hslForPct } from '../lib/monitor-colors'
 import type { MonitorStatus, MonitorView } from '../types'
@@ -31,8 +32,14 @@ import { BeatBar } from './beat-bar'
 
 type MonitorCardProps = {
   monitor: MonitorView
-  /** Slot count behind the availability trend bar. */
+  /** Slot count behind the 1-hour availability trend bar (12 × 5m). */
   slots: number
+  /** Whether the global cache rate display switch is enabled. */
+  showCacheRate?: boolean
+  /** Server-aligned start timestamp (seconds) of the earliest 5m slot. */
+  windowStartTs?: number
+  /** Duration of each trend slot in seconds. */
+  windowSeconds?: number
   /** Seconds until the status page refetches; omitted when the parent has no clock. */
   countdown?: number
 }
@@ -53,7 +60,7 @@ function statusBadgeClass(status: MonitorStatus): string {
 function MetricTile(props: {
   icon: ReactNode
   label: string
-  value: number
+  displayValue: string | null
   unit: string
 }) {
   return (
@@ -66,9 +73,9 @@ function MetricTile(props: {
       </div>
       <div className='mt-1 flex items-baseline gap-1'>
         <span className='text-xl leading-none font-semibold tabular-nums'>
-          {props.value > 0 ? props.value : '--'}
+          {props.displayValue ?? '--'}
         </span>
-        {props.value > 0 && (
+        {props.displayValue !== null && (
           <span className='text-muted-foreground text-xs'>{props.unit}</span>
         )}
       </div>
@@ -86,6 +93,14 @@ export function MonitorCard(props: MonitorCardProps) {
     down: t('Abnormal'),
     unknown: t('No data'),
   }
+
+  const ttftDisplay =
+    props.monitor.avg_ttft_ms > 0 ? String(props.monitor.avg_ttft_ms) : null
+  const cacheRateDisplay =
+    typeof props.monitor.cache_rate === 'number' &&
+    Number.isFinite(props.monitor.cache_rate)
+      ? props.monitor.cache_rate.toFixed(1)
+      : null
 
   return (
     <Card className='rounded-2xl py-5'>
@@ -112,43 +127,39 @@ export function MonitorCard(props: MonitorCardProps) {
                 {statusLabel[props.monitor.status]}
               </Badge>
             </div>
-            <div className='text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1.5 text-xs'>
-              {vendorName ? (
-                <>
-                  <span
-                    aria-hidden='true'
-                    className='flex shrink-0 items-center'
-                  >
-                    {getLobeIcon(props.monitor.icon, 12)}
-                  </span>
-                  <span className='shrink-0'>{vendorName}</span>
-                </>
-              ) : null}
-              <span
-                className='min-w-0 truncate font-mono'
-                title={props.monitor.model}
-              >
-                {props.monitor.model}
-              </span>
-            </div>
+            {vendorName ? (
+              <div className='text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1.5 text-xs'>
+                <span aria-hidden='true' className='flex shrink-0 items-center'>
+                  {getLobeIcon(props.monitor.icon, 12)}
+                </span>
+                <span className='truncate'>{vendorName}</span>
+              </div>
+            ) : null}
           </div>
         </div>
       </CardHeader>
 
       <CardContent className='space-y-4 px-5'>
-        <div className='grid grid-cols-2 gap-2'>
+        <div
+          className={cn(
+            'grid gap-2',
+            props.showCacheRate ? 'grid-cols-2' : 'grid-cols-1'
+          )}
+        >
           <MetricTile
             icon={<Timer className='size-3.5' />}
             label={t('First token')}
-            value={props.monitor.avg_ttft_ms}
+            displayValue={ttftDisplay}
             unit='ms'
           />
-          <MetricTile
-            icon={<Gauge className='size-3.5' />}
-            label={t('Endpoint ping')}
-            value={props.monitor.ping_ms}
-            unit='ms'
-          />
+          {props.showCacheRate ? (
+            <MetricTile
+              icon={<Database className='size-3.5' />}
+              label={t('Cache rate')}
+              displayValue={cacheRateDisplay}
+              unit='%'
+            />
+          ) : null}
         </div>
 
         <div className='flex items-baseline justify-between gap-2'>
@@ -177,7 +188,12 @@ export function MonitorCard(props: MonitorCardProps) {
             )}
           </div>
           <TooltipProvider delay={80}>
-            <BeatBar beats={props.monitor.beats} slots={props.slots} />
+            <BeatBar
+              beats={props.monitor.beats}
+              slots={props.slots}
+              windowStartTs={props.windowStartTs}
+              windowSeconds={props.windowSeconds}
+            />
           </TooltipProvider>
         </div>
       </CardContent>

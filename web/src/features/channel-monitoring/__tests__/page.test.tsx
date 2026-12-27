@@ -44,20 +44,20 @@ describe('ChannelMonitoring page', () => {
     statusMocks.useMonitoringStatus.mockReturnValue({
       data: {
         enabled: true,
-        sample_window_seconds: 20,
-        beat_limit: 60,
+        show_cache_rate: false,
+        sample_window_seconds: 300,
+        beat_limit: 12,
+        window_start_ts: 1_700_000_100,
         monitors: [
           {
             id: 'm1',
             name: 'ChatGPT-Pro',
-            model: 'gpt-5-sol',
             icon: 'OpenAI',
             status: 'up',
             avg_ttft_ms: 3201,
-            ping_ms: 196,
             uptime: 100,
             beats: [
-              { ts: 1_700_000_000, status: BEAT_STATUS_UP, ttft_ms: 3201 },
+              { ts: 1_700_000_100, status: BEAT_STATUS_UP, success_rate: 100 },
             ],
           },
         ],
@@ -89,8 +89,9 @@ describe('ChannelMonitoring page', () => {
     statusMocks.useMonitoringStatus.mockReturnValue({
       data: {
         enabled: true,
-        sample_window_seconds: 20,
-        beat_limit: 60,
+        show_cache_rate: false,
+        sample_window_seconds: 300,
+        beat_limit: 12,
         monitors: [],
       },
       isLoading: false,
@@ -113,20 +114,20 @@ describe('ChannelMonitoring page', () => {
     statusMocks.useMonitoringStatus.mockReturnValue({
       data: {
         enabled: true,
-        sample_window_seconds: 20,
-        beat_limit: 60,
+        show_cache_rate: false,
+        sample_window_seconds: 300,
+        beat_limit: 12,
+        window_start_ts: 1_700_000_100,
         monitors: [
           {
             id: 'm1',
             name: 'ChatGPT-Pro',
-            model: 'gpt-5-sol',
             icon: 'OpenAI',
             status: 'up',
             avg_ttft_ms: 3201,
-            ping_ms: 196,
             uptime: 100,
             beats: [
-              { ts: 1_700_000_000, status: BEAT_STATUS_UP, ttft_ms: 3201 },
+              { ts: 1_700_000_100, status: BEAT_STATUS_UP, success_rate: 100 },
             ],
           },
         ],

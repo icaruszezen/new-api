@@ -29,11 +29,9 @@ function makeMonitor(overrides: Partial<MonitorView> = {}): MonitorView {
   return {
     id: 'm1',
     name: 'gpt-channel',
-    model: 'gpt-5',
     icon: 'OpenAI',
     status: 'up',
     avg_ttft_ms: 1200,
-    ping_ms: 40,
     uptime: 99.5,
     beats: [],
     ...overrides,

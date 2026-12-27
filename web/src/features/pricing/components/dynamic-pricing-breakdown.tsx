@@ -28,11 +28,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 import {
   BILLING_PRICING_VARS,
   MATCH_CONTAINS,
-  MATCH_EQ,
   MATCH_EXISTS,
-  MATCH_GTE,
-  MATCH_LT,
-  MATCH_RANGE,
   SOURCE_TIME,
   normalizeTierLabel,
   parseTiersFromExpr,
@@ -44,7 +40,12 @@ import {
   type RequestRuleGroup,
   type RequestRuleTrace,
   type TierCondition,
+  type TimeCondition,
 } from '../lib/billing-expr'
+import {
+  formatTimeConditionLabel,
+  formatTimeConditionsSummary,
+} from '../lib/time-format'
 
 type DynamicPricingBreakdownProps = {
   billingExpr: string | null | undefined
@@ -81,13 +82,6 @@ const OP_LABELS: Record<string, string> = {
   '>': '>',
   '>=': '≥',
 }
-const TIME_FUNC_LABELS: Record<string, string> = {
-  hour: 'Hour',
-  minute: 'Minute',
-  weekday: 'Weekday',
-  month: 'Month',
-  day: 'Day',
-}
 
 function formatTokenHint(value: string | number): string {
   const n = Number(value)
@@ -120,17 +114,7 @@ function describeCondition(
   t: (key: string) => string
 ): string {
   if (cond.source === SOURCE_TIME) {
-    const fn = t(TIME_FUNC_LABELS[cond.timeFunc] || cond.timeFunc)
-    const tz = cond.timezone || 'UTC'
-    if (cond.mode === MATCH_RANGE) {
-      return `${fn} ${cond.rangeStart}:00~${cond.rangeEnd}:00 (${tz})`
-    }
-    const opMap: Record<string, string> = {
-      [MATCH_EQ]: '=',
-      [MATCH_GTE]: '≥',
-      [MATCH_LT]: '<',
-    }
-    return `${fn} ${opMap[cond.mode] || '='} ${cond.value} (${tz})`
+    return formatTimeConditionLabel(cond, t)
   }
   const src = cond.source === 'header' ? t('Header') : t('Body param')
   const path = cond.path || ''
@@ -148,11 +132,19 @@ function describeCondition(
   return `${src} ${path} ${opMap[cond.mode] || '='} ${cond.value}`
 }
 
+function isTimeCondition(cond: RequestCondition): cond is TimeCondition {
+  return cond.source === SOURCE_TIME
+}
+
 function describeGroup(
   group: RequestRuleGroup,
   t: (key: string) => string
 ): string {
-  const description = (group.conditions || [])
+  const conditions = group.conditions || []
+  if (conditions.length > 0 && conditions.every(isTimeCondition)) {
+    return formatTimeConditionsSummary(conditions, t, ' && ')
+  }
+  const description = conditions
     .map((condition) => describeCondition(condition, t))
     .join(' && ')
   return description || group.conditionText || ''
@@ -465,7 +457,7 @@ export function DynamicPricingBreakdown({
                 >
                   <span
                     className={cn(
-                      'text-foreground break-all',
+                      'text-foreground min-w-0 wrap-break-word',
                       compact ? 'text-xs' : 'text-sm'
                     )}
                   >

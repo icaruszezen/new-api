@@ -148,4 +148,36 @@ describe('next model square group pricing dialog', () => {
     expect(screen.getByText('standard')).toBeVisible()
     expect(screen.getByText('long_context')).toBeVisible()
   })
+
+  test('renders weekday half-open ranges without including the excluded end day', () => {
+    const weekdayPeakExpr =
+      '(tier("base", p * 1 + c * 4 + cr * 0.02)) * (weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") < 6 && hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12 ? 2 : 1) * (weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") < 6 && hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18 ? 2 : 1)'
+
+    render(
+      <GroupPricingDialog
+        model={makeModel({
+          model_name: 'deepseek-v4.1-flash',
+          billing_mode: 'tiered_expr',
+          billing_expr: weekdayPeakExpr,
+        })}
+        usableGroup={usableGroup}
+        groupRatio={{ default: 1, vip: 0.8, promo: 0.038 }}
+        tokenUnit='M'
+        showRechargePrice={false}
+        priceRate={1}
+        usdExchangeRate={1}
+        now={new Date('2026-06-20T02:00:00Z')}
+        onClose={vi.fn()}
+      />
+    )
+
+    expect(
+      screen.getByText('Monday–Friday · 09:00–12:00 (Asia/Shanghai)')
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('Monday–Friday · 14:00–18:00 (Asia/Shanghai)')
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/Saturday/)).toBeNull()
+    expect(screen.queryByText(/1–6/)).toBeNull()
+  })
 })

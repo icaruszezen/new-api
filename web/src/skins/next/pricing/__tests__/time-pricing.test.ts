@@ -139,4 +139,114 @@ describe('time-based (peak/off-peak) pricing evaluation', () => {
       'Sunday (Asia/Shanghai)'
     )
   })
+
+  test('formats half-open weekday ranges as inclusive localized weekday names and deduplicates shared timezone', () => {
+    const model = dynamicModel(
+      '(tier("base", p * 1 + c * 4 + cr * 0.02)) * (weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") < 6 && hour("Asia/Shanghai") >= 9 && hour("Asia/Shanghai") < 12 ? 2 : 1) * (weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") < 6 && hour("Asia/Shanghai") >= 14 && hour("Asia/Shanghai") < 18 ? 2 : 1)'
+    )
+
+    // 2026-06-19 is Friday in Asia/Shanghai, 10:00 CST = 02:00 UTC -> active 2x
+    const fridayMorning = getTimePricingInfo(
+      model,
+      new Date('2026-06-19T02:00:00Z')
+    )
+    expect(fridayMorning.hasActiveRule).toBe(true)
+    expect(fridayMorning.activeMultiplier).toBe(2)
+
+    // 2026-06-20 is Saturday in Asia/Shanghai, 10:00 CST = 02:00 UTC -> inactive 1x
+    const saturdayMorning = getTimePricingInfo(
+      model,
+      new Date('2026-06-20T02:00:00Z')
+    )
+    expect(saturdayMorning.hasActiveRule).toBe(false)
+    expect(saturdayMorning.activeMultiplier).toBe(1)
+
+    const identityT = (key: string) => key
+    expect(formatTimeRuleSummary(fridayMorning.rules[0], identityT)).toBe(
+      'Monday–Friday · 09:00–12:00 (Asia/Shanghai)'
+    )
+    expect(formatTimeRuleSummary(fridayMorning.rules[1], identityT)).toBe(
+      'Monday–Friday · 14:00–18:00 (Asia/Shanghai)'
+    )
+  })
+
+  test.each([
+    [
+      'single-day weekday range collapses to one day',
+      '(weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") < 2 ? 2 : 1)',
+      'Monday (Asia/Shanghai)',
+    ],
+    [
+      'wrap-around weekday range crossing Sunday',
+      '(weekday("Asia/Shanghai") >= 5 || weekday("Asia/Shanghai") < 1 ? 2 : 1)',
+      'Friday–Sunday (Asia/Shanghai)',
+    ],
+    [
+      'wrap-around weekday range ending at domain min (0)',
+      '(weekday("Asia/Shanghai") >= 5 || weekday("Asia/Shanghai") < 0 ? 2 : 1)',
+      'Friday–Saturday (Asia/Shanghai)',
+    ],
+    [
+      'single-day wrap-around weekday range for Saturday only',
+      '(weekday("Asia/Shanghai") >= 6 || weekday("Asia/Shanghai") < 0 ? 2 : 1)',
+      'Saturday (Asia/Shanghai)',
+    ],
+    [
+      'month half-open range converts to inclusive bounds',
+      '(month("UTC") >= 1 && month("UTC") < 4 ? 1.5 : 1)',
+      'Calendar month 1–3 (UTC)',
+    ],
+    [
+      'month single-value range collapses to one month',
+      '(month("UTC") >= 1 && month("UTC") < 2 ? 1.5 : 1)',
+      'Calendar month 1 (UTC)',
+    ],
+    [
+      'month wrap-around range ending at domain min (1) resolves to December',
+      '(month("UTC") >= 11 || month("UTC") < 1 ? 1.5 : 1)',
+      'Calendar month 11–12 (UTC)',
+    ],
+    [
+      'day half-open range converts to inclusive bounds',
+      '(day("UTC") >= 1 && day("UTC") < 16 ? 1.5 : 1)',
+      'Day 1–15 (UTC)',
+    ],
+    [
+      'minute half-open range converts to inclusive bounds',
+      '(minute("UTC") >= 0 && minute("UTC") < 30 ? 1.5 : 1)',
+      'Minute 0–29 (UTC)',
+    ],
+    [
+      'empty weekday range (start == end) falls back to explicit comparison',
+      '(weekday("UTC") >= 1 && weekday("UTC") < 1 ? 2 : 1)',
+      'Weekday ≥ 1 && < 1 (UTC)',
+    ],
+    [
+      'empty hour range (start == end) falls back to explicit comparison',
+      '(hour("UTC") >= 9 && hour("UTC") < 9 ? 2 : 1)',
+      'Hour ≥ 9 && < 9 (UTC)',
+    ],
+    [
+      'single-sided weekday >= condition keeps operator form',
+      '(weekday("UTC") >= 1 ? 2 : 1)',
+      'Weekday ≥ 1 (UTC)',
+    ],
+    [
+      'single-sided weekday < condition keeps operator form',
+      '(weekday("UTC") < 6 ? 2 : 1)',
+      'Weekday < 6 (UTC)',
+    ],
+    [
+      'mixed timezones in one rule keep per-condition timezone suffixes',
+      '(weekday("Asia/Shanghai") >= 1 && weekday("Asia/Shanghai") < 6 && hour("UTC") >= 9 && hour("UTC") < 12 ? 2 : 1)',
+      'Monday–Friday (Asia/Shanghai) · 09:00–12:00 (UTC)',
+    ],
+  ])('formats %s', (_label, ruleExpr, expected) => {
+    const model = dynamicModel(`(tier("base", p * 1 + c * 2)) * ${ruleExpr}`)
+    const info = getTimePricingInfo(model, new Date('2026-06-15T10:00:00Z'))
+    const identityT = (key: string) => key
+
+    expect(info.rules).toHaveLength(1)
+    expect(formatTimeRuleSummary(info.rules[0], identityT)).toBe(expected)
+  })
 })

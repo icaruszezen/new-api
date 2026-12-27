@@ -375,7 +375,7 @@ function parseExprLiteral(raw: string): string | null {
 // Time function value domains. Values outside these ranges are invalid for
 // the corresponding time function (e.g. hour() is 0-23) and would otherwise
 // produce always-true conditions like hour >= -1 || hour < -5.
-const TIME_FUNC_RANGES: Record<TimeFunc, [number, number]> = {
+export const TIME_FUNC_RANGES: Record<TimeFunc, [number, number]> = {
   hour: [0, 23],
   minute: [0, 59],
   weekday: [0, 6],

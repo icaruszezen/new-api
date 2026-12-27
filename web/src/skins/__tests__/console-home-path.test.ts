@@ -145,6 +145,7 @@ describe('isNextConsolePath', () => {
     '/playground',
     '/chat/abc',
     '/chat2link',
+    '/health-monitor',
     '/channels',
     '/channel-monitoring-settings',
     '/iq-check-settings',

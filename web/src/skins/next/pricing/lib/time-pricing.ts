@@ -29,6 +29,7 @@ import {
   type TimeFunc,
 } from '@/features/pricing/lib/billing-expr'
 import { isDynamicPricingModel } from '@/features/pricing/lib/dynamic-price'
+import { formatTimeConditionsSummary } from '@/features/pricing/lib/time-format'
 import type { PricingModel } from '@/features/pricing/types'
 
 export type EvaluatedTimeRule = {
@@ -56,24 +57,6 @@ const WEEKDAY_INDEX: Record<string, number> = {
   Thu: 4,
   Fri: 5,
   Sat: 6,
-}
-
-const WEEKDAY_LABEL_KEYS: Record<number, string> = {
-  0: 'Sunday',
-  1: 'Monday',
-  2: 'Tuesday',
-  3: 'Wednesday',
-  4: 'Thursday',
-  5: 'Friday',
-  6: 'Saturday',
-}
-
-const TIME_FUNC_LABEL_KEYS: Record<TimeFunc, string> = {
-  hour: 'Hour',
-  minute: 'Minute',
-  weekday: 'Weekday',
-  month: 'Calendar month',
-  day: 'Day',
 }
 
 function getTimePartValue(
@@ -236,49 +219,9 @@ export function getTimePricingInfo(
   }
 }
 
-function padTwo(value: string): string {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return value
-  return String(Math.trunc(numeric)).padStart(2, '0')
-}
-
-export function formatTimeConditionLabel(
-  condition: TimeCondition,
-  t: (key: string) => string
-): string {
-  const tz = condition.timezone || 'UTC'
-
-  if (condition.timeFunc === 'hour' && condition.mode === MATCH_RANGE) {
-    return `${padTwo(condition.rangeStart)}:00–${padTwo(condition.rangeEnd)}:00 (${tz})`
-  }
-
-  if (condition.timeFunc === 'weekday' && condition.mode === MATCH_EQ) {
-    const dayIndex = Number(condition.value)
-    const dayKey = WEEKDAY_LABEL_KEYS[dayIndex]
-    const dayLabel = dayKey ? t(dayKey) : condition.value
-    return `${dayLabel} (${tz})`
-  }
-
-  const fnLabel = t(
-    TIME_FUNC_LABEL_KEYS[condition.timeFunc] || condition.timeFunc
-  )
-  if (condition.mode === MATCH_RANGE) {
-    return `${fnLabel} ${condition.rangeStart}–${condition.rangeEnd} (${tz})`
-  }
-
-  const opMap: Record<string, string> = {
-    [MATCH_EQ]: '=',
-    [MATCH_GTE]: '≥',
-    [MATCH_LT]: '<',
-  }
-  return `${fnLabel} ${opMap[condition.mode] || '='} ${condition.value} (${tz})`
-}
-
 export function formatTimeRuleSummary(
   rule: EvaluatedTimeRule,
   t: (key: string) => string
 ): string {
-  return rule.conditions
-    .map((condition) => formatTimeConditionLabel(condition, t))
-    .join(' · ')
+  return formatTimeConditionsSummary(rule.conditions, t, ' · ')
 }

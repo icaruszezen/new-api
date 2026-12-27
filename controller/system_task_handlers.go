@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/channelmonitor"
+	"github.com/QuantumNous/new-api/pkg/healthmonitor"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/channel_monitoring_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -26,6 +27,7 @@ func RegisterScheduledSystemTasks() {
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
 	service.RegisterSystemTaskHandler(asyncTaskPollHandler{})
 	service.RegisterSystemTaskHandler(channelMonitorProbeHandler{})
+	service.RegisterSystemTaskHandler(healthMonitorCollectHandler{})
 	service.RegisterSystemTaskHandler(billingCorrectionCheckHandler{})
 }
 
@@ -178,6 +180,28 @@ func (channelMonitorProbeHandler) Run(ctx context.Context, task *model.SystemTas
 	summary, err := runChannelMonitorProbeTask(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
+		return
+	}
+	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
+}
+
+// healthMonitorCollectHandler 定时增量采集 logs 表消费/错误/重试日志并汇总到管理员健康监控聚合表。
+type healthMonitorCollectHandler struct{}
+
+func (healthMonitorCollectHandler) Type() string { return model.SystemTaskTypeHealthMonitorCollect }
+
+func (healthMonitorCollectHandler) Enabled() bool {
+	return common.LogConsumeEnabled || constant.ErrorLogEnabled
+}
+
+func (healthMonitorCollectHandler) Interval() time.Duration { return 60 * time.Second }
+
+func (healthMonitorCollectHandler) NewPayload() any { return nil }
+
+func (healthMonitorCollectHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
+	summary, err := healthmonitor.SyncOnce(ctx, service.NewSystemTaskProgressReporter(task, runnerID))
+	if err != nil {
+		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, summary, err)
 		return
 	}
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)

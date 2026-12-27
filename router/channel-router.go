@@ -65,6 +65,25 @@ var channelMonitoringPermissionRoutes = []permissionRoute{
 	{method: http.MethodPost, path: "/:id/reset-cache-rate", permission: authz.ChannelWrite, handler: controller.ResetChannelMonitorCacheRate},
 }
 
+// registerHealthMonitorRoutes 挂载管理员健康监控中心的只读观测接口，统一复用 ChannelRead 权限。
+func registerHealthMonitorRoutes(apiRouter *gin.RouterGroup) {
+	healthRoute := apiRouter.Group("/health-monitor")
+	healthRoute.Use(middleware.AdminAuth())
+
+	for _, route := range healthMonitorPermissionRoutes {
+		healthRoute.Handle(route.method, route.path,
+			middleware.RequirePermission(route.permission),
+			route.handler,
+		)
+	}
+}
+
+var healthMonitorPermissionRoutes = []permissionRoute{
+	{method: http.MethodGet, path: "/overview", permission: authz.ChannelRead, handler: controller.GetHealthMonitorOverview},
+	{method: http.MethodGet, path: "/detail", permission: authz.ChannelRead, handler: controller.GetHealthMonitorDetail},
+	{method: http.MethodGet, path: "/recent-errors", permission: authz.ChannelRead, handler: controller.GetHealthMonitorRecentErrors},
+}
+
 var channelPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},
 	{method: http.MethodGet, path: "/search", permission: authz.ChannelRead, handler: controller.SearchChannels},

@@ -260,6 +260,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 		registerChannelRoutes(apiRouter)
 		registerChannelMonitoringRoutes(apiRouter)
+		registerHealthMonitorRoutes(apiRouter)
 		registerModelIQCheckRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		registerTicketRoutes(apiRouter)

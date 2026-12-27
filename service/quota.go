@@ -386,7 +386,10 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		Other:            other,
 	})
 	var cacheStats *channelmonitor.CacheStats
-	if usage != nil && !common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) && usage.PromptTokens > 0 {
+	if usage != nil &&
+		!common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) &&
+		(usage.BillingUsage == nil || !usage.BillingUsage.Estimated) &&
+		usage.PromptTokens > 0 {
 		cacheRead := max(usage.PromptTokensDetails.CachedTokens, 0)
 		cacheWrite := max(usage.PromptTokensDetails.CacheCreationTokensTotal(), 0)
 		cacheTotal := cacheRead + cacheWrite

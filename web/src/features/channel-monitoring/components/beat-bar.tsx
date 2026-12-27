@@ -84,13 +84,54 @@ export function BeatBar(props: BeatBarProps) {
           const heightPct = beatHeightPct(slot.beat?.status)
           const color = beatBarColor(slot.beat)
           if (!slot.beat) {
+            const emptyTimeRange =
+              slot.slotTs && slot.slotTs > 0
+                ? formatBeatTimeRange(slot.slotTs, windowSeconds)
+                : ''
+            if (!emptyTimeRange) {
+              return (
+                <div
+                  key={slot.id}
+                  data-slot='beat-gap'
+                  className='min-w-0 flex-1 rounded-[2px]'
+                  style={{ height: `${heightPct}%`, backgroundColor: color }}
+                  aria-hidden='true'
+                />
+              )
+            }
             return (
               <div
                 key={slot.id}
-                className='min-w-0 flex-1 rounded-[2px]'
-                style={{ height: `${heightPct}%`, backgroundColor: color }}
-                aria-hidden='true'
-              />
+                className='flex h-full min-w-0 flex-1 items-end'
+              >
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <div className='flex h-full w-full items-end'>
+                        <div
+                          data-slot='beat-gap'
+                          className='w-full rounded-[2px] transition-opacity hover:opacity-70'
+                          style={{
+                            height: `${heightPct}%`,
+                            backgroundColor: color,
+                          }}
+                        />
+                      </div>
+                    }
+                  />
+                  <TooltipContent
+                    side='top'
+                    className='flex flex-col items-start gap-0.5 text-xs'
+                  >
+                    <div className='flex items-center gap-2'>
+                      <span className='font-medium'>{t('No data')}</span>
+                      <span className='text-background/70 font-mono text-[11px] tabular-nums'>
+                        {emptyTimeRange}
+                      </span>
+                    </div>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
             )
           }
           const beat = slot.beat

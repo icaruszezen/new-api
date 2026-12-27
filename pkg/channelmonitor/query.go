@@ -92,6 +92,10 @@ func buildStatusView(setting channel_monitoring_setting.ChannelMonitoringSetting
 		monitorIds = append(monitorIds, monitor.Id)
 	}
 
+	// 与 flushCompletedBuckets（按桶取 persistMu.Lock）同步，防止热桶快照与查库之间发生本地刷盘双计。
+	persistMu.RLock()
+	defer persistMu.RUnlock()
+
 	states, err := model.GetChannelMonitorStates(monitorIds)
 	if err != nil {
 		return StatusView{}, err
@@ -109,7 +113,7 @@ func buildStatusView(setting channel_monitoring_setting.ChannelMonitoringSetting
 	}
 
 	for _, monitor := range monitors {
-		beats, err := loadBeats(monitor.Id, windowStartTs, setting.BeatLimit, hot[monitor.Id])
+		beats, err := loadBeats(monitor.Id, windowStartTs, setting.SampleWindowSeconds, setting.BeatLimit, hot[monitor.Id])
 		if err != nil {
 			return StatusView{}, err
 		}
@@ -198,9 +202,6 @@ func resolveMonitorCacheRate(
 
 		if periodHours <= setting.BeatRetentionHours {
 			sinceBucket := bucketStart(sinceTs, int64(setting.SampleWindowSeconds))
-			if state.CacheResetAt >= sinceBucket {
-				sinceBucket = state.CacheResetAt + 1
-			}
 			dbTotals, err := model.GetChannelMonitorBeatCacheTotals(monitor.Id, sinceBucket)
 			if err != nil {
 				return nil, err
@@ -232,7 +233,14 @@ func resolveMonitorCacheRate(
 		if hotSinceTs > 0 && beat.Ts < hotSinceTs {
 			continue
 		}
-		if state.CacheResetAt > 0 && beat.Ts <= state.CacheResetAt {
+		hotCacheTs := beat.CacheFirstSampleTs
+		if hotCacheTs <= 0 {
+			hotCacheTs = beat.CacheLastSampleTs
+		}
+		if hotCacheTs <= 0 {
+			hotCacheTs = beat.Ts
+		}
+		if state.CacheResetAt > 0 && hotCacheTs <= state.CacheResetAt {
 			continue
 		}
 		totals.CacheInputTokens += beat.CacheInputTokens
@@ -274,44 +282,100 @@ func computeDisplayCacheRate(hitTokens int64, inputTokens int64, offset float64)
 	return &adjusted
 }
 
-// loadBeats 合并最近 1 小时时间窗内已落库的 beat 与内存热桶，按时间升序返回。
-func loadBeats(monitorId string, windowStartTs int64, limit int, pending []BeatView) ([]BeatView, error) {
+// loadBeats 合并最近 1 小时时间窗内已落库的 beat 与内存热桶，按 5 分钟槽对齐并升序返回。
+// 对升级前遗留的 20 秒粒度历史 beat 自动按 300 秒桶重聚合，确保升级后 1 小时趋势条立即可读。
+func loadBeats(monitorId string, windowStartTs int64, sampleWindowSeconds int, limit int, pending []BeatView) ([]BeatView, error) {
 	rows, err := model.GetChannelMonitorBeatsSince(monitorId, windowStartTs)
 	if err != nil {
 		return nil, err
 	}
 
-	beats := make([]BeatView, 0, len(rows)+len(pending))
+	windowSec := int64(sampleWindowSeconds)
+	if windowSec <= 0 {
+		windowSec = channel_monitoring_setting.DefaultSampleWindowSeconds
+	}
+	byBucket := make(map[int64]*BeatView, len(rows)+len(pending))
+	addIntoBucket := func(beat BeatView) {
+		slotTs := bucketStart(beat.Ts, windowSec)
+		if slotTs < windowStartTs {
+			return
+		}
+		beat.Ts = slotTs
+		existing, ok := byBucket[slotTs]
+		if !ok {
+			copyBeat := beat
+			copyBeat.Status = resolveBeatStatus(copyBeat)
+			copyBeat.SuccessRate = beatSuccessRatePtr(copyBeat)
+			byBucket[slotTs] = &copyBeat
+			return
+		}
+		mergeBeatView(existing, beat)
+	}
+
 	for _, row := range rows {
-		beats = append(beats, beatViewFromRow(row))
+		addIntoBucket(beatViewFromRow(row))
 	}
 	for _, beat := range pending {
 		if beat.Ts >= windowStartTs {
-			beats = append(beats, beat)
+			addIntoBucket(beat)
 		}
 	}
 
+	beats := make([]BeatView, 0, len(byBucket))
+	for _, beat := range byBucket {
+		beats = append(beats, *beat)
+	}
 	sort.SliceStable(beats, func(i, j int) bool { return beats[i].Ts < beats[j].Ts })
-	beats = dedupeByTs(beats)
 	if len(beats) > limit {
 		beats = beats[len(beats)-limit:]
 	}
 	return beats, nil
 }
 
-// dedupeByTs 处理落库记录与内存桶在同一时间戳重叠的情况，保留先出现的一条。
-func dedupeByTs(beats []BeatView) []BeatView {
-	if len(beats) < 2 {
-		return beats
+func normalizeBeatViewCounts(beat *BeatView) {
+	if beat.RequestTotal > 0 {
+		return
 	}
-	out := beats[:1]
-	for _, beat := range beats[1:] {
-		if beat.Ts == out[len(out)-1].Ts {
-			continue
-		}
-		out = append(out, beat)
+	switch beat.Status {
+	case model.ChannelMonitorStatusUp:
+		beat.RequestTotal = 1
+		beat.RequestUp = 1
+	case model.ChannelMonitorStatusSlow:
+		beat.RequestTotal = 1
+		beat.RequestSlow = 1
+	case model.ChannelMonitorStatusDown:
+		beat.RequestTotal = 1
+		beat.RequestDown = 1
 	}
-	return out
+}
+
+func mergeBeatView(dst *BeatView, src BeatView) {
+	normalizeBeatViewCounts(dst)
+	normalizeBeatViewCounts(&src)
+	if dst.TtftCount == 0 && dst.TtftMs > 0 {
+		dst.TtftSumMs = int64(dst.TtftMs)
+		dst.TtftCount = 1
+	}
+	if src.TtftCount == 0 && src.TtftMs > 0 {
+		src.TtftSumMs = int64(src.TtftMs)
+		src.TtftCount = 1
+	}
+
+	dst.RequestTotal += src.RequestTotal
+	dst.RequestUp += src.RequestUp
+	dst.RequestSlow += src.RequestSlow
+	dst.RequestDown += src.RequestDown
+	dst.TtftSumMs += src.TtftSumMs
+	dst.TtftCount += src.TtftCount
+	dst.CacheInputTokens += src.CacheInputTokens
+	dst.CacheHitTokens += src.CacheHitTokens
+	dst.CachedOnlyInputTokens += src.CachedOnlyInputTokens
+	dst.CachedOnlyHitTokens += src.CachedOnlyHitTokens
+	if src.TtftMs > 0 && (dst.TtftMs <= 0 || src.TtftMs < dst.TtftMs) {
+		dst.TtftMs = src.TtftMs
+	}
+	dst.Status = resolveBeatStatus(*dst)
+	dst.SuccessRate = beatSuccessRatePtr(*dst)
 }
 
 // collectHotBeats 快照内存中的采样桶，让状态页无需等到下一次刷盘就能看到最新一格。

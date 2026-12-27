@@ -25,6 +25,7 @@ import type { AdminMonitor } from '../types'
 
 const apiMocks = vi.hoisted(() => ({
   getChannelMonitoringConfig: vi.fn(),
+  getGroupModels: vi.fn(),
   resetChannelMonitor: vi.fn(),
   resetChannelMonitorCacheRate: vi.fn(),
   updateChannelMonitoringConfig: vi.fn(),
@@ -32,13 +33,16 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('../api', () => ({
   getChannelMonitoringConfig: apiMocks.getChannelMonitoringConfig,
+  getGroupModels: apiMocks.getGroupModels,
   resetChannelMonitor: apiMocks.resetChannelMonitor,
   resetChannelMonitorCacheRate: apiMocks.resetChannelMonitorCacheRate,
   updateChannelMonitoringConfig: apiMocks.updateChannelMonitoringConfig,
 }))
 
 vi.mock('@/features/users/api', () => ({
-  getGroups: vi.fn().mockResolvedValue({ success: true, data: ['default'] }),
+  getGroups: vi
+    .fn()
+    .mockResolvedValue({ success: true, data: ['default', 'vip'] }),
 }))
 
 vi.mock('@/lib/lobe-icon', () => ({
@@ -228,5 +232,51 @@ describe('ChannelMonitoringSettings toggles and reset', () => {
     expect(
       screen.queryByRole('button', { name: 'Reset cache rate' })
     ).not.toBeInTheDocument()
+  })
+
+  test('clears monitor id when editing a monitor to switch its group', async () => {
+    apiMocks.getChannelMonitoringConfig.mockResolvedValue({
+      enabled: true,
+      show_cache_rate: true,
+      cache_rate_exclude_uncached: false,
+      max_cache_rate_period_hours: 168,
+      monitors: [monitor({ id: 'm1', group: 'default', model: 'gpt-5' })],
+    })
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5', 'claude-sonnet-4'])
+    apiMocks.updateChannelMonitoringConfig.mockResolvedValue({
+      success: true,
+      message: '',
+      data: {
+        enabled: true,
+        show_cache_rate: true,
+        cache_rate_exclude_uncached: false,
+        max_cache_rate_period_hours: 168,
+        monitors: [monitor({ id: 'm-new', group: 'vip', model: 'gpt-5' })],
+      },
+    })
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    expect(await screen.findByText('Pro')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+
+    await user.click(await screen.findByDisplayValue('default'))
+    await user.click(await screen.findByRole('option', { name: 'vip' }))
+    await user.click(screen.getByPlaceholderText('Search models...'))
+    await user.click(await screen.findByRole('option', { name: 'gpt-5' }))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(apiMocks.updateChannelMonitoringConfig).toHaveBeenCalledWith({
+        monitors: [
+          expect.objectContaining({
+            id: '',
+            group: 'vip',
+            model: 'gpt-5',
+          }),
+        ],
+      })
+    })
   })
 })

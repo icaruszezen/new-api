@@ -271,8 +271,13 @@ export function ChannelMonitoringSettings() {
   }
 
   const handleSave = (values: MonitorFormValues) => {
+    const previous = editIndex === null ? undefined : monitors[editIndex]
+    // Switching a monitor to another group starts a fresh monitor identity so
+    // the previous group's history is not attached to the new group.
+    const nextId =
+      previous && previous.group === values.group ? previous.id : ''
     const base: AdminMonitor = {
-      id: editIndex === null ? '' : monitors[editIndex].id,
+      id: nextId,
       name: values.name,
       group: values.group,
       model: values.model,
@@ -397,8 +402,8 @@ export function ChannelMonitoringSettings() {
       <SectionPageLayout.Content>
         <div className='mx-auto max-w-3xl space-y-6'>
           <div className='space-y-2.5'>
-            <div className='border-border/60 flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3'>
-              <div className='space-y-1'>
+            <div className='border-border/60 flex items-center justify-between gap-4 rounded-lg border px-4 py-3'>
+              <div className='min-w-0 flex-1 space-y-1'>
                 <div className='text-sm font-medium'>
                   {t('Enable public status page')}
                 </div>
@@ -409,6 +414,7 @@ export function ChannelMonitoringSettings() {
                 </p>
               </div>
               <Switch
+                className='shrink-0'
                 checked={enabled}
                 onCheckedChange={(checked) => void handleToggleEnabled(checked)}
                 disabled={isSaving || configQuery.isLoading}
@@ -416,18 +422,19 @@ export function ChannelMonitoringSettings() {
               />
             </div>
 
-            <div className='border-border/60 flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3'>
-              <div className='space-y-1'>
+            <div className='border-border/60 flex items-center justify-between gap-4 rounded-lg border px-4 py-3'>
+              <div className='min-w-0 flex-1 space-y-1'>
                 <div className='text-sm font-medium'>
                   {t('Show cache rate')}
                 </div>
                 <p className='text-muted-foreground text-xs'>
                   {t(
-                    "Displays each monitored group's streaming cache rate beside first-token latency on the public status page. When disabled, cards only show first-token latency."
+                    "Displays each monitored group's streaming cache rate — (cache read + cache write) / total input tokens — beside first-token latency on the public status page. When disabled, cards only show first-token latency."
                   )}
                 </p>
               </div>
               <Switch
+                className='shrink-0'
                 checked={showCacheRate}
                 onCheckedChange={(checked) =>
                   void handleToggleShowCacheRate(checked)
@@ -437,8 +444,8 @@ export function ChannelMonitoringSettings() {
               />
             </div>
 
-            <div className='border-border/60 flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3'>
-              <div className='space-y-1'>
+            <div className='border-border/60 flex items-center justify-between gap-4 rounded-lg border px-4 py-3'>
+              <div className='min-w-0 flex-1 space-y-1'>
                 <div className='text-sm font-medium'>
                   {t('Only count cached requests')}
                 </div>
@@ -449,6 +456,7 @@ export function ChannelMonitoringSettings() {
                 </p>
               </div>
               <Switch
+                className='shrink-0'
                 checked={excludeUncached}
                 onCheckedChange={(checked) =>
                   void handleToggleExcludeUncached(checked)

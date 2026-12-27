@@ -61,29 +61,60 @@ import type { ChannelMonitor } from '../types'
 const MONITOR_FORM_ID = 'channel-monitor-form'
 
 function createMonitorFormSchema(maxPeriodHours: number) {
-  return z.object({
-    name: z.string().trim().min(1).max(MAX_MONITOR_NAME_LENGTH),
-    group: z.string().trim().min(1),
-    model: z.string().trim().min(1),
-    icon: z.string().trim().max(128),
-    enabled: z.boolean(),
-    uptime_scope: z.enum([UPTIME_SCOPE_RECENT, UPTIME_SCOPE_ALL]),
-    cache_rate_scope: z.enum([CACHE_RATE_SCOPE_ALL, CACHE_RATE_SCOPE_PERIOD]),
-    cache_rate_period_hours: z
-      .number()
-      .int()
-      .min(MIN_CACHE_RATE_PERIOD_HOURS)
-      .max(maxPeriodHours),
-    cache_rate_offset: z
-      .number()
-      .min(MIN_CACHE_RATE_OFFSET)
-      .max(MAX_CACHE_RATE_OFFSET),
-  })
+  return z
+    .object({
+      name: z.string().trim().min(1).max(MAX_MONITOR_NAME_LENGTH),
+      group: z.string().trim().min(1),
+      model: z.string().trim().min(1),
+      icon: z.string().trim().max(128),
+      enabled: z.boolean(),
+      uptime_scope: z.enum([UPTIME_SCOPE_RECENT, UPTIME_SCOPE_ALL]),
+      cache_rate_scope: z.enum([CACHE_RATE_SCOPE_ALL, CACHE_RATE_SCOPE_PERIOD]),
+      cache_rate_period_hours: z.union([z.number(), z.literal('')]),
+      cache_rate_offset: z.union([z.number(), z.literal('')]),
+    })
+    .superRefine((values, ctx) => {
+      if (values.cache_rate_scope === CACHE_RATE_SCOPE_PERIOD) {
+        const hours = values.cache_rate_period_hours
+        if (
+          typeof hours !== 'number' ||
+          !Number.isFinite(hours) ||
+          !Number.isInteger(hours) ||
+          hours < MIN_CACHE_RATE_PERIOD_HOURS ||
+          hours > maxPeriodHours
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['cache_rate_period_hours'],
+            message: `Must be an integer between ${MIN_CACHE_RATE_PERIOD_HOURS} and ${maxPeriodHours}`,
+          })
+        }
+      }
+      const offset = values.cache_rate_offset
+      if (
+        typeof offset === 'number' &&
+        (!Number.isFinite(offset) ||
+          offset < MIN_CACHE_RATE_OFFSET ||
+          offset > MAX_CACHE_RATE_OFFSET)
+      ) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['cache_rate_offset'],
+          message: `Must be between ${MIN_CACHE_RATE_OFFSET} and ${MAX_CACHE_RATE_OFFSET}`,
+        })
+      }
+    })
 }
 
-export type MonitorFormValues = z.infer<
-  ReturnType<typeof createMonitorFormSchema>
->
+type MonitorFormInput = z.infer<ReturnType<typeof createMonitorFormSchema>>
+
+export type MonitorFormValues = Omit<
+  MonitorFormInput,
+  'cache_rate_period_hours' | 'cache_rate_offset'
+> & {
+  cache_rate_period_hours: number
+  cache_rate_offset: number
+}
 
 type MonitorDialogProps = {
   open: boolean
@@ -123,11 +154,12 @@ export function MonitorDialog(props: MonitorDialogProps) {
     [maxPeriodHours]
   )
 
-  const form = useForm<MonitorFormValues>({
+  const form = useForm<MonitorFormInput>({
     resolver: zodResolver(formSchema),
     defaultValues: EMPTY_VALUES,
   })
 
+  const { reset } = form
   const selectedGroup = form.watch('group')
   const selectedCacheScope = form.watch('cache_rate_scope')
   const selectedPeriodHours = form.watch('cache_rate_period_hours')
@@ -135,7 +167,7 @@ export function MonitorDialog(props: MonitorDialogProps) {
   useEffect(() => {
     if (!props.open) return
     if (props.editData) {
-      form.reset({
+      reset({
         name: props.editData.name,
         group: props.editData.group,
         model: props.editData.model,
@@ -157,14 +189,14 @@ export function MonitorDialog(props: MonitorDialogProps) {
       })
       return
     }
-    form.reset({
+    reset({
       ...EMPTY_VALUES,
       cache_rate_period_hours: Math.min(
         DEFAULT_CACHE_RATE_PERIOD_HOURS,
         maxPeriodHours
       ),
     })
-  }, [props.editData, props.open, form, maxPeriodHours])
+  }, [props.editData, props.open, reset, maxPeriodHours])
 
   const groupModelsQuery = useQuery({
     queryKey: ['group-models', selectedGroup],
@@ -212,14 +244,34 @@ export function MonitorDialog(props: MonitorDialogProps) {
     [maxPeriodHours]
   )
 
-  const handleSubmit = (values: MonitorFormValues) => {
-    if (props.takenGroups.includes(values.group)) {
+  const handleSubmit = (values: MonitorFormInput) => {
+    const isGroupChanged =
+      !props.editData || values.group !== props.editData.group
+    if (isGroupChanged && props.takenGroups.includes(values.group)) {
       form.setError('group', {
         message: t('This group is already monitored.'),
       })
       return
     }
-    props.onSave(values)
+    const periodHoursValue =
+      typeof values.cache_rate_period_hours === 'number'
+        ? values.cache_rate_period_hours
+        : undefined
+    const normalizedPeriodHours =
+      values.cache_rate_scope === CACHE_RATE_SCOPE_PERIOD &&
+      periodHoursValue !== undefined
+        ? periodHoursValue
+        : normalizeCacheRatePeriodHours(periodHoursValue, maxPeriodHours)
+    const normalizedOffset =
+      typeof values.cache_rate_offset === 'number' &&
+      Number.isFinite(values.cache_rate_offset)
+        ? values.cache_rate_offset
+        : 0
+    props.onSave({
+      ...values,
+      cache_rate_period_hours: normalizedPeriodHours,
+      cache_rate_offset: normalizedOffset,
+    })
     props.onOpenChange(false)
   }
 
@@ -423,6 +475,9 @@ export function MonitorDialog(props: MonitorDialogProps) {
                         return
                       }
                       field.onChange(value)
+                      if (value === CACHE_RATE_SCOPE_ALL) {
+                        form.clearErrors('cache_rate_period_hours')
+                      }
                     }}
                     placeholder={t('Select a cache rate window')}
                     searchPlaceholder={t('Search...')}
@@ -471,10 +526,10 @@ export function MonitorDialog(props: MonitorDialogProps) {
                       min={MIN_CACHE_RATE_PERIOD_HOURS}
                       max={maxPeriodHours}
                       step={1}
-                      value={Number.isFinite(field.value) ? field.value : ''}
+                      value={field.value}
                       onChange={(event) => {
                         const raw = event.target.value
-                        field.onChange(raw === '' ? Number.NaN : Number(raw))
+                        field.onChange(raw === '' ? '' : Number(raw))
                       }}
                     />
                   </FormControl>
@@ -500,12 +555,14 @@ export function MonitorDialog(props: MonitorDialogProps) {
                     type='number'
                     min={MIN_CACHE_RATE_OFFSET}
                     max={MAX_CACHE_RATE_OFFSET}
-                    step='0.1'
-                    value={Number.isFinite(field.value) ? field.value : ''}
+                    step='any'
+                    placeholder='0'
+                    value={field.value}
                     onChange={(event) => {
                       const raw = event.target.value
-                      field.onChange(raw === '' ? 0 : Number(raw))
+                      field.onChange(raw === '' ? '' : Number(raw))
                     }}
+                    onBlur={field.onBlur}
                   />
                 </FormControl>
                 <FormDescription>

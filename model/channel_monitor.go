@@ -170,10 +170,20 @@ func upsertChannelMonitorStatTx(tx *gorm.DB, stat *ChannelMonitorStat) error {
 	}).Create(stat).Error
 }
 
-// PersistChannelMonitorSample 把一个采样桶写入 beat 表，并只在该桶首次插入时累加小时汇总。
-// 不信任 OnConflict 的 RowsAffected：先锁 state 行，再 Count 判重。
-// 若 bucketTs <= ResetAt，整桶丢弃；若 bucketTs <= CacheResetAt，仅清零缓存率计数。
-func PersistChannelMonitorSample(beat ChannelMonitorBeat, stat *ChannelMonitorStat, lastSampleTs int64) error {
+// ChannelMonitorSampleMeta 携带单桶刷盘时的样本级时间戳，
+// 用于精准区分重置前后产生的样本（避免 5 分钟大窗口内误丢重置后新流量）。
+type ChannelMonitorSampleMeta struct {
+	FirstSampleTs      int64
+	LastSampleTs       int64
+	CacheFirstSampleTs int64
+	CacheLastSampleTs  int64
+}
+
+// PersistChannelMonitorSample 把一个采样桶写入 beat 表并累加小时汇总。
+// 多实例同时刷盘同一 5 分钟桶时，在 state 行锁保护下做同事务累加合并，避免丢失其它节点的流量与缓存统计。
+// 重置拦截改按样本级时间戳（FirstSampleTs / CacheFirstSampleTs）与 ResetAt / CacheResetAt 比对：
+// 重置前遗留的脏桶被拦截，重置后同 5 分钟窗内的新流量正常保留。
+func PersistChannelMonitorSample(beat ChannelMonitorBeat, stat *ChannelMonitorStat, meta ChannelMonitorSampleMeta) error {
 	if beat.MonitorId == "" {
 		return nil
 	}
@@ -185,10 +195,26 @@ func PersistChannelMonitorSample(beat ChannelMonitorBeat, stat *ChannelMonitorSt
 		if err := lockForUpdate(tx).Where("monitor_id = ?", beat.MonitorId).First(&state).Error; err != nil {
 			return err
 		}
-		if state.ResetAt > 0 && beat.BucketTs <= state.ResetAt {
+
+		sampleFirstTs := meta.FirstSampleTs
+		if sampleFirstTs <= 0 {
+			sampleFirstTs = meta.LastSampleTs
+		}
+		if sampleFirstTs <= 0 {
+			sampleFirstTs = beat.BucketTs
+		}
+		if state.ResetAt > 0 && sampleFirstTs <= state.ResetAt {
 			return nil
 		}
-		if state.CacheResetAt > 0 && beat.BucketTs <= state.CacheResetAt {
+
+		cacheFirstTs := meta.CacheFirstSampleTs
+		if cacheFirstTs <= 0 {
+			cacheFirstTs = meta.CacheLastSampleTs
+		}
+		if cacheFirstTs <= 0 {
+			cacheFirstTs = sampleFirstTs
+		}
+		if state.CacheResetAt > 0 && cacheFirstTs <= state.CacheResetAt {
 			beat.CacheInputTokens = 0
 			beat.CacheHitTokens = 0
 			beat.CachedOnlyInputTokens = 0
@@ -201,24 +227,43 @@ func PersistChannelMonitorSample(beat ChannelMonitorBeat, stat *ChannelMonitorSt
 			}
 		}
 
-		var existing int64
-		if err := tx.Model(&ChannelMonitorBeat{}).
-			Where("monitor_id = ? AND bucket_ts = ?", beat.MonitorId, beat.BucketTs).
-			Count(&existing).Error; err != nil {
+		var existingBeats []ChannelMonitorBeat
+		if err := tx.Where("monitor_id = ? AND bucket_ts = ?", beat.MonitorId, beat.BucketTs).Limit(1).Find(&existingBeats).Error; err != nil {
 			return err
 		}
-		if existing == 0 {
+		if len(existingBeats) == 0 {
 			if err := tx.Create(&beat).Error; err != nil {
 				return err
 			}
-			if err := upsertChannelMonitorStatTx(tx, stat); err != nil {
+		} else {
+			existingBeat := existingBeats[0]
+			mergeChannelMonitorBeat(&existingBeat, beat)
+			if err := tx.Model(&ChannelMonitorBeat{}).Where("id = ?", existingBeat.Id).Updates(map[string]interface{}{
+				"status":                   existingBeat.Status,
+				"ttft_ms":                  existingBeat.TtftMs,
+				"channel_id":               existingBeat.ChannelId,
+				"source":                   existingBeat.Source,
+				"request_total":            existingBeat.RequestTotal,
+				"request_up":               existingBeat.RequestUp,
+				"request_slow":             existingBeat.RequestSlow,
+				"request_down":             existingBeat.RequestDown,
+				"ttft_sum_ms":              existingBeat.TtftSumMs,
+				"ttft_count":               existingBeat.TtftCount,
+				"cache_input_tokens":       existingBeat.CacheInputTokens,
+				"cache_hit_tokens":         existingBeat.CacheHitTokens,
+				"cached_only_input_tokens": existingBeat.CachedOnlyInputTokens,
+				"cached_only_hit_tokens":   existingBeat.CachedOnlyHitTokens,
+			}).Error; err != nil {
 				return err
 			}
 		}
+		if err := upsertChannelMonitorStatTx(tx, stat); err != nil {
+			return err
+		}
 
 		effectiveTs := beat.BucketTs
-		if lastSampleTs > effectiveTs {
-			effectiveTs = lastSampleTs
+		if meta.LastSampleTs > effectiveTs {
+			effectiveTs = meta.LastSampleTs
 		}
 		updates := map[string]interface{}{}
 		if effectiveTs > state.LastBeatTs {
@@ -232,6 +277,79 @@ func PersistChannelMonitorSample(beat ChannelMonitorBeat, stat *ChannelMonitorSt
 		}
 		return tx.Model(&ChannelMonitorState{}).Where("monitor_id = ?", beat.MonitorId).Updates(updates).Error
 	})
+}
+
+func normalizeBeatCounts(beat *ChannelMonitorBeat) {
+	if beat.RequestTotal > 0 {
+		return
+	}
+	switch beat.Status {
+	case ChannelMonitorStatusUp:
+		beat.RequestTotal = 1
+		beat.RequestUp = 1
+	case ChannelMonitorStatusSlow:
+		beat.RequestTotal = 1
+		beat.RequestSlow = 1
+	case ChannelMonitorStatusDown:
+		beat.RequestTotal = 1
+		beat.RequestDown = 1
+	}
+}
+
+func preferBeatRepresentative(candidate ChannelMonitorBeat, current ChannelMonitorBeat) bool {
+	// 真实用户流量优先于主动探活样本。
+	candidateUser := candidate.Source == ChannelMonitorSourceUser
+	currentUser := current.Source == ChannelMonitorSourceUser
+	if candidateUser != currentUser {
+		return candidateUser
+	}
+	candidateFailed := candidate.Status == ChannelMonitorStatusDown
+	currentFailed := current.Status == ChannelMonitorStatusDown
+	if candidateFailed != currentFailed {
+		return currentFailed
+	}
+	if (candidate.TtftMs > 0) != (current.TtftMs > 0) {
+		return candidate.TtftMs > 0
+	}
+	return candidate.TtftMs > 0 && candidate.TtftMs < current.TtftMs
+}
+
+func mergeChannelMonitorBeat(dst *ChannelMonitorBeat, src ChannelMonitorBeat) {
+	normalizeBeatCounts(dst)
+	normalizeBeatCounts(&src)
+
+	if preferBeatRepresentative(src, *dst) {
+		dst.TtftMs = src.TtftMs
+		dst.ChannelId = src.ChannelId
+		dst.Source = src.Source
+	} else if dst.Source != ChannelMonitorSourceUser && src.Source == ChannelMonitorSourceUser {
+		dst.Source = ChannelMonitorSourceUser
+	}
+
+	dst.RequestTotal += src.RequestTotal
+	dst.RequestUp += src.RequestUp
+	dst.RequestSlow += src.RequestSlow
+	dst.RequestDown += src.RequestDown
+	dst.TtftSumMs += src.TtftSumMs
+	dst.TtftCount += src.TtftCount
+	dst.CacheInputTokens += src.CacheInputTokens
+	dst.CacheHitTokens += src.CacheHitTokens
+	dst.CachedOnlyInputTokens += src.CachedOnlyInputTokens
+	dst.CachedOnlyHitTokens += src.CachedOnlyHitTokens
+
+	available := dst.RequestUp + dst.RequestSlow
+	switch {
+	case dst.RequestTotal == 0:
+		if src.Status != 0 {
+			dst.Status = src.Status
+		}
+	case available == 0:
+		dst.Status = ChannelMonitorStatusDown
+	case dst.RequestDown > 0 || (dst.RequestUp == 0 && dst.RequestSlow > 0):
+		dst.Status = ChannelMonitorStatusSlow
+	default:
+		dst.Status = ChannelMonitorStatusUp
+	}
 }
 
 func ensureChannelMonitorStateTx(tx *gorm.DB, monitorId string) error {
@@ -332,6 +450,30 @@ func GetChannelMonitorStates(monitorIds []string) ([]ChannelMonitorState, error)
 // TouchChannelMonitorBeatTs 记录该监控最近一次产生 beat 的时间，供空闲判定使用。
 func TouchChannelMonitorBeatTs(monitorId string, beatTs int64, source int) error {
 	return touchChannelMonitorBeatTsTx(DB, monitorId, beatTs, source)
+}
+
+// TouchChannelMonitorActivity 在未启用 Redis 的多实例场景下，仅在时间戳更新且晚于 ResetAt 时
+// 单向推进 last_beat_ts（每桶首次样本轻触一次），避免其它节点在活跃 5 分钟窗口内误发合成探测。
+func TouchChannelMonitorActivity(monitorId string, sampleTs int64, source int) error {
+	return touchChannelMonitorActivityWithDB(DB, monitorId, sampleTs, source)
+}
+
+func touchChannelMonitorActivityWithDB(db *gorm.DB, monitorId string, sampleTs int64, source int) error {
+	if db == nil || monitorId == "" || sampleTs <= 0 {
+		return nil
+	}
+	if err := ensureChannelMonitorStateTx(db, monitorId); err != nil {
+		return err
+	}
+	updates := map[string]interface{}{
+		"last_beat_ts": sampleTs,
+	}
+	if source == ChannelMonitorSourceProbe {
+		updates["last_probe_ts"] = sampleTs
+	}
+	return db.Model(&ChannelMonitorState{}).
+		Where("monitor_id = ? AND last_beat_ts < ? AND reset_at < ?", monitorId, sampleTs, sampleTs).
+		Updates(updates).Error
 }
 
 func touchChannelMonitorBeatTsTx(tx *gorm.DB, monitorId string, beatTs int64, source int) error {
@@ -454,9 +596,10 @@ func ResetChannelMonitorCacheData(monitorId string) error {
 	})
 }
 
-// ApplyChannelMonitorBackfill 原子写入单个监控项的首次 24 小时历史回填数据。
-// 若该监控已被其它实例回填过或被管理员手动重置过，则直接跳过返回 applied=false。
-func ApplyChannelMonitorBackfill(monitorId string, beats []ChannelMonitorBeat, stats []ChannelMonitorStat, lastSampleTs int64, currentBucketTs int64, now int64) (bool, error) {
+// ApplyChannelMonitorBackfill 原子写入单个全新监控项的首次 24 小时历史回填数据。
+// 若该监控已回填过、被管理员手动重置过、或升级前已存在历史数据，则保护既有数据直接标记已初始化并返回 applied=false。
+// 对全新监控项，按小时汇总采用累加 upsert 而非清表删除，避免扫描跨过 5 分钟整点时丢失新刷盘桶的统计。
+func ApplyChannelMonitorBackfill(monitorId string, beats []ChannelMonitorBeat, stats []ChannelMonitorStat, lastSampleTs int64, startBucketTs int64, now int64) (bool, error) {
 	if monitorId == "" {
 		return false, nil
 	}
@@ -473,12 +616,16 @@ func ApplyChannelMonitorBackfill(monitorId string, beats []ChannelMonitorBeat, s
 			return nil
 		}
 
-		if err := tx.Where("monitor_id = ? AND bucket_ts < ?", monitorId, currentBucketTs).Delete(&ChannelMonitorBeat{}).Error; err != nil {
+		hasLegacy, err := hasLegacyMonitorHistoryTx(tx, monitorId, state, startBucketTs)
+		if err != nil {
 			return err
 		}
-		if err := tx.Where("monitor_id = ?", monitorId).Delete(&ChannelMonitorStat{}).Error; err != nil {
-			return err
+		if hasLegacy {
+			return tx.Model(&ChannelMonitorState{}).
+				Where("monitor_id = ?", monitorId).
+				Update("backfilled_at", now).Error
 		}
+
 		if len(beats) > 0 {
 			if err := tx.Clauses(clause.OnConflict{
 				Columns:   []clause.Column{{Name: "monitor_id"}, {Name: "bucket_ts"}},
@@ -487,11 +634,9 @@ func ApplyChannelMonitorBackfill(monitorId string, beats []ChannelMonitorBeat, s
 				return err
 			}
 		}
-		if len(stats) > 0 {
-			if err := tx.Clauses(clause.OnConflict{
-				Columns:   []clause.Column{{Name: "monitor_id"}, {Name: "hour_ts"}},
-				DoNothing: true,
-			}).CreateInBatches(&stats, 200).Error; err != nil {
+		for index := range stats {
+			stat := stats[index]
+			if err := upsertChannelMonitorStatTx(tx, &stat); err != nil {
 				return err
 			}
 		}
@@ -511,11 +656,86 @@ func ApplyChannelMonitorBackfill(monitorId string, beats []ChannelMonitorBeat, s
 	return applied, err
 }
 
+// HasLegacyChannelMonitorHistory 检查指定监控项在 startBucketTs 之前是否已有历史记录（用于升级保护）。
+func HasLegacyChannelMonitorHistory(monitorId string, startBucketTs int64) (bool, error) {
+	if DB == nil || monitorId == "" {
+		return false, nil
+	}
+	var states []ChannelMonitorState
+	if err := DB.Where("monitor_id = ?", monitorId).Limit(1).Find(&states).Error; err != nil {
+		return false, err
+	}
+	var state ChannelMonitorState
+	if len(states) > 0 {
+		state = states[0]
+	}
+	return hasLegacyMonitorHistoryTx(DB, monitorId, state, startBucketTs)
+}
+
+func hasLegacyMonitorHistoryTx(tx *gorm.DB, monitorId string, state ChannelMonitorState, startBucketTs int64) (bool, error) {
+	if state.PingUpdatedAt > 0 {
+		return true, nil
+	}
+	if startBucketTs > 0 {
+		if (state.LastBeatTs > 0 && state.LastBeatTs < startBucketTs) ||
+			(state.LastProbeTs > 0 && state.LastProbeTs < startBucketTs) {
+			return true, nil
+		}
+		var legacyBeats int64
+		if err := tx.Model(&ChannelMonitorBeat{}).
+			Where("monitor_id = ? AND bucket_ts < ?", monitorId, startBucketTs).
+			Count(&legacyBeats).Error; err != nil {
+			return false, err
+		}
+		if legacyBeats > 0 {
+			return true, nil
+		}
+		// 兼容升级瞬间当前 5 分钟格内残留的旧版 20 秒 beat（bucket_ts 非 300 的整数倍）。
+		var currentBeats []int64
+		if err := tx.Model(&ChannelMonitorBeat{}).
+			Where("monitor_id = ? AND bucket_ts >= ?", monitorId, startBucketTs).
+			Pluck("bucket_ts", &currentBeats).Error; err != nil {
+			return false, err
+		}
+		for _, ts := range currentBeats {
+			if ts%300 != 0 {
+				return true, nil
+			}
+		}
+		startHourTs := startBucketTs - (startBucketTs % 3600)
+		var legacyStats int64
+		if err := tx.Model(&ChannelMonitorStat{}).
+			Where("monitor_id = ? AND hour_ts < ?", monitorId, startHourTs).
+			Count(&legacyStats).Error; err != nil {
+			return false, err
+		}
+		if legacyStats > 0 {
+			return true, nil
+		}
+		return false, nil
+	}
+
+	var anyBeats int64
+	if err := tx.Model(&ChannelMonitorBeat{}).Where("monitor_id = ?", monitorId).Count(&anyBeats).Error; err != nil {
+		return false, err
+	}
+	if anyBeats > 0 {
+		return true, nil
+	}
+	var anyStats int64
+	if err := tx.Model(&ChannelMonitorStat{}).Where("monitor_id = ?", monitorId).Count(&anyStats).Error; err != nil {
+		return false, err
+	}
+	return anyStats > 0, nil
+}
+
 // ChannelMonitorBackfillLog 是回填扫描所需的最小日志行投影。
 type ChannelMonitorBackfillLog struct {
 	CreatedAt    int64  `gorm:"column:created_at"`
 	Type         int    `gorm:"column:type"`
 	ChannelId    int    `gorm:"column:channel_id"`
+	TokenId      int    `gorm:"column:token_id"`
+	TokenName    string `gorm:"column:token_name"`
 	PromptTokens int    `gorm:"column:prompt_tokens"`
 	Content      string `gorm:"column:content"`
 	Other        string `gorm:"column:other"`
@@ -531,6 +751,13 @@ func resolvedLogGroupCol() string {
 	return "`group`"
 }
 
+func logStreamTrueValue() any {
+	if common.UsingLogDatabase(common.DatabaseTypePostgreSQL) {
+		return true
+	}
+	return 1
+}
+
 // ScanGroupStreamLogsForMonitorBackfill 按 1 小时分片流式扫描指定分组的流式消费与错误日志，
 // 兼容 SQLite、MySQL、PostgreSQL 与 ClickHouse，避免大表一次性加载导致内存飙升。
 func ScanGroupStreamLogsForMonitorBackfill(
@@ -544,6 +771,7 @@ func ScanGroupStreamLogsForMonitorBackfill(
 		return nil
 	}
 	groupCol := resolvedLogGroupCol()
+	streamTrue := logStreamTrueValue()
 	const sliceSeconds int64 = 3600
 
 	for sliceStart := sinceTs; sliceStart <= untilTs; sliceStart += sliceSeconds {
@@ -557,9 +785,9 @@ func ScanGroupStreamLogsForMonitorBackfill(
 
 		rows, err := LOG_DB.WithContext(ctx).
 			Table("logs").
-			Select("created_at, type, channel_id, prompt_tokens, content, other").
+			Select("created_at, type, channel_id, token_id, token_name, prompt_tokens, content, other").
 			Where(groupCol+" = ? AND is_stream = ? AND type IN ? AND created_at >= ? AND created_at <= ?",
-				group, true, []int{LogTypeConsume, LogTypeError}, sliceStart, sliceEnd).
+				group, streamTrue, []int{LogTypeConsume, LogTypeError}, sliceStart, sliceEnd).
 			Order("created_at ASC").
 			Rows()
 		if err != nil {

@@ -99,7 +99,7 @@ describe('MonitorDialog', () => {
     ).toBeInTheDocument()
   })
 
-  test('blocks submission and reports the clash for an already monitored group', async () => {
+  test('blocks submission and reports the clash when switching to an already monitored group', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -107,6 +107,36 @@ describe('MonitorDialog', () => {
       editData: {
         id: 'm1',
         name: 'Pro',
+        group: 'default',
+        model: 'gpt-5',
+        enabled: true,
+        sort: 0,
+      },
+      takenGroups: ['vip'],
+    })
+
+    await user.click(screen.getByDisplayValue('default'))
+    await user.click(await screen.findByRole('option', { name: 'vip' }))
+    await user.click(screen.getByPlaceholderText('Search models...'))
+    await user.click(await screen.findByRole('option', { name: 'gpt-5' }))
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('This group is already monitored.')
+      ).toBeInTheDocument()
+    })
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  test('allows saving a legacy duplicate monitor when its group stays unchanged', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Legacy Pro',
         group: 'vip',
         model: 'gpt-5',
         enabled: true,
@@ -118,11 +148,88 @@ describe('MonitorDialog', () => {
     await user.click(screen.getByRole('button', { name: 'Update' }))
 
     await waitFor(() => {
-      expect(
-        screen.getByText('This group is already monitored.')
-      ).toBeInTheDocument()
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Legacy Pro',
+          group: 'vip',
+        })
+      )
     })
-    expect(onSave).not.toHaveBeenCalled()
+  })
+
+  test('allows switching back from invalid custom period to all requests without hidden validation blocking submit', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        icon: 'OpenAI',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await user.click(screen.getByDisplayValue('All requests (retained history)'))
+    await user.click(
+      await screen.findByRole('option', { name: 'Custom rolling period' })
+    )
+
+    const periodInput = screen.getByLabelText('Cache rate period (hours)')
+    await user.clear(periodInput)
+
+    await user.click(screen.getByDisplayValue('Custom rolling period'))
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'All requests (retained history)',
+      })
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cache_rate_scope: 'all',
+          cache_rate_period_hours: 24,
+        })
+      )
+    })
+  })
+
+  test('accepts negative multi-decimal cache rate offsets without snapping empty input back to 0', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        icon: 'OpenAI',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    const offsetInput = screen.getByLabelText('Cache rate display offset (%)')
+    await user.clear(offsetInput)
+    expect(offsetInput).toHaveValue(null)
+    await user.type(offsetInput, '-2.25')
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cache_rate_offset: -2.25,
+        })
+      )
+    })
   })
 
   test('submits default cache rate config when edited monitor is saved', async () => {

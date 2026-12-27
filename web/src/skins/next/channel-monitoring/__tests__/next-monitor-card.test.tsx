@@ -187,4 +187,36 @@ describe('NextMonitorCard', () => {
       within(tooltipContent).queryByText(/First token|18\/20/)
     ).not.toBeInTheDocument()
   })
+
+  test('shows No data and 5-minute range when hovering an empty aligned beat slot', async () => {
+    const user = userEvent.setup()
+    const start = 1_700_000_100
+    const expectedGapRange = formatBeatTimeRange(start + 300, 300)
+
+    const { container } = render(
+      <NextMonitorCard
+        monitor={makeMonitor({
+          beats: [{ ts: start, status: BEAT_STATUS_UP, success_rate: 100 }],
+        })}
+        slots={2}
+        windowStartTs={start}
+        windowSeconds={300}
+      />
+    )
+
+    const gap = container.querySelector('[data-slot="beat-gap"]')
+    expect(gap).toBeInstanceOf(HTMLElement)
+    if (!(gap instanceof HTMLElement)) {
+      throw new Error('Expected beat gap element to be rendered')
+    }
+    await user.hover(gap)
+
+    const tooltip = await screen.findByText(expectedGapRange)
+    const tooltipContent = tooltip.closest('[data-slot="tooltip-content"]')
+    expect(tooltipContent).toBeInstanceOf(HTMLElement)
+    if (!(tooltipContent instanceof HTMLElement)) {
+      throw new Error('Expected tooltip content element to be rendered')
+    }
+    expect(within(tooltipContent).getByText('No data')).toBeInTheDocument()
+  })
 })

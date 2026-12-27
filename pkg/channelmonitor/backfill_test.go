@@ -130,8 +130,22 @@ func TestBackfillMonitorImportsLast24hGroupStreamLogs(t *testing.T) {
 			Group:        "pro",
 			ModelName:    "gemini-2.5-pro",
 			IsStream:     true,
+			TokenId:      1,
 			PromptTokens: 1000,
 			Other:        `{"frt":200,"cache_tokens":500}`,
+		},
+		// 10. Admin channel-test consume log: must be excluded (matches live IsChannelTest exclusion).
+		{
+			CreatedAt:    prevBucket + 150,
+			Type:         model.LogTypeConsume,
+			Group:        "pro",
+			ModelName:    "gpt-5",
+			IsStream:     true,
+			TokenId:      0,
+			TokenName:    "模型测试",
+			Content:      "模型测试",
+			PromptTokens: 20,
+			Other:        `{"frt":50,"cache_tokens":0}`,
 		},
 	}
 	require.NoError(t, db.Create(&logs).Error)
@@ -152,7 +166,7 @@ func TestBackfillMonitorImportsLast24hGroupStreamLogs(t *testing.T) {
 	monitor := Monitor{Id: "m-pro", Name: "Pro", Group: "pro", Model: "gpt-5", Enabled: true}
 	require.NoError(t, backfillMonitorAt(context.Background(), monitor, now))
 
-	// Completed bucket check: 3 successes (Claude + OpenAI + local-estimated) + 1 failure (502) = 4 total.
+	// Completed bucket check: 3 successes (Claude + OpenAI + local-estimated) + 1 failure (502) = 4 total; channel test excluded.
 	beats, err := model.GetChannelMonitorBeatsSince("m-pro", prevBucket)
 	require.NoError(t, err)
 	require.Len(t, beats, 1)
@@ -185,4 +199,94 @@ func TestBackfillMonitorImportsLast24hGroupStreamLogs(t *testing.T) {
 	hot = collectHotBeats(now, 300)
 	require.Len(t, hot["m-pro"], 1)
 	assert.Equal(t, int64(2), hot["m-pro"][0].RequestUp)
+}
+
+func TestExtractBackfillCacheStatsHandlesLegacyClaudeDerivedSplitCacheWrite(t *testing.T) {
+	stats := extractBackfillCacheStats(200, backfillLogOther{
+		CacheTokens:           500,
+		CacheCreationTokens5m: 300,
+	})
+	require.NotNil(t, stats)
+	assert.Equal(t, int64(1000), stats.InputTokens)
+	assert.Equal(t, int64(800), stats.CacheTokens)
+}
+
+func TestBackfillMonitorPreservesFlushedStartBucketAcrossRollover(t *testing.T) {
+	db := setupBackfillTestDB(t)
+	enableChannelMonitoring(t)
+	t.Cleanup(clearHotBeats)
+	clearHotBeats()
+
+	startNow := int64(1_700_100_295) // inside 1_700_100_000..1_700_100_300
+	startBucket := bucketStart(startNow, 300)
+	prevBucket := startBucket - 300
+	startHour := startBucket - (startBucket % 3600)
+
+	require.NoError(t, db.Create(&[]model.Log{
+		{
+			CreatedAt:    prevBucket + 30,
+			Type:         model.LogTypeConsume,
+			Group:        "rollover",
+			ModelName:    "gpt-5",
+			IsStream:     true,
+			TokenId:      1,
+			PromptTokens: 1000,
+			Other:        `{"frt":200,"cache_tokens":500}`,
+		},
+		{
+			CreatedAt:    startBucket + 20,
+			Type:         model.LogTypeConsume,
+			Group:        "rollover",
+			ModelName:    "gpt-5",
+			IsStream:     true,
+			TokenId:      1,
+			PromptTokens: 1000,
+			Other:        `{"frt":150,"cache_tokens":800}`,
+		},
+	}).Error)
+
+	// Simulate that startBucket had 1 live sample flushed to DB before backfill finished across the 5m boundary.
+	require.NoError(t, model.PersistChannelMonitorSample(model.ChannelMonitorBeat{
+		MonitorId:        "m-roll",
+		BucketTs:         startBucket,
+		Status:           model.ChannelMonitorStatusUp,
+		RequestTotal:     1,
+		RequestUp:        1,
+		Source:           model.ChannelMonitorSourceUser,
+		CacheInputTokens: 500,
+		CacheHitTokens:   200,
+	}, &model.ChannelMonitorStat{
+		MonitorId:        "m-roll",
+		HourTs:           startHour,
+		Total:            1,
+		UpCount:          1,
+		CacheInputTokens: 500,
+		CacheHitTokens:   200,
+	}, model.ChannelMonitorSampleMeta{
+		FirstSampleTs:      startNow + 2,
+		LastSampleTs:       startNow + 2,
+		CacheFirstSampleTs: startNow + 2,
+		CacheLastSampleTs:  startNow + 2,
+	}))
+
+	monitor := Monitor{Id: "m-roll", Name: "Rollover", Group: "rollover", Model: "gpt-5", Enabled: true}
+	require.NoError(t, backfillMonitorWithFinish(context.Background(), monitor, startNow, func() int64 {
+		return startBucket + 310 // rolled into next 5-minute bucket
+	}))
+
+	// Both prevBucket (1 req) and startBucket (1 pre-live backfilled + 1 flushed live = 2 reqs) must exist in beats and stats.
+	beats, err := model.GetChannelMonitorBeatsSince("m-roll", prevBucket)
+	require.NoError(t, err)
+	require.Len(t, beats, 2)
+	assert.Equal(t, int64(1), beats[0].RequestUp)
+	assert.Equal(t, int64(2), beats[1].RequestUp)
+	assert.Equal(t, int64(1500), beats[1].CacheInputTokens)
+	assert.Equal(t, int64(1000), beats[1].CacheHitTokens)
+
+	uptimes, err := model.GetChannelMonitorUptimes([]string{"m-roll"}, startHour-3600)
+	require.NoError(t, err)
+	require.Len(t, uptimes, 1)
+	assert.Equal(t, int64(3), uptimes[0].Total)
+	assert.Equal(t, int64(2500), uptimes[0].CacheInputTokens)
+	assert.Equal(t, int64(1500), uptimes[0].CacheHitTokens)
 }

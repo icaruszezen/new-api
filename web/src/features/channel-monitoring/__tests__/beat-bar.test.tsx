@@ -59,23 +59,47 @@ describe('BeatBar', () => {
   test('aligns 12 five-minute slots across 1 hour with interior empty gaps', () => {
     const start = 1_700_000_100
     render(
-      <BeatBar
-        beats={[
-          beat(start, BEAT_STATUS_UP, 100),
-          beat(start + 600, BEAT_STATUS_DOWN, 0),
-        ]}
-        slots={4}
-        windowStartTs={start}
-        windowSeconds={300}
-      />
+      <TooltipProvider delay={0}>
+        <BeatBar
+          beats={[
+            beat(start, BEAT_STATUS_UP, 100),
+            beat(start + 600, BEAT_STATUS_DOWN, 0),
+          ]}
+          slots={4}
+          windowStartTs={start}
+          windowSeconds={300}
+        />
+      </TooltipProvider>
     )
 
     const rendered = renderedSlots()
     expect(rendered).toHaveLength(4)
-    expect(rendered[0].ariaHidden).not.toBe('true')
-    expect(rendered[1].ariaHidden).toBe('true')
-    expect(rendered[2].ariaHidden).not.toBe('true')
-    expect(rendered[3].ariaHidden).toBe('true')
+    expect(rendered[0].querySelector('[data-slot="beat-gap"]')).toBeNull()
+    expect(rendered[1].querySelector('[data-slot="beat-gap"]')).not.toBeNull()
+    expect(rendered[2].querySelector('[data-slot="beat-gap"]')).toBeNull()
+    expect(rendered[3].querySelector('[data-slot="beat-gap"]')).not.toBeNull()
+  })
+
+  test('reveals No data and 5-minute time range when hovering an aligned empty slot', async () => {
+    const user = userEvent.setup()
+    const start = 1_700_000_100
+    const expectedGapRange = formatBeatTimeRange(start + 300, 300)
+    render(
+      <TooltipProvider delay={0}>
+        <BeatBar
+          beats={[beat(start, BEAT_STATUS_UP, 100)]}
+          slots={2}
+          windowStartTs={start}
+          windowSeconds={300}
+        />
+      </TooltipProvider>
+    )
+
+    const rendered = renderedSlots()
+    await user.hover(slotTrigger(rendered[1]))
+
+    expect(await screen.findByText('No data')).toBeInTheDocument()
+    expect(screen.getByText(expectedGapRange)).toBeInTheDocument()
   })
 
   test('colours each slot by window success rate', () => {

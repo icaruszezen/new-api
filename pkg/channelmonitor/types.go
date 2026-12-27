@@ -60,6 +60,10 @@ type BeatView struct {
 	CacheHitTokens        int64    `json:"-"`
 	CachedOnlyInputTokens int64    `json:"-"`
 	CachedOnlyHitTokens   int64    `json:"-"`
+	FirstSampleTs         int64    `json:"-"`
+	LastSampleTs          int64    `json:"-"`
+	CacheFirstSampleTs    int64    `json:"-"`
+	CacheLastSampleTs     int64    `json:"-"`
 }
 
 // MonitorView 是公开状态页的单卡片数据。

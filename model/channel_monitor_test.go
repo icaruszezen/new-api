@@ -216,7 +216,12 @@ func TestResetChannelMonitorCacheDataKeepsUptimeAndBlocksStaleCacheFlush(t *test
 		CachedOnlyInputTokens: 900,
 		CachedOnlyHitTokens:   800,
 	}
-	require.NoError(t, PersistChannelMonitorSample(beat, stat, 1_700_000_250))
+	require.NoError(t, PersistChannelMonitorSample(beat, stat, ChannelMonitorSampleMeta{
+		FirstSampleTs:      1_700_000_120,
+		LastSampleTs:       1_700_000_250,
+		CacheFirstSampleTs: 1_700_000_120,
+		CacheLastSampleTs:  1_700_000_250,
+	}))
 
 	require.NoError(t, ResetChannelMonitorCacheData("m1"))
 
@@ -236,7 +241,7 @@ func TestResetChannelMonitorCacheDataKeepsUptimeAndBlocksStaleCacheFlush(t *test
 	assert.Zero(t, uptimes[0].CacheInputTokens)
 	assert.Zero(t, uptimes[0].CacheHitTokens)
 
-	// A stale bucket from another instance (bucket_ts <= cache_reset_at) keeps its uptime
+	// A stale bucket from another instance (cacheFirstSampleTs <= cache_reset_at) keeps its uptime
 	// but must drop its pre-reset cache tokens.
 	staleBeat := ChannelMonitorBeat{
 		MonitorId:        "m1",
@@ -256,7 +261,12 @@ func TestResetChannelMonitorCacheDataKeepsUptimeAndBlocksStaleCacheFlush(t *test
 		CacheInputTokens: 500,
 		CacheHitTokens:   400,
 	}
-	require.NoError(t, PersistChannelMonitorSample(staleBeat, staleStat, 1_700_000_450))
+	require.NoError(t, PersistChannelMonitorSample(staleBeat, staleStat, ChannelMonitorSampleMeta{
+		FirstSampleTs:      1_700_000_410,
+		LastSampleTs:       1_700_000_450,
+		CacheFirstSampleTs: 1_700_000_410,
+		CacheLastSampleTs:  1_700_000_450,
+	}))
 
 	uptimes, err = GetChannelMonitorUptimes([]string{"m1"}, 0)
 	require.NoError(t, err)
@@ -264,9 +274,49 @@ func TestResetChannelMonitorCacheDataKeepsUptimeAndBlocksStaleCacheFlush(t *test
 	assert.Equal(t, int64(5), uptimes[0].Total)
 	assert.Zero(t, uptimes[0].CacheInputTokens)
 	assert.Zero(t, uptimes[0].CacheHitTokens)
+
+	// A new post-reset cache sample inside the SAME 5-minute bucket (BucketTs <= CacheResetAt < CacheFirstSampleTs)
+	// must NOT be zeroed out on flush.
+	states, err := GetChannelMonitorStates([]string{"m1"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	resetAt := states[0].CacheResetAt
+	sameBucket := resetAt - (resetAt % 300)
+	postResetTs := resetAt + 5
+	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
+		MonitorId:             "m1",
+		BucketTs:              sameBucket,
+		Status:                ChannelMonitorStatusUp,
+		RequestTotal:          1,
+		RequestUp:             1,
+		Source:                ChannelMonitorSourceUser,
+		CacheInputTokens:      600,
+		CacheHitTokens:        450,
+		CachedOnlyInputTokens: 600,
+		CachedOnlyHitTokens:   450,
+	}, &ChannelMonitorStat{
+		MonitorId:             "m1",
+		HourTs:                sameBucket - (sameBucket % 3600),
+		Total:                 1,
+		UpCount:               1,
+		CacheInputTokens:      600,
+		CacheHitTokens:        450,
+		CachedOnlyInputTokens: 600,
+		CachedOnlyHitTokens:   450,
+	}, ChannelMonitorSampleMeta{
+		FirstSampleTs:      postResetTs,
+		LastSampleTs:       postResetTs,
+		CacheFirstSampleTs: postResetTs,
+		CacheLastSampleTs:  postResetTs,
+	}))
+
+	beatTotals, err := GetChannelMonitorBeatCacheTotals("m1", sameBucket)
+	require.NoError(t, err)
+	assert.Equal(t, int64(600), beatTotals.CacheInputTokens)
+	assert.Equal(t, int64(450), beatTotals.CacheHitTokens)
 }
 
-func TestApplyChannelMonitorBackfillRunsOnceAndSkipsAfterReset(t *testing.T) {
+func TestApplyChannelMonitorBackfillRunsOnceSkipsAfterResetAndProtectsLegacyHistory(t *testing.T) {
 	truncateTables(t)
 
 	beats := []ChannelMonitorBeat{{
@@ -301,6 +351,57 @@ func TestApplyChannelMonitorBackfillRunsOnceAndSkipsAfterReset(t *testing.T) {
 	appliedAfterReset, err := ApplyChannelMonitorBackfill("m2", []ChannelMonitorBeat{{MonitorId: "m2", BucketTs: 1_700_000_100}}, nil, 1_700_000_200, 1_700_000_400, 1_700_000_500)
 	require.NoError(t, err)
 	assert.False(t, appliedAfterReset)
+
+	// Legacy monitor m3 already has 7-day stats from before upgrade: backfill must protect existing history and mark initialized.
+	legacyHour := int64(1_699_500_000 - (1_699_500_000 % 3600))
+	require.NoError(t, UpsertChannelMonitorStat(&ChannelMonitorStat{
+		MonitorId: "m3",
+		HourTs:    legacyHour,
+		Total:     120,
+		UpCount:   118,
+		DownCount: 2,
+	}))
+	appliedLegacy, err := ApplyChannelMonitorBackfill("m3", []ChannelMonitorBeat{{MonitorId: "m3", BucketTs: 1_700_000_100}}, []ChannelMonitorStat{{MonitorId: "m3", HourTs: 1_700_000_100 - (1_700_000_100 % 3600), Total: 1, UpCount: 1}}, 1_700_000_200, 1_700_000_400, 1_700_000_500)
+	require.NoError(t, err)
+	assert.False(t, appliedLegacy, "existing legacy monitor must not have its 7-day stats overwritten by backfill")
+
+	uptimes, err := GetChannelMonitorUptimes([]string{"m3"}, 0)
+	require.NoError(t, err)
+	require.Len(t, uptimes, 1)
+	assert.Equal(t, int64(120), uptimes[0].Total, "legacy 7-day stats must remain intact")
+	states, err := GetChannelMonitorStates([]string{"m3"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, int64(1_700_000_500), states[0].BackfilledAt)
+
+	// New monitor m4 whose current hour already received a flushed startBucket stat during scan:
+	// backfill must add earlier-bucket stats instead of deleting the hour row.
+	startBucket := int64(1_700_002_800) // aligned to 300s (mod 300 == 100? Let's use exact multiple: 1_700_002_800 % 300 == 200 -> use 1_700_002_700? 1_700_002_800 / 300 = 5666676.0!)
+	startHour := startBucket - (startBucket % 3600)
+	require.NoError(t, UpsertChannelMonitorStat(&ChannelMonitorStat{
+		MonitorId: "m4",
+		HourTs:    startHour,
+		Total:     2,
+		UpCount:   2,
+	}))
+	appliedNew, err := ApplyChannelMonitorBackfill("m4", []ChannelMonitorBeat{{
+		MonitorId:    "m4",
+		BucketTs:     startBucket - 300,
+		Status:       ChannelMonitorStatusUp,
+		RequestTotal: 3,
+		RequestUp:    3,
+	}}, []ChannelMonitorStat{{
+		MonitorId: "m4",
+		HourTs:    startHour,
+		Total:     3,
+		UpCount:   3,
+	}}, startBucket-10, startBucket, startBucket+50)
+	require.NoError(t, err)
+	assert.True(t, appliedNew)
+	m4Uptimes, err := GetChannelMonitorUptimes([]string{"m4"}, startHour)
+	require.NoError(t, err)
+	require.Len(t, m4Uptimes, 1)
+	assert.Equal(t, int64(5), m4Uptimes[0].Total)
 }
 
 func TestDeleteChannelMonitorStatesExceptEmptyListDoesNotWipe(t *testing.T) {
@@ -316,92 +417,109 @@ func TestDeleteChannelMonitorStatesExceptEmptyListDoesNotWipe(t *testing.T) {
 	assert.Equal(t, "keep", states[0].MonitorId)
 }
 
-func TestPersistChannelMonitorSampleDoesNotDoubleCountTheSameBucket(t *testing.T) {
+func TestPersistChannelMonitorSampleMergesMultiInstanceBucketsAdditively(t *testing.T) {
 	truncateTables(t)
 
-	beat := ChannelMonitorBeat{
-		MonitorId:        "m1",
-		BucketTs:         1_700_000_000,
-		Status:           ChannelMonitorStatusUp,
-		TtftMs:           120,
-		Source:           ChannelMonitorSourceUser,
-		CacheInputTokens: 1000,
-		CacheHitTokens:   750,
-	}
-	stat := &ChannelMonitorStat{
-		MonitorId:        "m1",
-		HourTs:           1_700_000_000 - (1_700_000_000 % 3600),
-		Total:            1,
-		UpCount:          1,
-		TtftSumMs:        120,
-		TtftCount:        1,
-		CacheInputTokens: 1000,
-		CacheHitTokens:   750,
-	}
+	bucketTs := int64(1_700_000_100)
+	hourTs := bucketTs - (bucketTs % 3600)
 
-	require.NoError(t, PersistChannelMonitorSample(beat, stat, 1_700_000_050))
-	require.NoError(t, PersistChannelMonitorSample(beat, stat, 1_700_000_050))
+	// Instance 1 flushes a synthetic probe first (0 cache tokens).
+	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
+		MonitorId:    "m1",
+		BucketTs:     bucketTs,
+		Status:       ChannelMonitorStatusUp,
+		TtftMs:       200,
+		ChannelId:    1,
+		Source:       ChannelMonitorSourceProbe,
+		RequestTotal: 1,
+		RequestUp:    1,
+		TtftSumMs:    200,
+		TtftCount:    1,
+	}, &ChannelMonitorStat{
+		MonitorId: "m1",
+		HourTs:    hourTs,
+		Total:     1,
+		UpCount:   1,
+		TtftSumMs: 200,
+		TtftCount: 1,
+	}, ChannelMonitorSampleMeta{FirstSampleTs: bucketTs + 10, LastSampleTs: bucketTs + 10}))
+
+	// Instance 2 flushes real user traffic with cache stats and one failure.
+	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
+		MonitorId:             "m1",
+		BucketTs:              bucketTs,
+		Status:                ChannelMonitorStatusSlow,
+		TtftMs:                120,
+		ChannelId:             2,
+		Source:                ChannelMonitorSourceUser,
+		RequestTotal:          4,
+		RequestUp:             3,
+		RequestDown:           1,
+		TtftSumMs:             450,
+		TtftCount:             3,
+		CacheInputTokens:      2000,
+		CacheHitTokens:        1500,
+		CachedOnlyInputTokens: 1600,
+		CachedOnlyHitTokens:   1500,
+	}, &ChannelMonitorStat{
+		MonitorId:             "m1",
+		HourTs:                hourTs,
+		Total:                 4,
+		UpCount:               3,
+		DownCount:             1,
+		TtftSumMs:             450,
+		TtftCount:             3,
+		CacheInputTokens:      2000,
+		CacheHitTokens:        1500,
+		CachedOnlyInputTokens: 1600,
+		CachedOnlyHitTokens:   1500,
+	}, ChannelMonitorSampleMeta{
+		FirstSampleTs:      bucketTs + 20,
+		LastSampleTs:       bucketTs + 250,
+		CacheFirstSampleTs: bucketTs + 20,
+		CacheLastSampleTs:  bucketTs + 250,
+	}))
 
 	uptimes, err := GetChannelMonitorUptimes([]string{"m1"}, 0)
 	require.NoError(t, err)
 	require.Len(t, uptimes, 1)
-	assert.Equal(t, int64(1), uptimes[0].Total)
-	assert.Equal(t, int64(1), uptimes[0].UpCount)
-	assert.Equal(t, int64(1000), uptimes[0].CacheInputTokens)
-	assert.Equal(t, int64(750), uptimes[0].CacheHitTokens)
+	assert.Equal(t, int64(5), uptimes[0].Total)
+	assert.Equal(t, int64(4), uptimes[0].UpCount)
+	assert.Equal(t, int64(1), uptimes[0].DownCount)
+	assert.Equal(t, int64(2000), uptimes[0].CacheInputTokens)
+	assert.Equal(t, int64(1500), uptimes[0].CacheHitTokens)
 
 	beats, err := GetChannelMonitorRecentBeats("m1", 10)
 	require.NoError(t, err)
 	require.Len(t, beats, 1)
+	assert.Equal(t, ChannelMonitorSourceUser, beats[0].Source, "user traffic must win representative source over probe")
+	assert.Equal(t, ChannelMonitorStatusSlow, beats[0].Status, "mixed up+down counts must resolve to degraded")
+	assert.Equal(t, 120, beats[0].TtftMs)
+	assert.Equal(t, int64(5), beats[0].RequestTotal)
+	assert.Equal(t, int64(4), beats[0].RequestUp)
+	assert.Equal(t, int64(1), beats[0].RequestDown)
+	assert.Equal(t, int64(650), beats[0].TtftSumMs)
+	assert.Equal(t, int64(4), beats[0].TtftCount)
+	assert.Equal(t, int64(2000), beats[0].CacheInputTokens)
+	assert.Equal(t, int64(1500), beats[0].CacheHitTokens)
 
-	beatTotals, err := GetChannelMonitorBeatCacheTotals("m1", 1_700_000_000)
+	beatTotals, err := GetChannelMonitorBeatCacheTotals("m1", bucketTs)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1000), beatTotals.CacheInputTokens)
-	assert.Equal(t, int64(750), beatTotals.CacheHitTokens)
+	assert.Equal(t, int64(2000), beatTotals.CacheInputTokens)
+	assert.Equal(t, int64(1500), beatTotals.CacheHitTokens)
 }
 
-func TestPersistChannelMonitorSampleSkipsStatWhenBeatAlreadyExists(t *testing.T) {
-	truncateTables(t)
-
-	require.NoError(t, InsertChannelMonitorBeats([]ChannelMonitorBeat{{
-		MonitorId: "m1",
-		BucketTs:  1_700_000_000,
-		Status:    ChannelMonitorStatusUp,
-		TtftMs:    80,
-		Source:    ChannelMonitorSourceUser,
-	}}))
-
-	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
-		MonitorId: "m1",
-		BucketTs:  1_700_000_000,
-		Status:    ChannelMonitorStatusDown,
-		Source:    ChannelMonitorSourceUser,
-	}, &ChannelMonitorStat{
-		MonitorId: "m1",
-		HourTs:    1_700_000_000 - (1_700_000_000 % 3600),
-		Total:     1,
-		DownCount: 1,
-	}, 1_700_000_050))
-
-	uptimes, err := GetChannelMonitorUptimes([]string{"m1"}, 0)
-	require.NoError(t, err)
-	assert.Empty(t, uptimes, "a retry after the beat row already exists must not invent a stat increment")
-
-	beats, err := GetChannelMonitorRecentBeats("m1", 10)
-	require.NoError(t, err)
-	require.Len(t, beats, 1)
-	assert.Equal(t, ChannelMonitorStatusUp, beats[0].Status)
-}
-
-func TestPersistChannelMonitorSampleDropsBucketsAtOrBeforeReset(t *testing.T) {
+func TestPersistChannelMonitorSampleDropsPreResetButKeepsSameBucketPostReset(t *testing.T) {
 	truncateTables(t)
 
 	beat := ChannelMonitorBeat{
-		MonitorId: "m1",
-		BucketTs:  1_700_000_000,
-		Status:    ChannelMonitorStatusUp,
-		TtftMs:    90,
-		Source:    ChannelMonitorSourceUser,
+		MonitorId:    "m1",
+		BucketTs:     1_700_000_000,
+		Status:       ChannelMonitorStatusUp,
+		TtftMs:       90,
+		RequestTotal: 1,
+		RequestUp:    1,
+		Source:       ChannelMonitorSourceUser,
 	}
 	stat := &ChannelMonitorStat{
 		MonitorId: "m1",
@@ -411,24 +529,75 @@ func TestPersistChannelMonitorSampleDropsBucketsAtOrBeforeReset(t *testing.T) {
 		TtftSumMs: 90,
 		TtftCount: 1,
 	}
-	require.NoError(t, PersistChannelMonitorSample(beat, stat, 1_700_000_050))
+	require.NoError(t, PersistChannelMonitorSample(beat, stat, ChannelMonitorSampleMeta{
+		FirstSampleTs: 1_700_000_010,
+		LastSampleTs:  1_700_000_050,
+	}))
 	require.NoError(t, DeleteChannelMonitorData("m1"))
 
-	require.NoError(t, PersistChannelMonitorSample(beat, stat, 1_700_000_050))
+	// Pre-reset sample must be dropped.
+	require.NoError(t, PersistChannelMonitorSample(beat, stat, ChannelMonitorSampleMeta{
+		FirstSampleTs: 1_700_000_010,
+		LastSampleTs:  1_700_000_050,
+	}))
 
 	beats, err := GetChannelMonitorRecentBeats("m1", 10)
 	require.NoError(t, err)
 	assert.Empty(t, beats)
 
-	uptimes, err := GetChannelMonitorUptimes([]string{"m1"}, 0)
-	require.NoError(t, err)
-	assert.Empty(t, uptimes)
-
 	states, err := GetChannelMonitorStates([]string{"m1"})
 	require.NoError(t, err)
 	require.Len(t, states, 1)
-	assert.Greater(t, states[0].ResetAt, int64(0))
+	resetAt := states[0].ResetAt
+	assert.Greater(t, resetAt, int64(0))
 	assert.Equal(t, int64(0), states[0].LastBeatTs)
+
+	// New sample arriving seconds after reset inside the SAME 5-minute bucket must be persisted.
+	sameBucket := resetAt - (resetAt % 300)
+	postTs := resetAt + 3
+	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
+		MonitorId:    "m1",
+		BucketTs:     sameBucket,
+		Status:       ChannelMonitorStatusUp,
+		TtftMs:       110,
+		RequestTotal: 1,
+		RequestUp:    1,
+		Source:       ChannelMonitorSourceUser,
+	}, &ChannelMonitorStat{
+		MonitorId: "m1",
+		HourTs:    sameBucket - (sameBucket % 3600),
+		Total:     1,
+		UpCount:   1,
+		TtftSumMs: 110,
+		TtftCount: 1,
+	}, ChannelMonitorSampleMeta{
+		FirstSampleTs: postTs,
+		LastSampleTs:  postTs,
+	}))
+
+	beats, err = GetChannelMonitorRecentBeats("m1", 10)
+	require.NoError(t, err)
+	require.Len(t, beats, 1)
+	assert.Equal(t, sameBucket, beats[0].BucketTs)
+	assert.Equal(t, int64(1), beats[0].RequestUp)
+}
+
+func TestTouchChannelMonitorActivityAdvancesMonotonicallyAndRespectsResetAt(t *testing.T) {
+	truncateTables(t)
+
+	require.NoError(t, TouchChannelMonitorActivity("m1", 1_700_000_100, ChannelMonitorSourceUser))
+	require.NoError(t, TouchChannelMonitorActivity("m1", 1_700_000_050, ChannelMonitorSourceUser))
+	states, err := GetChannelMonitorStates([]string{"m1"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, int64(1_700_000_100), states[0].LastBeatTs)
+
+	require.NoError(t, DeleteChannelMonitorData("m1"))
+	require.NoError(t, TouchChannelMonitorActivity("m1", 1_700_000_200, ChannelMonitorSourceUser))
+	states, err = GetChannelMonitorStates([]string{"m1"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	assert.Equal(t, int64(0), states[0].LastBeatTs, "stale activity before reset_at must be ignored")
 }
 
 func TestDeleteChannelMonitorBeatsBeforeRespectsRetentionCutoff(t *testing.T) {

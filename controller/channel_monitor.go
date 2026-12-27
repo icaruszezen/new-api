@@ -56,31 +56,43 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 	if err != nil {
 		return summary, err
 	}
-	lastBeatById := make(map[string]int64, len(states))
+	stateById := make(map[string]model.ChannelMonitorState, len(states))
 	for _, state := range states {
-		lastBeatById[state.MonitorId] = state.LastBeatTs
+		stateById[state.MonitorId] = state
 	}
 
-	now := time.Now().Unix()
 	windowSeconds := int64(setting.SampleWindowSeconds)
-	currentBucket := now - (now % windowSeconds)
 	idleSeconds := int64(setting.ProbeIntervalSeconds)
-	finalCheckMargin := int64(channel_monitoring_setting.ProbeCheckIntervalSeconds)
+	finalCheckMargin := int64(channel_monitoring_setting.ProbeFinalCheckMarginSeconds)
 
 	for index, monitor := range monitors {
 		if ctx.Err() != nil {
 			break
 		}
 
-		// 用户流量优先：当前 5 分钟格已有任意模型流式请求或已探测过时跳过；
-		// 仅当当前 5 分钟格为空且满足「首次采样 / 距上次活动满 5 分钟 / 已进入当前 5 分钟格最后一分钟」时补发最小 token 探测。
+		state := stateById[monitor.Id]
+		uninitialized := state.BackfilledAt == 0 && state.ResetAt == 0 && state.CacheResetAt == 0
+		if channelmonitor.IsBackfilling(monitor.Id) || (uninitialized && channelmonitor.IsBackfillRunning()) {
+			if report != nil {
+				report(index+1, len(monitors))
+			}
+			continue
+		}
+
+		now := time.Now().Unix()
+		currentBucket := now - (now % windowSeconds)
+
+		// 用户流量优先：当前 5 分钟格已有本节点或集群其它节点的流式样本时跳过；
+		// 仅当当前 5 分钟格为空且满足「首次采样 / 距上次活动满探测间隔 /（默认 <=5m 探测间隔时）进入当前格末尾 90s 兜底窗」时补发最小 token 探测。
 		hotLatest := channelmonitor.LatestHotSampleTs(monitor.Id)
-		lastActivityTs := max(lastBeatById[monitor.Id], hotLatest)
+		lastActivityTs := max(state.LastBeatTs, hotLatest)
 		hasCurrentBucketActivity := channelmonitor.HasActivityInBucket(monitor.Id, currentBucket) ||
-			lastBeatById[monitor.Id] >= currentBucket
+			state.LastBeatTs >= currentBucket ||
+			channelmonitor.HasClusterBucketActivity(monitor.Id, currentBucket)
+		inFinalMargin := idleSeconds <= windowSeconds && now-currentBucket >= windowSeconds-finalCheckMargin
 		isIdle := !hasCurrentBucketActivity && (lastActivityTs == 0 ||
 			now-lastActivityTs >= idleSeconds ||
-			now-currentBucket >= windowSeconds-finalCheckMargin)
+			inFinalMargin)
 
 		if !isIdle {
 			if report != nil {

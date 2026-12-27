@@ -117,13 +117,38 @@ func ParseMonitors(raw string) ([]Monitor, error) {
 // ValidateMonitors 校验管理员提交的监控项，返回归一化后的结果。
 // groupExists / modelInGroup 由调用方注入，便于在没有数据库的场景下测试。
 func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelInGroup func(string, string) bool) ([]Monitor, error) {
+	return ValidateMonitorsWithExisting(monitors, nil, groupExists, modelInGroup)
+}
+
+// ValidateMonitorsWithExisting 在 ValidateMonitors 的基础上结合当前已保存配置处理升级与分组变更语义：
+// 1. 若已有监控项修改了 group，则自动清空其 id 以重新分配新标识，避免旧分组历史串组污染并触发新分组 24h 回填；
+// 2. 禁止新增同分组重复监控项，但若旧版升级遗留了同分组多条监控项，允许在保留原 id 的前提下逐条删除或编辑其它字段，避免前端陷入无法清理的死锁。
+func ValidateMonitorsWithExisting(monitors []Monitor, existing []Monitor, groupExists func(string) bool, modelInGroup func(string, string) bool) ([]Monitor, error) {
 	if len(monitors) > MaxMonitors {
 		return nil, fmt.Errorf("at most %d channel monitors are allowed", MaxMonitors)
 	}
 
+	existingById := make(map[string]Monitor, len(existing))
+	existingIdsByGroup := make(map[string]map[string]struct{}, len(existing))
+	for _, prev := range existing {
+		id := strings.TrimSpace(prev.Id)
+		group := strings.TrimSpace(prev.Group)
+		if id == "" {
+			continue
+		}
+		existingById[id] = prev
+		if group != "" {
+			if existingIdsByGroup[group] == nil {
+				existingIdsByGroup[group] = make(map[string]struct{})
+			}
+			existingIdsByGroup[group][id] = struct{}{}
+		}
+	}
+
 	maxPeriodHours := channel_monitoring_setting.MaxCacheRatePeriodHours()
 	seenIds := make(map[string]struct{}, len(monitors))
-	seenGroups := make(map[string]struct{}, len(monitors))
+	groupLegacyOnly := make(map[string]bool, len(monitors))
+	groupCount := make(map[string]int, len(monitors))
 	normalized := make([]Monitor, 0, len(monitors))
 
 	for index := range monitors {
@@ -156,10 +181,22 @@ func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelIn
 			return nil, fmt.Errorf("monitor %q: model %q is not available in group %q", monitor.Name, monitor.Model, monitor.Group)
 		}
 
-		if _, exists := seenGroups[monitor.Group]; exists {
-			return nil, fmt.Errorf("duplicated monitor for group %q", monitor.Group)
+		// 若编辑监控项时切换了分组，分配新 id 以隔离历史数据并触发新分组 24h 自动回填。
+		if monitor.Id != "" {
+			if prev, exists := existingById[monitor.Id]; exists && strings.TrimSpace(prev.Group) != monitor.Group {
+				monitor.Id = ""
+			}
 		}
-		seenGroups[monitor.Group] = struct{}{}
+
+		_, existedInSameGroup := existingIdsByGroup[monitor.Group][monitor.Id]
+		if groupCount[monitor.Group] == 0 {
+			groupLegacyOnly[monitor.Group] = monitor.Id != "" && existedInSameGroup
+		} else {
+			if !groupLegacyOnly[monitor.Group] || monitor.Id == "" || !existedInSameGroup {
+				return nil, fmt.Errorf("duplicated monitor for group %q", monitor.Group)
+			}
+		}
+		groupCount[monitor.Group]++
 
 		if monitor.Id == "" {
 			monitor.Id = common.GetRandomString(16)

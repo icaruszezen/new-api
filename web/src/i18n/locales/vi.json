@@ -1636,7 +1636,7 @@
     "Display Options": "Tùy chọn hiển thị",
     "Display Token Statistics": "Hiển thị Thống kê Token",
     "Displayed in": "Hiển thị theo",
-    "Displays each monitored group's streaming cache rate beside first-token latency on the public status page. When disabled, cards only show first-token latency.": "Hiển thị tỷ lệ cache stream cạnh độ trễ token đầu tiên trên trang trạng thái công khai. Khi tắt, thẻ chỉ hiển thị token đầu tiên.",
+    "Displays each monitored group's streaming cache rate — (cache read + cache write) / total input tokens — beside first-token latency on the public status page. When disabled, cards only show first-token latency.": "Hiển thị tỷ lệ cache streaming của từng nhóm — (đọc cache + ghi cache) / tổng token đầu vào — cạnh độ trễ token đầu tiên trên trang trạng thái công khai. Khi tắt, thẻ chỉ hiển thị độ trễ token đầu tiên.",
     "Displays the mobile sidebar.": "Hiển thị thanh bên di động.",
     "Do not over-trust this feature. IP may be spoofed. Please use with nginx, CDN and other gateways.": "Đừng tin tưởng quá mức vào tính năng này. IP có thể bị giả mạo. Hãy sử dụng cùng với nginx, CDN và các gateway khác.",
     "Do not repeat check-in; only once per day": "Không lặp lại check-in; chỉ một lần mỗi ngày",

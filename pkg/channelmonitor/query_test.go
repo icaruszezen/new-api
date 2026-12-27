@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/channel_monitoring_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 
 	"github.com/stretchr/testify/assert"
@@ -350,15 +351,98 @@ func TestUptimeFromHistoryMergesUnflushedHotBeats(t *testing.T) {
 	assert.Nil(t, uptimeFromHistory(model.ChannelMonitorUptime{}, nil))
 }
 
-func TestDedupeByTsDropsOverlappingBuckets(t *testing.T) {
-	beats := dedupeByTs([]BeatView{
-		{Ts: 100, Status: model.ChannelMonitorStatusUp},
-		{Ts: 100, Status: model.ChannelMonitorStatusDown},
-		{Ts: 120, Status: model.ChannelMonitorStatusUp},
+func TestLoadBeatsAggregatesLegacy20sBeatsInto300sSlotsAndMergesHot(t *testing.T) {
+	setupResetTestDB(t)
+
+	slotStart := int64(1_700_000_100) // multiple of 300
+	require.NoError(t, model.InsertChannelMonitorBeats([]model.ChannelMonitorBeat{
+		{
+			MonitorId:    "m-legacy",
+			BucketTs:     slotStart + 20,
+			Status:       model.ChannelMonitorStatusUp,
+			TtftMs:       200,
+			RequestTotal: 2,
+			RequestUp:    2,
+			TtftSumMs:    400,
+			TtftCount:    2,
+		},
+		{
+			MonitorId:    "m-legacy",
+			BucketTs:     slotStart + 60,
+			Status:       model.ChannelMonitorStatusDown,
+			RequestTotal: 1,
+			RequestDown:  1,
+		},
+	}))
+
+	// Pending hot beat from another instance/current slot merges additively into the same 300s slot.
+	beats, err := loadBeats("m-legacy", slotStart, 300, 12, []BeatView{
+		{
+			Ts:           slotStart,
+			Status:       model.ChannelMonitorStatusUp,
+			TtftMs:       100,
+			RequestTotal: 1,
+			RequestUp:    1,
+			TtftSumMs:    100,
+			TtftCount:    1,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, beats, 1)
+	assert.Equal(t, slotStart, beats[0].Ts)
+	assert.Equal(t, model.ChannelMonitorStatusSlow, beats[0].Status)
+	assert.Equal(t, int64(4), beats[0].RequestTotal)
+	assert.Equal(t, int64(3), beats[0].RequestUp)
+	assert.Equal(t, int64(1), beats[0].RequestDown)
+	require.NotNil(t, beats[0].SuccessRate)
+	assert.InDelta(t, 75.0, *beats[0].SuccessRate, 0.0001)
+}
+
+func TestResolveMonitorCacheRateShowsPostResetTrafficInsideSameBucketImmediately(t *testing.T) {
+	setupResetTestDB(t)
+	enableChannelMonitoring(t)
+	t.Cleanup(clearHotBeats)
+	clearHotBeats()
+
+	monitorsJSON := `[{"id":"m-reset","name":"ResetTest","group":"default","model":"gpt-5","enabled":true,"cache_rate_scope":"period","cache_rate_period_hours":6}]`
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"channel_monitoring_setting.enabled":         "true",
+		"channel_monitoring_setting.show_cache_rate": "true",
+		"channel_monitoring_setting.monitors":        monitorsJSON,
+	}))
+
+	now := time.Now().Unix()
+	Record(Sample{
+		MonitorId:             "m-reset",
+		Status:                model.ChannelMonitorStatusUp,
+		CacheInputTokens:      1000,
+		CacheHitTokens:        200,
+		CachedOnlyInputTokens: 1000,
+		CachedOnlyHitTokens:   200,
+		Timestamp:             now,
+	})
+	require.NoError(t, ResetMonitorCacheData("m-reset"))
+
+	states, err := model.GetChannelMonitorStates([]string{"m-reset"})
+	require.NoError(t, err)
+	require.Len(t, states, 1)
+	postResetTs := states[0].CacheResetAt + 1
+
+	// New cached request arriving 1s after cache reset inside the same 5m bucket must immediately reflect.
+	Record(Sample{
+		MonitorId:             "m-reset",
+		Status:                model.ChannelMonitorStatusUp,
+		CacheInputTokens:      1000,
+		CacheHitTokens:        900,
+		CachedOnlyInputTokens: 1000,
+		CachedOnlyHitTokens:   900,
+		Timestamp:             postResetTs,
 	})
 
-	assert.Len(t, beats, 2)
-	assert.Equal(t, int64(100), beats[0].Ts)
-	assert.Equal(t, model.ChannelMonitorStatusUp, beats[0].Status)
-	assert.Equal(t, int64(120), beats[1].Ts)
+	InvalidateStatusCache()
+	view, err := buildStatusView(channel_monitoring_setting.GetSetting(), postResetTs)
+	require.NoError(t, err)
+	require.Len(t, view.Monitors, 1)
+	require.NotNil(t, view.Monitors[0].CacheRate, "post-reset traffic in the same 5m bucket must be visible immediately")
+	assert.InDelta(t, 90.0, *view.Monitors[0].CacheRate, 0.0001)
 }

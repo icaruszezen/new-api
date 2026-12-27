@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -12,9 +13,29 @@ import (
 	"github.com/QuantumNous/new-api/setting/channel_monitoring_setting"
 )
 
-const backfillLookbackHours = 24
+const (
+	backfillLookbackHours = 24
+	backfillAsyncTimeout  = 2 * time.Minute
+)
 
-var backfillInFlight sync.Map
+var (
+	backfillInFlight  sync.Map
+	backfillRunActive atomic.Bool
+)
+
+// IsBackfillRunning 报告后台批量回填任务是否正在执行。
+func IsBackfillRunning() bool {
+	return backfillRunActive.Load()
+}
+
+// IsBackfilling 报告指定监控项当前是否正在回填历史日志。
+func IsBackfilling(monitorId string) bool {
+	if monitorId == "" {
+		return false
+	}
+	_, loaded := backfillInFlight.Load(monitorId)
+	return loaded
+}
 
 type backfillLogOther struct {
 	Frt                   float64 `json:"frt"`
@@ -45,15 +66,23 @@ func TriggerBackfillAsync() {
 		return
 	}
 	go func() {
-		EnsureBackfilled(context.Background(), monitors)
+		ctx, cancel := context.WithTimeout(context.Background(), backfillAsyncTimeout)
+		defer cancel()
+		EnsureBackfilled(ctx, monitors)
 	}()
 }
 
 // EnsureBackfilled 同步检查并回填未初始化的监控项，供定时任务和后台启动调用。
+// 同一实例内串行执行批量扫描，避免异步触发与定时巡检并发重复扫描 LOG_DB。
 func EnsureBackfilled(ctx context.Context, monitors []Monitor) {
 	if model.DB == nil || len(monitors) == 0 || !channel_monitoring_setting.IsEnabled() {
 		return
 	}
+	if !backfillRunActive.CompareAndSwap(false, true) {
+		return
+	}
+	defer backfillRunActive.Store(false)
+
 	monitorIds := make([]string, 0, len(monitors))
 	for _, m := range monitors {
 		if m.Id != "" {
@@ -94,6 +123,17 @@ func BackfillMonitor(ctx context.Context, monitor Monitor) error {
 }
 
 func backfillMonitorAt(ctx context.Context, monitor Monitor, now int64) error {
+	scanWallStart := time.Now()
+	return backfillMonitorWithFinish(ctx, monitor, now, func() int64 {
+		elapsed := int64(time.Since(scanWallStart).Seconds())
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		return now + elapsed
+	})
+}
+
+func backfillMonitorWithFinish(ctx context.Context, monitor Monitor, now int64, finishNowFn func() int64) error {
 	if model.DB == nil || monitor.Id == "" || monitor.Group == "" {
 		return nil
 	}
@@ -112,7 +152,19 @@ func backfillMonitorAt(ctx context.Context, monitor Monitor, now int64) error {
 
 	setting := channel_monitoring_setting.GetSetting()
 	windowSec := int64(setting.SampleWindowSeconds)
-	currentBucket := bucketStart(now, windowSec)
+	startBucket := bucketStart(now, windowSec)
+
+	// 升级保护快路径：若该监控在升级前已积累过历史数据，无需扫描 LOG_DB，直接落标记保护既有 7 天历史。
+	hasLegacy, err := model.HasLegacyChannelMonitorHistory(monitor.Id, startBucket)
+	if err != nil {
+		return err
+	}
+	if hasLegacy {
+		_, err := model.ApplyChannelMonitorBackfill(monitor.Id, nil, nil, 0, startBucket, now)
+		return err
+	}
+
+	initialLiveCutoff := hotBeatFirstSampleTs(monitor.Id, startBucket)
 	sinceTs := now - backfillLookbackHours*hourSeconds
 	beatKeepSince := now - int64(setting.BeatRetentionHours)*hourSeconds
 
@@ -124,7 +176,7 @@ func backfillMonitorAt(ctx context.Context, monitor Monitor, now int64) error {
 	}
 	completedBuckets := make(map[int64]*bucketAgg)
 	completedHours := make(map[int64]*model.ChannelMonitorStat)
-	var currentBucketSamples []Sample
+	var startBucketSamples []Sample
 	var lastCompletedSampleTs int64
 
 	err = model.ScanGroupStreamLogsForMonitorBackfill(ctx, monitor.Group, sinceTs, now, func(entry model.ChannelMonitorBackfillLog) error {
@@ -133,8 +185,8 @@ func backfillMonitorAt(ctx context.Context, monitor Monitor, now int64) error {
 			return nil
 		}
 		bTs := bucketStart(entry.CreatedAt, windowSec)
-		if bTs >= currentBucket {
-			currentBucketSamples = append(currentBucketSamples, sample)
+		if bTs >= startBucket {
+			startBucketSamples = append(startBucketSamples, sample)
 			return nil
 		}
 
@@ -227,36 +279,82 @@ func backfillMonitorAt(ctx context.Context, monitor Monitor, now int64) error {
 	}
 	sort.Slice(stats, func(i, j int) bool { return stats[i].HourTs < stats[j].HourTs })
 
-	persistMu.Lock()
-	defer persistMu.Unlock()
+	applied, err := func() (bool, error) {
+		persistMu.Lock()
+		defer persistMu.Unlock()
 
-	applied, err := model.ApplyChannelMonitorBackfill(monitor.Id, beats, stats, lastCompletedSampleTs, currentBucket, now)
+		applied, err := model.ApplyChannelMonitorBackfill(monitor.Id, beats, stats, lastCompletedSampleTs, startBucket, now)
+		if err != nil || !applied {
+			return applied, err
+		}
+
+		if len(startBucketSamples) > 0 {
+			finishNow := now
+			if finishNowFn != nil {
+				finishNow = finishNowFn()
+			}
+			finishBucket := bucketStart(finishNow, windowSec)
+			key := beatKey{monitorId: monitor.Id, bucketTs: startBucket}
+			existingHot, hasHot := hotBeats.Load(key)
+
+			if startBucket < finishBucket && !hasHot {
+				// 扫描跨越了 5 分钟整点且 startBucket 已完成刷盘：把扫描起点前的历史样本直接累加合并入库，避免丢桶或丢小时汇总。
+				var temp hotBeat
+				for _, sample := range startBucketSamples {
+					if initialLiveCutoff > 0 && sample.Timestamp >= initialLiveCutoff {
+						continue
+					}
+					temp.offer(sample)
+				}
+				if snap, ok := temp.take(); ok {
+					if err := persistBeat(key, snap); err != nil {
+						return true, err
+					}
+				}
+			} else {
+				var beat *hotBeat
+				if hasHot {
+					beat = existingHot.(*hotBeat)
+				} else {
+					actual, _ := hotBeats.LoadOrStore(key, &hotBeat{})
+					beat = actual.(*hotBeat)
+				}
+				beat.mu.Lock()
+				liveCutoff := beat.firstSampleTs
+				beat.mu.Unlock()
+				if liveCutoff == 0 {
+					liveCutoff = initialLiveCutoff
+				}
+				for _, sample := range startBucketSamples {
+					if liveCutoff > 0 && sample.Timestamp >= liveCutoff {
+						continue
+					}
+					beat.offer(sample)
+				}
+			}
+		}
+
+		return true, nil
+	}()
 	if err != nil {
 		return err
 	}
-	if !applied {
-		return nil
+	if applied {
+		InvalidateStatusCache()
 	}
-
-	if len(currentBucketSamples) > 0 {
-		key := beatKey{monitorId: monitor.Id, bucketTs: currentBucket}
-		actual, _ := hotBeats.LoadOrStore(key, &hotBeat{})
-		beat := actual.(*hotBeat)
-
-		beat.mu.Lock()
-		liveCutoff := beat.firstSampleTs
-		beat.mu.Unlock()
-
-		for _, sample := range currentBucketSamples {
-			if liveCutoff > 0 && sample.Timestamp >= liveCutoff {
-				continue
-			}
-			beat.offer(sample)
-		}
-	}
-
-	InvalidateStatusCache()
 	return nil
+}
+
+func hotBeatFirstSampleTs(monitorId string, bucketTs int64) int64 {
+	value, ok := hotBeats.Load(beatKey{monitorId: monitorId, bucketTs: bucketTs})
+	if !ok {
+		return 0
+	}
+	beat := value.(*hotBeat)
+	beat.mu.Lock()
+	ts := beat.firstSampleTs
+	beat.mu.Unlock()
+	return ts
 }
 
 func sampleFromBackfillLog(monitorId string, entry model.ChannelMonitorBackfillLog) (Sample, bool) {
@@ -279,6 +377,10 @@ func sampleFromBackfillLog(monitorId string, entry model.ChannelMonitorBackfillL
 	}
 
 	if entry.Type != model.LogTypeConsume {
+		return Sample{}, false
+	}
+	// 排除管理员手动/定时「模型测试」写入的消费日志，与实时采集排除 IsChannelTest 保持一致。
+	if entry.TokenId == 0 && (entry.TokenName == "模型测试" || entry.Content == "模型测试") {
 		return Sample{}, false
 	}
 
@@ -337,7 +439,9 @@ func extractBackfillCacheStats(promptTokens int, other backfillLogOther) *CacheS
 	}
 	cacheTotal := cacheRead + cacheWrite
 
-	isClaude := other.Claude || strings.EqualFold(other.UsageSemantic, "anthropic")
+	isLegacyClaudeDerived := !other.Claude && other.UsageSemantic == "" && other.InputTokensTotal == 0 &&
+		(other.CacheCreationTokens5m > 0 || other.CacheCreationTokens1h > 0)
+	isClaude := other.Claude || strings.EqualFold(other.UsageSemantic, "anthropic") || isLegacyClaudeDerived
 	var totalInput int64
 	if other.InputTokensTotal > 0 {
 		totalInput = max(other.InputTokensTotal, cacheTotal)

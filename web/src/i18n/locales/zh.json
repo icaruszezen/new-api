@@ -1636,7 +1636,7 @@
     "Display Options": "显示选项",
     "Display Token Statistics": "显示 Token 统计信息",
     "Displayed in": "显示单位",
-    "Displays each monitored group's streaming cache rate beside first-token latency on the public status page. When disabled, cards only show first-token latency.": "开启后，对外渠道监控页面在首字延迟旁展示各分组的流式请求缓存率；关闭时卡片仅显示首字延迟。",
+    "Displays each monitored group's streaming cache rate — (cache read + cache write) / total input tokens — beside first-token latency on the public status page. When disabled, cards only show first-token latency.": "在公开状态页首字延迟旁展示各监控分组的流式缓存率，口径为 (缓存读取 + 缓存写入) / 总输入 token。关闭后卡片仅显示首字延迟。",
     "Displays the mobile sidebar.": "显示移动侧边栏。",
     "Do not over-trust this feature. IP may be spoofed. Please use with nginx, CDN and other gateways.": "请勿过度信任此功能，IP 可能被伪造，请配合 nginx 和 cdn 等网关使用",
     "Do not repeat check-in; only once per day": "请勿重复签到；每天仅一次",

@@ -1636,7 +1636,7 @@
     "Display Options": "Параметры отображения",
     "Display Token Statistics": "Показать статистику токенов",
     "Displayed in": "Отображается в",
-    "Displays each monitored group's streaming cache rate beside first-token latency on the public status page. When disabled, cards only show first-token latency.": "Показывает долю кэша рядом с задержкой первого токена на публичной странице. При отключении отображается только первый токен.",
+    "Displays each monitored group's streaming cache rate — (cache read + cache write) / total input tokens — beside first-token latency on the public status page. When disabled, cards only show first-token latency.": "Показывает долю кэширования потоковых запросов группы — (чтение + запись кэша) / всего входных токенов — рядом с задержкой первого токена на публичной странице статуса. Если выключено, карточки показывают только задержку первого токена.",
     "Displays the mobile sidebar.": "Отображает мобильную боковую панель.",
     "Do not over-trust this feature. IP may be spoofed. Please use with nginx, CDN and other gateways.": "Не доверяйте этой функции слишком сильно. IP может быть подделан. Используйте с nginx, CDN и другими шлюзами.",
     "Do not repeat check-in; only once per day": "Не повторяйте отметку; только один раз в день",

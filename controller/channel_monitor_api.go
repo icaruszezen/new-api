@@ -211,8 +211,9 @@ func normalizeSubmittedMonitors(submitted []channelmonitor.Monitor) ([]channelmo
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	groupModels := make(map[string][]string)
 
-	normalized, err := channelmonitor.ValidateMonitors(
+	normalized, err := channelmonitor.ValidateMonitorsWithExisting(
 		submitted,
+		channelmonitor.Monitors(),
 		func(group string) bool {
 			_, exists := groupRatio[group]
 			return exists

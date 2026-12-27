@@ -652,7 +652,7 @@ func TestChannelMonitoringAdminConfigAndCacheRateResetAPI(t *testing.T) {
 	createMonitorTestChannel(t, db, 261, "default", 10, "http://127.0.0.1:1", "", 0)
 	model.InitChannelCache()
 
-	// Seed monitor beat & stat with both uptime and cache rate.
+	// PersistChannelMonitorSample meta updated.
 	now := time.Now().Unix()
 	bucketTs := now - (now % 300)
 	require.NoError(t, model.PersistChannelMonitorSample(model.ChannelMonitorBeat{
@@ -678,7 +678,12 @@ func TestChannelMonitoringAdminConfigAndCacheRateResetAPI(t *testing.T) {
 		CacheHitTokens:        800,
 		CachedOnlyInputTokens: 1000,
 		CachedOnlyHitTokens:   800,
-	}, now))
+	}, model.ChannelMonitorSampleMeta{
+		FirstSampleTs:      now,
+		LastSampleTs:       now,
+		CacheFirstSampleTs: now,
+		CacheLastSampleTs:  now,
+	}))
 
 	gin.SetMode(gin.TestMode)
 
@@ -738,4 +743,38 @@ func TestChannelMonitoringAdminConfigAndCacheRateResetAPI(t *testing.T) {
 	assert.Nil(t, status.Monitors[0].CacheRate)
 	require.NotNil(t, status.Monitors[0].Uptime)
 	assert.InDelta(t, 100.0, *status.Monitors[0].Uptime, 0.0001)
+}
+
+func TestRunChannelMonitorProbeTaskRespectsProbeIntervalAboveFiveMinutes(t *testing.T) {
+	monitorsJSON := `[{"id":"m-long","name":"LongInterval","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+
+	// Raise probe interval above 300s (e.g. 900s) and mark last activity 6 minutes ago
+	// (previous 5m bucket, so current 5m bucket is empty, yet elapsed < 900s).
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"channel_monitoring_setting.enabled":                "true",
+		"channel_monitoring_setting.probe_interval_seconds": "900",
+		"channel_monitoring_setting.monitors":               monitorsJSON,
+	}))
+	now := time.Now().Unix()
+	require.NoError(t, model.TouchChannelMonitorBeatTs("m-long", now-360, model.ChannelMonitorSourceUser))
+
+	var hits int
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+	createMonitorTestChannel(t, db, 271, "default", 10, upstream.URL, "", 0)
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, summary.Probed, "probe_interval_seconds > 300 must not be forced every 5 minutes")
+	mu.Lock()
+	assert.Zero(t, hits)
+	mu.Unlock()
 }

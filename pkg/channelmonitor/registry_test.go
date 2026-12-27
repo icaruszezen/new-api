@@ -261,3 +261,48 @@ func TestValidateMonitorsAllowsSameProbeModelAcrossGroups(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, normalized, 2)
 }
+
+func TestValidateMonitorsWithExistingAllowsLegacyDuplicateCleanupAndRegeneratesIdOnGroupChange(t *testing.T) {
+	legacy := []Monitor{
+		{Id: "m1", Name: "Legacy 1", Group: "default", Model: "gpt-5", Enabled: true},
+		{Id: "m2", Name: "Legacy 2", Group: "default", Model: "claude-sonnet-4", Enabled: true},
+		{Id: "m3", Name: "Legacy 3", Group: "default", Model: "gemini-2.5-pro", Enabled: true},
+		{Id: "m4", Name: "VIP", Group: "vip", Model: "gpt-5", Enabled: true},
+	}
+
+	// Deleting one of 3 legacy duplicate rows (leaving 2 existing rows in "default") must succeed.
+	reduced, err := ValidateMonitorsWithExisting([]Monitor{
+		legacy[0],
+		legacy[1],
+		legacy[3],
+	}, legacy, allowAll, allowAllPairs)
+	require.NoError(t, err)
+	require.Len(t, reduced, 3)
+	assert.Equal(t, "m1", reduced[0].Id)
+	assert.Equal(t, "m2", reduced[1].Id)
+
+	// Adding a brand-new duplicate for "default" must still be rejected.
+	_, err = ValidateMonitorsWithExisting([]Monitor{
+		legacy[0],
+		{Name: "New Dup", Group: "default", Model: "gpt-5", Enabled: true},
+	}, legacy, allowAll, allowAllPairs)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "duplicated monitor for group")
+
+	// Editing an existing monitor to switch its group must regenerate its ID so old history does not bleed across groups.
+	switched, err := ValidateMonitorsWithExisting([]Monitor{
+		{Id: "m4", Name: "Switched", Group: "pro", Model: "gpt-5", Enabled: true},
+	}, legacy, allowAll, allowAllPairs)
+	require.NoError(t, err)
+	require.Len(t, switched, 1)
+	assert.NotEqual(t, "m4", switched[0].Id)
+	assert.NotEmpty(t, switched[0].Id)
+
+	// Switching m4 into an already occupied group "default" must be rejected.
+	_, err = ValidateMonitorsWithExisting([]Monitor{
+		legacy[0],
+		{Id: "m4", Name: "Moved Into Default", Group: "default", Model: "gpt-5", Enabled: true},
+	}, legacy, allowAll, allowAllPairs)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "duplicated monitor for group")
+}

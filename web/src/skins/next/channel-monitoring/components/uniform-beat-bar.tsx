@@ -81,13 +81,44 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
       >
         {slots.map((slot) => {
           if (!slot.beat) {
+            const emptyTimeRange =
+              slot.slotTs && slot.slotTs > 0
+                ? formatBeatTimeRange(slot.slotTs, windowSeconds)
+                : ''
+            if (!emptyTimeRange) {
+              return (
+                <div
+                  key={slot.id}
+                  data-slot='beat-gap'
+                  className='h-full min-w-0 flex-1 rounded-[2px] bg-slate-200/80 dark:bg-white/[0.08]'
+                  aria-hidden='true'
+                />
+              )
+            }
             return (
-              <div
-                key={slot.id}
-                data-slot='beat-gap'
-                className='h-full min-w-0 flex-1 rounded-[2px] bg-slate-200/80 dark:bg-white/[0.08]'
-                aria-hidden='true'
-              />
+              <div key={slot.id} className='h-full min-w-0 flex-1'>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <div
+                        data-slot='beat-gap'
+                        className='h-full w-full rounded-[2px] bg-slate-200/80 transition-opacity hover:opacity-75 dark:bg-white/[0.08]'
+                      />
+                    }
+                  />
+                  <TooltipContent
+                    side='top'
+                    className='flex flex-col items-start gap-0.5 text-xs'
+                  >
+                    <div className='flex items-center gap-2'>
+                      <span className='font-medium'>{t('No data')}</span>
+                      <span className='text-background/70 font-mono text-[11px] tabular-nums'>
+                        {emptyTimeRange}
+                      </span>
+                    </div>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
             )
           }
 

@@ -1,12 +1,16 @@
 package channelmonitor
 
 import (
+	"fmt"
 	"sync"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/channel_monitoring_setting"
+
+	"github.com/bytedance/gopkg/util/gopool"
 )
 
 // hotBeats 保存尚未落库的采样桶，key 为 beatKey。
@@ -36,6 +40,8 @@ type hotBeat struct {
 	cachedOnlyHitTokens   int64
 	firstSampleTs         int64
 	lastSampleTs          int64
+	cacheFirstSampleTs    int64
+	cacheLastSampleTs     int64
 }
 
 // beatSnapshot 是 flush 取出的完整窗口状态，restore 时必须整份回写以免丢计数。
@@ -52,6 +58,8 @@ type beatSnapshot struct {
 	cachedOnlyHitTokens   int64
 	firstSampleTs         int64
 	lastSampleTs          int64
+	cacheFirstSampleTs    int64
+	cacheLastSampleTs     int64
 }
 
 func (s beatSnapshot) total() int64 {
@@ -73,6 +81,10 @@ func (s beatSnapshot) view(bucketTs int64) BeatView {
 		CacheHitTokens:        s.cacheHitTokens,
 		CachedOnlyInputTokens: s.cachedOnlyInputTokens,
 		CachedOnlyHitTokens:   s.cachedOnlyHitTokens,
+		FirstSampleTs:         s.firstSampleTs,
+		LastSampleTs:          s.lastSampleTs,
+		CacheFirstSampleTs:    s.cacheFirstSampleTs,
+		CacheLastSampleTs:     s.cacheLastSampleTs,
 	}
 	beat.Status = resolveBeatStatus(beat)
 	beat.SuccessRate = beatSuccessRatePtr(beat)
@@ -226,12 +238,62 @@ func Record(sample Sample) {
 		ts = time.Now().Unix()
 		sample.Timestamp = ts
 	}
+	windowSec := int64(setting.SampleWindowSeconds)
 	key := beatKey{
 		monitorId: sample.MonitorId,
-		bucketTs:  bucketStart(ts, int64(setting.SampleWindowSeconds)),
+		bucketTs:  bucketStart(ts, windowSec),
 	}
 	actual, _ := hotBeats.LoadOrStore(key, &hotBeat{})
-	actual.(*hotBeat).offer(sample)
+	if actual.(*hotBeat).offer(sample) {
+		markClusterBucketActivityAsync(sample.MonitorId, key.bucketTs, ts, sample.Source, windowSec)
+	}
+}
+
+func clusterActiveRedisKey(monitorId string, bucketTs int64) string {
+	return fmt.Sprintf("channel_monitor:active:%s:%d", monitorId, bucketTs)
+}
+
+// markClusterBucketActivityAsync 在每个 5 分钟采样桶收到首个实时样本时轻触一次集群活跃标记，
+// 使多实例部署下的其它节点能感知当前窗口已有真实流量并跳过冗余探活。
+func markClusterBucketActivityAsync(monitorId string, bucketTs int64, sampleTs int64, source int, windowSec int64) {
+	if monitorId == "" || sampleTs <= 0 {
+		return
+	}
+	now := time.Now().Unix()
+	if now-sampleTs > windowSec || sampleTs-now > windowSec {
+		return
+	}
+	if common.RedisEnabled && common.RDB != nil {
+		ttl := time.Duration(windowSec+60) * time.Second
+		key := clusterActiveRedisKey(monitorId, bucketTs)
+		gopool.Go(func() {
+			_ = common.RedisSet(key, "1", ttl)
+		})
+		return
+	}
+	if model.DB == nil {
+		return
+	}
+	gopool.Go(func() {
+		_ = model.TouchChannelMonitorActivity(monitorId, sampleTs, source)
+	})
+}
+
+// HasClusterBucketActivity 报告集群内其它节点是否已在当前 5 分钟窗口内记录样本（Redis 路径）。
+// 未启用 Redis 时，调用方通过 state.LastBeatTs >= currentBucket 完成同等的跨节点判定。
+func HasClusterBucketActivity(monitorId string, bucketTs int64) bool {
+	if monitorId == "" || !common.RedisEnabled || common.RDB == nil {
+		return false
+	}
+	val, err := common.RedisGet(clusterActiveRedisKey(monitorId, bucketTs))
+	return err == nil && val != ""
+}
+
+func clearClusterBucketActivity(monitorId string, bucketTs int64) {
+	if monitorId == "" || !common.RedisEnabled || common.RDB == nil {
+		return
+	}
+	_ = common.RedisDelKey(clusterActiveRedisKey(monitorId, bucketTs))
 }
 
 // HasActivityInBucket 报告指定监控在指定 5 分钟采样桶内是否已有未刷盘样本。
@@ -298,14 +360,17 @@ func clearHotCacheStats(monitorId string) {
 		beat.cacheHitTokens = 0
 		beat.cachedOnlyInputTokens = 0
 		beat.cachedOnlyHitTokens = 0
+		beat.cacheFirstSampleTs = 0
+		beat.cacheLastSampleTs = 0
 		beat.mu.Unlock()
 		return true
 	})
 }
 
-func (b *hotBeat) offer(sample Sample) {
+func (b *hotBeat) offer(sample Sample) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	firstInBucket := !b.filled
 	switch sample.Status {
 	case model.ChannelMonitorStatusUp:
 		b.upCount++
@@ -318,6 +383,7 @@ func (b *hotBeat) offer(sample Sample) {
 		b.ttftSumMs += int64(sample.TtftMs)
 		b.ttftCount++
 	}
+	hasCacheSample := sample.CacheInputTokens > 0 || sample.CachedOnlyInputTokens > 0
 	if sample.CacheInputTokens > 0 {
 		b.cacheInputTokens += sample.CacheInputTokens
 		b.cacheHitTokens += sample.CacheHitTokens
@@ -333,11 +399,20 @@ func (b *hotBeat) offer(sample Sample) {
 		if sample.Timestamp > b.lastSampleTs {
 			b.lastSampleTs = sample.Timestamp
 		}
+		if hasCacheSample {
+			if b.cacheFirstSampleTs == 0 || sample.Timestamp < b.cacheFirstSampleTs {
+				b.cacheFirstSampleTs = sample.Timestamp
+			}
+			if sample.Timestamp > b.cacheLastSampleTs {
+				b.cacheLastSampleTs = sample.Timestamp
+			}
+		}
 	}
 	if !b.filled || preferSample(sample, b.sample) {
 		b.sample = sample
 		b.filled = true
 	}
+	return firstInBucket
 }
 
 func (b *hotBeat) take() (beatSnapshot, bool) {
@@ -359,6 +434,8 @@ func (b *hotBeat) take() (beatSnapshot, bool) {
 		cachedOnlyHitTokens:   b.cachedOnlyHitTokens,
 		firstSampleTs:         b.firstSampleTs,
 		lastSampleTs:          b.lastSampleTs,
+		cacheFirstSampleTs:    b.cacheFirstSampleTs,
+		cacheLastSampleTs:     b.cacheLastSampleTs,
 	}
 	b.filled = false
 	b.sample = Sample{}
@@ -373,6 +450,8 @@ func (b *hotBeat) take() (beatSnapshot, bool) {
 	b.cachedOnlyHitTokens = 0
 	b.firstSampleTs = 0
 	b.lastSampleTs = 0
+	b.cacheFirstSampleTs = 0
+	b.cacheLastSampleTs = 0
 	return snap, true
 }
 
@@ -394,6 +473,8 @@ func (b *hotBeat) restore(snap beatSnapshot) {
 		b.cachedOnlyHitTokens = snap.cachedOnlyHitTokens
 		b.firstSampleTs = snap.firstSampleTs
 		b.lastSampleTs = snap.lastSampleTs
+		b.cacheFirstSampleTs = snap.cacheFirstSampleTs
+		b.cacheLastSampleTs = snap.cacheLastSampleTs
 		return
 	}
 	b.upCount += snap.upCount
@@ -410,6 +491,15 @@ func (b *hotBeat) restore(snap beatSnapshot) {
 	}
 	if snap.lastSampleTs > b.lastSampleTs {
 		b.lastSampleTs = snap.lastSampleTs
+	}
+	if snap.cacheFirstSampleTs > 0 && (b.cacheFirstSampleTs == 0 || snap.cacheFirstSampleTs < b.cacheFirstSampleTs) {
+		b.cacheFirstSampleTs = snap.cacheFirstSampleTs
+	}
+	if snap.cacheLastSampleTs > b.cacheLastSampleTs {
+		b.cacheLastSampleTs = snap.cacheLastSampleTs
+	}
+	if preferSample(snap.sample, b.sample) {
+		b.sample = snap.sample
 	}
 }
 
@@ -430,11 +520,20 @@ func (b *hotBeat) view(bucketTs int64) (BeatView, bool) {
 		cacheHitTokens:        b.cacheHitTokens,
 		cachedOnlyInputTokens: b.cachedOnlyInputTokens,
 		cachedOnlyHitTokens:   b.cachedOnlyHitTokens,
+		firstSampleTs:         b.firstSampleTs,
+		lastSampleTs:          b.lastSampleTs,
+		cacheFirstSampleTs:    b.cacheFirstSampleTs,
+		cacheLastSampleTs:     b.cacheLastSampleTs,
 	}.view(bucketTs), true
 }
 
-// preferSample 判定 candidate 是否应该取代 current：成功优先，其次首字更快者优先。
+// preferSample 判定 candidate 是否应该取代 current：真实用户流量优先于主动探活，其次成功优先、首字更快者优先。
 func preferSample(candidate Sample, current Sample) bool {
+	candidateUser := candidate.Source == model.ChannelMonitorSourceUser
+	currentUser := current.Source == model.ChannelMonitorSourceUser
+	if candidateUser != currentUser {
+		return candidateUser
+	}
 	candidateFailed := candidate.Status == model.ChannelMonitorStatusDown
 	currentFailed := current.Status == model.ChannelMonitorStatusDown
 	if candidateFailed != currentFailed {

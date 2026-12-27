@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/setting/channel_monitoring_setting"
 )
 
@@ -122,8 +123,21 @@ func ValidateMonitors(monitors []Monitor, groupExists func(string) bool, modelIn
 
 // ValidateMonitorsWithExisting 在 ValidateMonitors 的基础上结合当前已保存配置处理升级与分组变更语义：
 // 1. 若已有监控项修改了 group，则自动清空其 id 以重新分配新标识，避免旧分组历史串组污染并触发新分组 24h 回填；
-// 2. 禁止新增同分组重复监控项，但若旧版升级遗留了同分组多条监控项，允许在保留原 id 的前提下逐条删除或编辑其它字段，避免前端陷入无法清理的死锁。
+// 2. 禁止新增同分组重复监控项，但若旧版升级遗留了同分组多条监控项，允许在保留原 id 的前提下逐条删除或编辑其它字段，避免前端陷入无法清理的死锁；
+// 3. 禁止新增或修改为不支持流式主动探活的模型，对升级前已存库且未更换模型的旧项做兼容放行。
 func ValidateMonitorsWithExisting(monitors []Monitor, existing []Monitor, groupExists func(string) bool, modelInGroup func(string, string) bool) ([]Monitor, error) {
+	return ValidateMonitorsWithProbePolicy(monitors, existing, groupExists, modelInGroup, nil)
+}
+
+// ValidateMonitorsWithProbePolicy 在 ValidateMonitorsWithExisting 的基础上支持注入额外的分组级探活校验
+// （例如校验该分组内是否存在至少一个支持流式探活的渠道类型）。
+func ValidateMonitorsWithProbePolicy(
+	monitors []Monitor,
+	existing []Monitor,
+	groupExists func(string) bool,
+	modelInGroup func(string, string) bool,
+	probeModelSupported func(group string, modelName string) bool,
+) ([]Monitor, error) {
 	if len(monitors) > MaxMonitors {
 		return nil, fmt.Errorf("at most %d channel monitors are allowed", MaxMonitors)
 	}
@@ -158,6 +172,7 @@ func ValidateMonitorsWithExisting(monitors []Monitor, existing []Monitor, groupE
 		monitor.Group = strings.TrimSpace(monitor.Group)
 		monitor.Model = strings.TrimSpace(monitor.Model)
 		monitor.Icon = strings.TrimSpace(monitor.Icon)
+		monitor.ProbeEndpointType = strings.TrimSpace(monitor.ProbeEndpointType)
 
 		if monitor.Name == "" {
 			return nil, fmt.Errorf("monitor #%d: display name is required", index+1)
@@ -182,11 +197,28 @@ func ValidateMonitorsWithExisting(monitors []Monitor, existing []Monitor, groupE
 		}
 
 		// 若编辑监控项时切换了分组，分配新 id 以隔离历史数据并触发新分组 24h 自动回填。
+		unchangedLegacyProbeModel := false
 		if monitor.Id != "" {
-			if prev, exists := existingById[monitor.Id]; exists && strings.TrimSpace(prev.Group) != monitor.Group {
-				monitor.Id = ""
+			if prev, exists := existingById[monitor.Id]; exists {
+				if strings.TrimSpace(prev.Group) != monitor.Group {
+					monitor.Id = ""
+				} else if strings.TrimSpace(prev.Model) == monitor.Model {
+					unchangedLegacyProbeModel = true
+				}
 			}
 		}
+
+		if !unchangedLegacyProbeModel {
+			if IsUnsupportedProbeModelName(monitor.Model) || (probeModelSupported != nil && !probeModelSupported(monitor.Group, monitor.Model)) {
+				return nil, fmt.Errorf("monitor %q: model %q does not support streaming health probes", monitor.Name, monitor.Model)
+			}
+		}
+
+		endpointType, err := NormalizeProbeEndpointType(monitor.ProbeEndpointType)
+		if err != nil {
+			return nil, fmt.Errorf("monitor %q: %w", monitor.Name, err)
+		}
+		monitor.ProbeEndpointType = endpointType
 
 		_, existedInSameGroup := existingIdsByGroup[monitor.Group][monitor.Id]
 		if groupCount[monitor.Group] == 0 {
@@ -247,6 +279,68 @@ func ValidateMonitorsWithExisting(monitors []Monitor, existing []Monitor, groupE
 	}
 
 	return normalized, nil
+}
+
+// IsUnsupportedProbeModelName 判断模型名本身是否属于不适合流式主动探活的高成本或非对话类型
+// （embedding / rerank / 出图 / seedream）。
+func IsUnsupportedProbeModelName(modelName string) bool {
+	trimmed := strings.TrimSpace(modelName)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "rerank") {
+		return true
+	}
+	if strings.Contains(lower, "embedding") ||
+		strings.HasPrefix(lower, "m3e") ||
+		strings.Contains(lower, "bge-") ||
+		strings.Contains(lower, "embed") {
+		return true
+	}
+	if strings.Contains(lower, "seedream") || common.IsImageGenerationModel(trimmed) {
+		return true
+	}
+	return false
+}
+
+// IsUnsupportedProbeChannelType 判断渠道类型本身是否不支持流式对话探活
+// （仅 embedding / rerank / 出图 / 视频 / 音乐等非流式通道）。
+func IsUnsupportedProbeChannelType(channelType int) bool {
+	switch channelType {
+	case constant.ChannelTypeMokaAI,
+		constant.ChannelTypeJina,
+		constant.ChannelTypeMidjourney,
+		constant.ChannelTypeMidjourneyPlus,
+		constant.ChannelTypeSunoAPI,
+		constant.ChannelTypeKling,
+		constant.ChannelTypeJimeng,
+		constant.ChannelTypeDoubaoVideo,
+		constant.ChannelTypeVidu,
+		constant.ChannelTypeSora:
+		return true
+	default:
+		return false
+	}
+}
+
+// NormalizeProbeEndpointType 校验并归一化监控项的探活端点配置。
+func NormalizeProbeEndpointType(endpointType string) (string, error) {
+	switch strings.TrimSpace(endpointType) {
+	case ProbeEndpointAuto, "auto":
+		return ProbeEndpointAuto, nil
+	case ProbeEndpointOpenAI:
+		return ProbeEndpointOpenAI, nil
+	case ProbeEndpointOpenAIResponse:
+		return ProbeEndpointOpenAIResponse, nil
+	case ProbeEndpointAnthropic:
+		return ProbeEndpointAnthropic, nil
+	case ProbeEndpointGemini:
+		return ProbeEndpointGemini, nil
+	default:
+		return "", fmt.Errorf("probe endpoint type must be one of auto, %q, %q, %q, %q",
+			ProbeEndpointOpenAI, ProbeEndpointOpenAIResponse, ProbeEndpointAnthropic, ProbeEndpointGemini)
+	}
 }
 
 func normalizeUptimeScope(scope string) (string, error) {

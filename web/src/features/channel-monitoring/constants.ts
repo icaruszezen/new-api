@@ -75,3 +75,75 @@ export function formatCacheRateOffset(offset?: number): string {
   const sign = offset > 0 ? '+' : ''
   return `${sign}${offset}%`
 }
+
+/** Mirrors pkg/channelmonitor probe endpoint constants. */
+export const PROBE_ENDPOINT_AUTO = ''
+export const PROBE_ENDPOINT_OPENAI = 'openai'
+export const PROBE_ENDPOINT_OPENAI_RESPONSE = 'openai-response'
+export const PROBE_ENDPOINT_ANTHROPIC = 'anthropic'
+export const PROBE_ENDPOINT_GEMINI = 'gemini'
+
+export type ProbeEndpointType =
+  | typeof PROBE_ENDPOINT_AUTO
+  | typeof PROBE_ENDPOINT_OPENAI
+  | typeof PROBE_ENDPOINT_OPENAI_RESPONSE
+  | typeof PROBE_ENDPOINT_ANTHROPIC
+  | typeof PROBE_ENDPOINT_GEMINI
+
+export function normalizeProbeEndpointType(value?: string): ProbeEndpointType {
+  switch (value?.trim()) {
+    case PROBE_ENDPOINT_OPENAI:
+      return PROBE_ENDPOINT_OPENAI
+    case PROBE_ENDPOINT_OPENAI_RESPONSE:
+      return PROBE_ENDPOINT_OPENAI_RESPONSE
+    case PROBE_ENDPOINT_ANTHROPIC:
+      return PROBE_ENDPOINT_ANTHROPIC
+    case PROBE_ENDPOINT_GEMINI:
+      return PROBE_ENDPOINT_GEMINI
+    default:
+      return PROBE_ENDPOINT_AUTO
+  }
+}
+
+export function probeEndpointBadgeLabel(endpointType?: string): string {
+  switch (normalizeProbeEndpointType(endpointType)) {
+    case PROBE_ENDPOINT_OPENAI:
+      return 'OpenAI Chat'
+    case PROBE_ENDPOINT_OPENAI_RESPONSE:
+      return 'OpenAI Responses'
+    case PROBE_ENDPOINT_ANTHROPIC:
+      return 'Anthropic'
+    case PROBE_ENDPOINT_GEMINI:
+      return 'Gemini'
+    default:
+      return ''
+  }
+}
+
+const UNSUPPORTED_IMAGE_MODEL_SUBSTRINGS = [
+  'dall-e-3',
+  'dall-e-2',
+  'gpt-image-1',
+  'flux-',
+  'flux.1-',
+  'seedream',
+]
+
+/** Mirrors pkg/channelmonitor.IsUnsupportedProbeModelName. */
+export function isUnsupportedProbeModelName(modelName: string): boolean {
+  const lower = modelName.trim().toLowerCase()
+  if (lower === '') return true
+  if (lower.includes('rerank')) return true
+  if (
+    lower.includes('embedding') ||
+    lower.startsWith('m3e') ||
+    lower.includes('bge-') ||
+    lower.includes('embed')
+  ) {
+    return true
+  }
+  if (lower.startsWith('imagen-')) return true
+  return UNSUPPORTED_IMAGE_MODEL_SUBSTRINGS.some((token) =>
+    lower.includes(token)
+  )
+}

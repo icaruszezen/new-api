@@ -67,6 +67,8 @@ export type ChannelMonitor = {
   icon?: string
   enabled: boolean
   sort: number
+  /** Empty = auto-detect; otherwise explicit endpoint protocol for idle probes. */
+  probe_endpoint_type?: string
   /** recent = last 1 hour (12 × 5m); all = retained hourly totals. */
   uptime_scope?: string
   /** all = retained hourly totals (default); period = custom rolling hours. */

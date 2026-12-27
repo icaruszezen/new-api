@@ -82,7 +82,110 @@ describe('MonitorDialog', () => {
     })
 
     await waitFor(() => {
-      expect(apiMocks.getGroupModels).toHaveBeenCalledWith('vip')
+      expect(apiMocks.getGroupModels).toHaveBeenCalledWith('vip', {
+        probeOnly: true,
+      })
+    })
+  })
+
+  test('filters unsupported non-streaming models out of the probe model picker', async () => {
+    apiMocks.getGroupModels.mockResolvedValue([
+      'gpt-5',
+      'text-embedding-3-large',
+      'dall-e-3',
+      'jina-rerank-v2',
+    ])
+    const user = userEvent.setup()
+
+    renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await waitFor(() => {
+      expect(apiMocks.getGroupModels).toHaveBeenCalledWith('vip', {
+        probeOnly: true,
+      })
+    })
+    await user.click(screen.getByDisplayValue('gpt-5'))
+    expect(await screen.findByRole('option', { name: 'gpt-5' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'text-embedding-3-large' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'dall-e-3' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'jina-rerank-v2' })
+    ).not.toBeInTheDocument()
+  })
+
+  test('submits selected explicit probe endpoint override', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['claude-sonnet-4'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Claude',
+        group: 'vip',
+        model: 'claude-sonnet-4',
+        icon: 'Anthropic',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await user.click(
+      screen.getByDisplayValue('Auto (detect from model & channel)')
+    )
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Anthropic Messages (/v1/messages)',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'claude-sonnet-4',
+          probe_endpoint_type: 'anthropic',
+        })
+      )
+    })
+  })
+
+  test('allows saving an unchanged legacy monitor with an unsupported probe model', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm-legacy',
+        name: 'Legacy',
+        group: 'vip',
+        model: 'text-embedding-3-small',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Legacy',
+          model: 'text-embedding-3-small',
+        })
+      )
     })
   })
 
@@ -255,6 +358,7 @@ describe('MonitorDialog', () => {
         name: 'Pro',
         group: 'vip',
         model: 'gpt-5',
+        probe_endpoint_type: '',
         icon: 'OpenAI',
         enabled: true,
         uptime_scope: 'recent',
@@ -301,6 +405,7 @@ describe('MonitorDialog', () => {
         name: 'Pro',
         group: 'vip',
         model: 'gpt-5',
+        probe_endpoint_type: '',
         icon: 'OpenAI',
         enabled: true,
         uptime_scope: 'recent',

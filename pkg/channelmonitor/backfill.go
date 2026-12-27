@@ -19,9 +19,27 @@ const (
 )
 
 var (
-	backfillInFlight  sync.Map
-	backfillRunActive atomic.Bool
+	backfillInFlight    sync.Map
+	backfillRunActive   atomic.Bool
+	afterBackfillHookMu sync.RWMutex
+	afterBackfillHook   func()
 )
+
+// SetAfterBackfillHook 注册异步回填完成后触发的回调（例如立即唤醒一次空闲探测）。
+func SetAfterBackfillHook(fn func()) {
+	afterBackfillHookMu.Lock()
+	afterBackfillHook = fn
+	afterBackfillHookMu.Unlock()
+}
+
+func runAfterBackfillHook() {
+	afterBackfillHookMu.RLock()
+	fn := afterBackfillHook
+	afterBackfillHookMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 // IsBackfillRunning 报告后台批量回填任务是否正在执行。
 func IsBackfillRunning() bool {
@@ -69,6 +87,7 @@ func TriggerBackfillAsync() {
 		ctx, cancel := context.WithTimeout(context.Background(), backfillAsyncTimeout)
 		defer cancel()
 		EnsureBackfilled(ctx, monitors)
+		runAfterBackfillHook()
 	}()
 }
 

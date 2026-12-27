@@ -1,8 +1,10 @@
 package channelmonitor
 
+import "github.com/QuantumNous/new-api/constant"
+
 // Monitor 是管理员配置的一条监控项：监控一个分组下的全部模型请求；
 // Model 仅用于该分组空闲无请求时发送最小 token 探活请求以及默认图标推导。
-// Group 与 Model 属于内部信息，公开接口不会返回。
+// Group、Model 与 ProbeEndpointType 属于内部信息，公开接口不会返回。
 type Monitor struct {
 	Id      string `json:"id"`
 	Name    string `json:"name"`
@@ -11,6 +13,8 @@ type Monitor struct {
 	Icon    string `json:"icon,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Sort    int    `json:"sort"`
+	// ProbeEndpointType 可选，指定空闲主动探活使用的入口协议端点；空值表示按模型与渠道自动推导。
+	ProbeEndpointType string `json:"probe_endpoint_type,omitempty"`
 	// UptimeScope 决定公开卡片成功率的样本范围。空值按 recent（最近 1 小时）处理。
 	UptimeScope string `json:"uptime_scope,omitempty"`
 	// CacheRateScope 决定公开卡片缓存率的统计范围。空值按 all（保留期全部小时汇总）处理。
@@ -116,4 +120,13 @@ const (
 	MinCacheRatePeriodHours     = 1
 	MinCacheRateOffset          = -100.0
 	MaxCacheRateOffset          = 100.0
+)
+
+// 主动探活可选的协议端点类型（空值表示自动推导）。
+const (
+	ProbeEndpointAuto           = ""
+	ProbeEndpointOpenAI         = string(constant.EndpointTypeOpenAI)
+	ProbeEndpointOpenAIResponse = string(constant.EndpointTypeOpenAIResponse)
+	ProbeEndpointAnthropic      = string(constant.EndpointTypeAnthropic)
+	ProbeEndpointGemini         = string(constant.EndpointTypeGemini)
 )

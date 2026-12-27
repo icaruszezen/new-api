@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -19,15 +20,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const (
+	channelMonitorProbeConcurrency = 5
+	channelMonitorProbeMinTimeout  = 90 * time.Second
+	channelMonitorProbeMaxTimeout  = 180 * time.Second
+)
+
 type channelMonitorProbeSummary struct {
 	Monitors int `json:"monitors"`
 	Probed   int `json:"probed"`
 	Failed   int `json:"failed"`
 }
 
+type channelMonitorProbeJob struct {
+	monitor        channelmonitor.Monitor
+	probeStartTs   int64
+	probeStartNano int64
+	resetAt        int64
+}
+
 // runChannelMonitorProbeTask 先确保新监控项完成首次 24 小时历史日志回填，
-// 再对 5 分钟内无任何流式请求的监控分组使用配置的测试模型发出一次最小 token 探测，
-// 按生产选渠与重试策略回退并记录分组状态（成功即记该 5 分钟格成功率为 100%）。
+// 再对空闲的监控分组使用配置的测试模型并发发出最小 token 探测，
+// 按生产选渠与重试策略回退并将结果归入发起探测时的 5 分钟目标桶（成功即记该 5 分钟格成功率为 100%）。
 func runChannelMonitorProbeTask(ctx context.Context, report func(processed, total int)) (channelMonitorProbeSummary, error) {
 	summary := channelMonitorProbeSummary{}
 	setting := channel_monitoring_setting.GetSetting()
@@ -63,9 +77,13 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 
 	windowSeconds := int64(setting.SampleWindowSeconds)
 	idleSeconds := int64(setting.ProbeIntervalSeconds)
-	finalCheckMargin := int64(channel_monitoring_setting.ProbeFinalCheckMarginSeconds)
+	graceSeconds := int64(channel_monitoring_setting.ProbeGraceSeconds)
+	probeTimeout := channelMonitorProbeTimeout(setting.SlowThresholdMs)
 
-	for index, monitor := range monitors {
+	idleJobs := make([]channelMonitorProbeJob, 0, len(monitors))
+	processed := 0
+
+	for _, monitor := range monitors {
 		if ctx.Err() != nil {
 			break
 		}
@@ -73,62 +91,161 @@ func runChannelMonitorProbeTask(ctx context.Context, report func(processed, tota
 		state := stateById[monitor.Id]
 		uninitialized := state.BackfilledAt == 0 && state.ResetAt == 0 && state.CacheResetAt == 0
 		if channelmonitor.IsBackfilling(monitor.Id) || (uninitialized && channelmonitor.IsBackfillRunning()) {
+			processed++
 			if report != nil {
-				report(index+1, len(monitors))
+				report(processed, len(monitors))
 			}
 			continue
 		}
 
-		now := time.Now().Unix()
+		nowTime := time.Now()
+		now := nowTime.Unix()
 		currentBucket := now - (now % windowSeconds)
 
 		// 用户流量优先：当前 5 分钟格已有本节点或集群其它节点的流式样本时跳过；
-		// 仅当当前 5 分钟格为空且满足「首次采样 / 距上次活动满探测间隔 /（默认 <=5m 探测间隔时）进入当前格末尾 90s 兜底窗」时补发最小 token 探测。
+		// 仅当当前 5 分钟格为空且满足「首次采样或重置后 / 距上次活动满探测间隔 /
+		// （默认 <=5m 探测间隔时）进入新 5 分钟格满 60 秒」时补发最小 token 探测。
 		hotLatest := channelmonitor.LatestHotSampleTs(monitor.Id)
 		lastActivityTs := max(state.LastBeatTs, hotLatest)
 		hasCurrentBucketActivity := channelmonitor.HasActivityInBucket(monitor.Id, currentBucket) ||
 			state.LastBeatTs >= currentBucket ||
 			channelmonitor.HasClusterBucketActivity(monitor.Id, currentBucket)
-		inFinalMargin := idleSeconds <= windowSeconds && now-currentBucket >= windowSeconds-finalCheckMargin
-		isIdle := !hasCurrentBucketActivity && (lastActivityTs == 0 ||
-			now-lastActivityTs >= idleSeconds ||
-			inFinalMargin)
 
-		if !isIdle {
+		if !isChannelMonitorIdleForProbe(now, currentBucket, windowSeconds, idleSeconds, graceSeconds, lastActivityTs, hasCurrentBucketActivity) {
+			processed++
 			if report != nil {
-				report(index+1, len(monitors))
+				report(processed, len(monitors))
 			}
 			continue
 		}
 
-		outcome := probeChannelMonitorGroup(ctx, monitor, probeUserID)
-		switch {
-		case outcome.noAvailableChannel:
-			// 分组内没有可用渠道时用户请求同样会失败，记一次失败 beat。
-			channelmonitor.RecordProbeResult(monitor.Id, false, 0, 0)
-			summary.Failed++
-		case outcome.skipped:
-			// 跳过 embedding / 出图 / rerank / 视频等合成探测。
-		case outcome.probed && outcome.success:
-			summary.Probed++
-			channelmonitor.RecordProbeResult(monitor.Id, true, outcome.ttftMs, outcome.winningChannel.Id)
-		case outcome.probed:
-			summary.Probed++
-			if !outcome.ignored {
-				summary.Failed++
-				channelmonitor.RecordProbeResult(monitor.Id, false, 0, outcome.lastChannelId)
-			}
-		}
+		idleJobs = append(idleJobs, channelMonitorProbeJob{
+			monitor:        monitor,
+			probeStartTs:   now,
+			probeStartNano: nowTime.UnixNano(),
+			resetAt:        state.ResetAt,
+		})
+	}
 
-		if report != nil {
-			report(index+1, len(monitors))
-		}
-		if outcome.probed && common.RequestInterval > 0 {
-			time.Sleep(common.RequestInterval)
-		}
+	if len(idleJobs) == 0 || ctx.Err() != nil {
+		return summary, nil
+	}
+
+	jobCh := make(chan channelMonitorProbeJob, len(idleJobs))
+	for _, job := range idleJobs {
+		jobCh <- job
+	}
+	close(jobCh)
+
+	workers := min(len(idleJobs), channelMonitorProbeConcurrency)
+	var (
+		mu       sync.Mutex
+		wg       sync.WaitGroup
+		recorded bool
+	)
+
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				if ctx.Err() != nil {
+					return
+				}
+
+				probeCtx, cancel := context.WithTimeout(ctx, probeTimeout)
+				outcome := probeChannelMonitorGroupWithParent(probeCtx, ctx, job.monitor, probeUserID)
+				cancel()
+
+				if !channelmonitor.WasResetAfter(job.monitor.Id, job.probeStartNano) {
+					sampleTs := job.probeStartTs
+					if job.resetAt > 0 && sampleTs <= job.resetAt {
+						sampleTs = job.resetAt + 1
+					}
+
+					mu.Lock()
+					switch {
+					case outcome.noAvailableChannel:
+						// 分组内没有可用渠道时用户请求同样会失败，记一次失败 beat。
+						channelmonitor.RecordProbeResultAt(job.monitor.Id, false, 0, 0, sampleTs)
+						summary.Failed++
+						recorded = true
+					case outcome.skipped:
+						// 跳过不可探活的模型/渠道或父任务取消。
+					case outcome.probed && outcome.success:
+						summary.Probed++
+						channelmonitor.RecordProbeResultAt(job.monitor.Id, true, outcome.ttftMs, outcome.winningChannel.Id, sampleTs)
+						recorded = true
+					case outcome.probed:
+						summary.Probed++
+						if !outcome.ignored {
+							summary.Failed++
+							channelmonitor.RecordProbeResultAt(job.monitor.Id, false, 0, outcome.lastChannelId, sampleTs)
+							recorded = true
+						}
+					}
+					processed++
+					if report != nil {
+						report(processed, len(monitors))
+					}
+					mu.Unlock()
+				} else {
+					mu.Lock()
+					processed++
+					if report != nil {
+						report(processed, len(monitors))
+					}
+					mu.Unlock()
+				}
+
+				if outcome.probed && common.RequestInterval > 0 {
+					timer := time.NewTimer(common.RequestInterval)
+					select {
+					case <-ctx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+				}
+			}
+		}()
+	}
+
+	wg.Wait()
+	if recorded {
+		channelmonitor.InvalidateStatusCache()
 	}
 
 	return summary, nil
+}
+
+func isChannelMonitorIdleForProbe(
+	now int64,
+	currentBucket int64,
+	windowSeconds int64,
+	idleSeconds int64,
+	graceSeconds int64,
+	lastActivityTs int64,
+	hasCurrentBucketActivity bool,
+) bool {
+	if hasCurrentBucketActivity {
+		return false
+	}
+	if lastActivityTs == 0 || now-lastActivityTs >= idleSeconds {
+		return true
+	}
+	return idleSeconds <= windowSeconds && now-currentBucket >= graceSeconds
+}
+
+func channelMonitorProbeTimeout(slowThresholdMs int) time.Duration {
+	timeout := time.Duration(slowThresholdMs)*time.Millisecond + 30*time.Second
+	if timeout < channelMonitorProbeMinTimeout {
+		return channelMonitorProbeMinTimeout
+	}
+	if timeout > channelMonitorProbeMaxTimeout {
+		return channelMonitorProbeMaxTimeout
+	}
+	return timeout
 }
 
 type channelMonitorProbeResult struct {
@@ -152,12 +269,16 @@ type channelMonitorGroupProbeOutcome struct {
 // probeChannelMonitorGroup 按生产选渠与重试策略（单渠道重试 + 跨渠道/多 Key 排除 +
 // 全局 RetryTimes 上限）对整个监控分组执行最小 token 流式探测。不写消费/错误日志，也不触发自动禁用。
 func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monitor, probeUserID int) channelMonitorGroupProbeOutcome {
+	return probeChannelMonitorGroupWithParent(ctx, ctx, monitor, probeUserID)
+}
+
+func probeChannelMonitorGroupWithParent(probeCtx context.Context, parentCtx context.Context, monitor channelmonitor.Monitor, probeUserID int) channelMonitorGroupProbeOutcome {
 	if shouldSkipChannelMonitorSyntheticProbe(nil, monitor.Model) {
 		return channelMonitorGroupProbeOutcome{skipped: true}
 	}
 
-	requestPath := channelMonitorRequestPath(monitor.Model)
-	selectCtx := newChannelMonitorSelectionContext(ctx, monitor, requestPath)
+	requestPath := channelMonitorRequestPath(monitor.Model, monitor.ProbeEndpointType)
+	selectCtx := newChannelMonitorSelectionContext(probeCtx, monitor, requestPath)
 	retryParam := &service.RetryParam{
 		Ctx:         selectCtx,
 		TokenGroup:  monitor.Group,
@@ -170,17 +291,25 @@ func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monito
 	attemptedChannels := make([]*model.Channel, 0, maxRetries+1)
 	seenChannelIds := make(map[int]struct{}, maxRetries+1)
 	attemptCount := 0
+	skippedChannelCount := 0
 	hasCountableFailure := false
 	lastChannelId := 0
+	probeMaxTokens := channelMonitorProbeMaxTokens(monitor.Model)
 
 	for ; retryParam.GetRetry() <= maxRetries; retryParam.IncreaseRetry() {
-		if ctx.Err() != nil {
+		if parentCtx.Err() != nil {
+			break
+		}
+		if probeCtx.Err() != nil {
+			if attemptCount > 0 {
+				hasCountableFailure = true
+			}
 			break
 		}
 
 		channel, _, selectErr := service.CacheGetRandomSatisfiedChannel(retryParam)
 		if selectErr != nil || channel == nil {
-			if attemptCount == 0 && len(attemptedChannels) == 0 {
+			if attemptCount == 0 && skippedChannelCount == 0 && len(attemptedChannels) == 0 {
 				reason := fmt.Sprintf("no channel available for group %s model %s", monitor.Group, monitor.Model)
 				if selectErr != nil {
 					reason = selectErr.Error()
@@ -196,13 +325,9 @@ func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monito
 			attemptedChannels = append(attemptedChannels, channel)
 		}
 
-		if shouldSkipChannelMonitorSyntheticProbe(channel, monitor.Model) {
-			if attemptCount == 0 {
-				return channelMonitorGroupProbeOutcome{
-					skipped:           true,
-					attemptedChannels: attemptedChannels,
-				}
-			}
+		endpointType, endpointSupported := resolveChannelMonitorProbeEndpoint(channel, monitor)
+		if shouldSkipChannelMonitorSyntheticProbe(channel, monitor.Model) || !endpointSupported {
+			skippedChannelCount++
 			retryParam.RecordFailedChannel(channel.Id, false, 0)
 			continue
 		}
@@ -214,10 +339,10 @@ func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monito
 		for channelRetried := 0; ; channelRetried++ {
 			attemptCount++
 			lastChannelId = channel.Id
-			result = testChannel(ctx, channel, probeUserID, monitor.Model, "", true, channelTestOptions{
+			result = testChannel(probeCtx, channel, probeUserID, monitor.Model, endpointType, true, channelTestOptions{
 				group:          monitor.Group,
 				skipConsumeLog: true,
-				maxTokens:      common.GetPointer(uint(16)),
+				maxTokens:      probeMaxTokens,
 				retryExclusion: retryParam.Exclusion,
 				pinnedKey:      pinned,
 			})
@@ -232,9 +357,18 @@ func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monito
 					attemptedChannels: attemptedChannels,
 				}
 			}
-			if ctx.Err() != nil {
+			if parentCtx.Err() != nil {
 				return channelMonitorGroupProbeOutcome{
 					skipped:           true,
+					attemptedChannels: attemptedChannels,
+				}
+			}
+			if probeCtx.Err() != nil {
+				return channelMonitorGroupProbeOutcome{
+					probed:            true,
+					success:           false,
+					ignored:           false,
+					lastChannelId:     lastChannelId,
 					attemptedChannels: attemptedChannels,
 				}
 			}
@@ -257,17 +391,35 @@ func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monito
 			if !shouldRetrySameChannel(result.context, result.relayFormat, channelRetry, channel.GetAutoBan(), apiErr, channelRetried) {
 				break
 			}
-			if !channelRetry.WaitBeforeRetry(ctx) {
+			if !channelRetry.WaitBeforeRetry(probeCtx) {
+				if parentCtx.Err() != nil {
+					return channelMonitorGroupProbeOutcome{
+						skipped:           true,
+						attemptedChannels: attemptedChannels,
+					}
+				}
 				return channelMonitorGroupProbeOutcome{
-					skipped:           true,
+					probed:            true,
+					success:           false,
+					ignored:           false,
+					lastChannelId:     lastChannelId,
 					attemptedChannels: attemptedChannels,
 				}
 			}
 		}
 
-		if ctx.Err() != nil {
+		if parentCtx.Err() != nil {
 			return channelMonitorGroupProbeOutcome{
 				skipped:           true,
+				attemptedChannels: attemptedChannels,
+			}
+		}
+		if probeCtx.Err() != nil {
+			return channelMonitorGroupProbeOutcome{
+				probed:            true,
+				success:           false,
+				ignored:           false,
+				lastChannelId:     lastChannelId,
 				attemptedChannels: attemptedChannels,
 			}
 		}
@@ -289,7 +441,7 @@ func probeChannelMonitorGroup(ctx context.Context, monitor channelmonitor.Monito
 		}
 	}
 
-	if ctx.Err() != nil || attemptCount == 0 {
+	if parentCtx.Err() != nil || attemptCount == 0 {
 		return channelMonitorGroupProbeOutcome{
 			skipped:           true,
 			attemptedChannels: attemptedChannels,
@@ -328,63 +480,120 @@ func channelMonitorProbeResultFromTest(result testResult) channelMonitorProbeRes
 func newChannelMonitorSelectionContext(ctx context.Context, monitor channelmonitor.Monitor, requestPath string) *gin.Context {
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
-	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
+	targetPath := requestPath
+	if targetPath == "" {
+		targetPath = "/v1/chat/completions"
+	}
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, targetPath, nil)
 	common.SetContextKey(c, constant.ContextKeyUserGroup, monitor.Group)
 	common.SetContextKey(c, constant.ContextKeyUsingGroup, monitor.Group)
 	return c
 }
 
-// channelMonitorRequestPath 按模型名推导出与 testChannel 一致的入口路径，
-// 保证选渠时的路径路由过滤与实际探测一致。
-func channelMonitorRequestPath(modelName string) string {
-	trimmed := strings.TrimSpace(modelName)
-	lower := strings.ToLower(trimmed)
-	if strings.Contains(lower, "rerank") {
-		return "/v1/rerank"
+// channelMonitorProbeMaxTokens 为常规对话模型使用最小 16 token 探活预算，
+// 但对 Gemini 及 thinking 思考模型放开至测试默认安全上限，避免因思考预算不足触发 400 或空响应。
+func channelMonitorProbeMaxTokens(modelName string) *uint {
+	lower := strings.ToLower(strings.TrimSpace(modelName))
+	if strings.Contains(lower, "gemini") || strings.Contains(lower, "thinking") {
+		return nil
 	}
-	if strings.Contains(lower, "embedding") ||
-		strings.HasPrefix(trimmed, "m3e") ||
-		strings.Contains(trimmed, "bge-") ||
-		strings.Contains(lower, "embed") {
-		return "/v1/embeddings"
-	}
-	if strings.Contains(lower, "codex") {
-		return "/v1/responses"
-	}
-	return "/v1/chat/completions"
+	return common.GetPointer(uint(16))
 }
 
-// shouldSkipChannelMonitorSyntheticProbe 跳过 embedding / 出图 / rerank / 视频类合成请求。
-// 这些路径复用渠道测试时会打出高价上游调用；状态条仍靠用户流量维持。
+// channelMonitorRequestPath 按显式探活端点或模型名推导选渠路径。
+// 自动模式下，仅对明确 Responses-only 模型限定 /v1/responses，其余返回空路径，
+// 让仅配置了 /v1/messages 或 /v1beta 等路由的 AdvancedCustom 渠道也能被正确选中。
+func channelMonitorRequestPath(modelName string, probeEndpointType string) string {
+	trimmed := strings.TrimSpace(modelName)
+	switch strings.TrimSpace(probeEndpointType) {
+	case channelmonitor.ProbeEndpointOpenAI:
+		return "/v1/chat/completions"
+	case channelmonitor.ProbeEndpointOpenAIResponse:
+		return "/v1/responses"
+	case channelmonitor.ProbeEndpointAnthropic:
+		return "/v1/messages"
+	case channelmonitor.ProbeEndpointGemini:
+		return "/v1beta/models/" + trimmed + ":streamGenerateContent"
+	}
+
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "codex") || common.IsOpenAIResponseOnlyModel(trimmed) {
+		return "/v1/responses"
+	}
+	return ""
+}
+
+// resolveChannelMonitorProbeEndpoint 根据监控项配置与实际选中的渠道类型决定 testChannel 使用的端点协议。
+func resolveChannelMonitorProbeEndpoint(channel *model.Channel, monitor channelmonitor.Monitor) (string, bool) {
+	explicit := strings.TrimSpace(monitor.ProbeEndpointType)
+	if explicit != "" {
+		return explicit, true
+	}
+
+	trimmedModel := strings.TrimSpace(monitor.Model)
+	lowerModel := strings.ToLower(trimmedModel)
+	isResponsesOnly := strings.Contains(lowerModel, "codex") || common.IsOpenAIResponseOnlyModel(trimmedModel)
+
+	if channel != nil && channel.Type == constant.ChannelTypeAdvancedCustom {
+		cfg := channel.GetOtherSettings().AdvancedCustom
+		if cfg == nil {
+			return "", false
+		}
+		supported := cfg.SupportedEndpointTypesForModel(trimmedModel)
+		if len(supported) == 0 {
+			return "", false
+		}
+		hasEndpoint := func(target types.EndpointType) bool {
+			for _, ep := range supported {
+				if ep == target {
+					return true
+				}
+			}
+			return false
+		}
+		var preferred []types.EndpointType
+		switch {
+		case isResponsesOnly:
+			preferred = []types.EndpointType{types.EndpointTypeOpenAIResponse}
+		case strings.Contains(lowerModel, "claude"):
+			preferred = []types.EndpointType{types.EndpointTypeAnthropic, types.EndpointTypeOpenAI, types.EndpointTypeOpenAIResponse, types.EndpointTypeGemini}
+		case strings.Contains(lowerModel, "gemini"):
+			preferred = []types.EndpointType{types.EndpointTypeGemini, types.EndpointTypeOpenAI, types.EndpointTypeOpenAIResponse, types.EndpointTypeAnthropic}
+		default:
+			preferred = []types.EndpointType{types.EndpointTypeOpenAI, types.EndpointTypeOpenAIResponse, types.EndpointTypeAnthropic, types.EndpointTypeGemini}
+		}
+		for _, candidate := range preferred {
+			if hasEndpoint(candidate) {
+				return string(candidate), true
+			}
+		}
+		return "", false
+	}
+
+	if channel != nil && channel.Type == constant.ChannelTypeCodex {
+		return string(constant.EndpointTypeOpenAIResponse), true
+	}
+	if isResponsesOnly {
+		return string(constant.EndpointTypeOpenAIResponse), true
+	}
+	if channel != nil && channel.Type == constant.ChannelTypeSub2API {
+		if strings.Contains(lowerModel, "claude") {
+			return string(constant.EndpointTypeAnthropic), true
+		}
+		if strings.Contains(lowerModel, "gemini") {
+			return string(constant.EndpointTypeGemini), true
+		}
+	}
+	return "", true
+}
+
+// shouldSkipChannelMonitorSyntheticProbe 跳过 embedding / 出图 / rerank / 视频等非流式高成本合成请求。
 func shouldSkipChannelMonitorSyntheticProbe(channel *model.Channel, modelName string) bool {
-	modelName = strings.TrimSpace(modelName)
-	lower := strings.ToLower(modelName)
-	if strings.Contains(lower, "rerank") {
+	if channelmonitor.IsUnsupportedProbeModelName(modelName) {
 		return true
 	}
-	if strings.Contains(lower, "embedding") ||
-		strings.HasPrefix(modelName, "m3e") ||
-		strings.Contains(modelName, "bge-") ||
-		strings.Contains(lower, "embed") ||
-		(channel != nil && channel.Type == constant.ChannelTypeMokaAI) {
+	if channel != nil && channelmonitor.IsUnsupportedProbeChannelType(channel.Type) {
 		return true
 	}
-	if channel != nil && channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(modelName, "seedream") {
-		return true
-	}
-	if channel == nil {
-		return false
-	}
-	switch channel.Type {
-	case constant.ChannelTypeMidjourney,
-		constant.ChannelTypeMidjourneyPlus,
-		constant.ChannelTypeSunoAPI,
-		constant.ChannelTypeKling,
-		constant.ChannelTypeJimeng,
-		constant.ChannelTypeDoubaoVideo,
-		constant.ChannelTypeVidu:
-		return true
-	default:
-		return false
-	}
+	return false
 }

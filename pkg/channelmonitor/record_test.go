@@ -429,3 +429,23 @@ func TestBucketStartAlignsToSampleWindow(t *testing.T) {
 	// into a single bucket.
 	assert.Equal(t, int64(1_700_000_100), bucketStart(1_700_000_107, 0))
 }
+
+func TestRecordProbeResultAtAttributesToTargetBucket(t *testing.T) {
+	t.Cleanup(clearHotBeats)
+	t.Cleanup(resetMonitorRegistry)
+	clearHotBeats()
+	resetMonitorRegistry()
+	enableMonitoredRelay(t)
+
+	now := time.Now().Unix()
+	currentBucket := bucketStart(now, 300)
+	prevBucket := currentBucket - 300
+
+	RecordProbeResultAt("m1", true, 240, 12, prevBucket+295)
+
+	hot := collectHotBeats(now, 300)["m1"]
+	require.Len(t, hot, 1)
+	assert.Equal(t, prevBucket, hot[0].Ts, "probe must land in the bucket where it was initiated")
+	assert.Equal(t, model.ChannelMonitorStatusUp, hot[0].Status)
+	assert.Equal(t, int64(1), hot[0].RequestUp)
+}

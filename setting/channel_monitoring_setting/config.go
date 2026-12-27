@@ -29,9 +29,10 @@ const (
 
 	// ProbeCheckIntervalSeconds 控制定时任务的巡检粒度，确保 5 分钟空闲窗口被及时覆盖。
 	ProbeCheckIntervalSeconds = 60
-	// ProbeFinalCheckMarginSeconds 为每个 5 分钟窗口末尾的兜底探活余量，
-	// 覆盖 60 秒任务周期、15 秒调度器量化与单轮执行耗时，防止跨越整点漏探留出空灰格。
-	ProbeFinalCheckMarginSeconds = 90
+	// ProbeGraceSeconds 是每个 5 分钟窗口开启后的用户流量优先缓冲期：
+	// 满 60 秒仍无真实流式请求时主动发最小 token 探活，兼顾活跃分组零探活、
+	// 最新一格尽快填色以及留足约 3–4 分钟的重试与慢响应余量。
+	ProbeGraceSeconds = 60
 
 	// 趋势条固定展示最近 1 小时（12 格 × 5 分钟）。
 	DefaultSampleWindowSeconds = 300

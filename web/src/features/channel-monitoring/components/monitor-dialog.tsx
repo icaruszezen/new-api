@@ -50,11 +50,19 @@ import {
   MAX_MONITOR_NAME_LENGTH,
   MIN_CACHE_RATE_OFFSET,
   MIN_CACHE_RATE_PERIOD_HOURS,
+  PROBE_ENDPOINT_ANTHROPIC,
+  PROBE_ENDPOINT_AUTO,
+  PROBE_ENDPOINT_GEMINI,
+  PROBE_ENDPOINT_OPENAI,
+  PROBE_ENDPOINT_OPENAI_RESPONSE,
   UPTIME_SCOPE_ALL,
   UPTIME_SCOPE_RECENT,
+  isUnsupportedProbeModelName,
   normalizeCacheRatePeriodHours,
   normalizeCacheRateScope,
+  normalizeProbeEndpointType,
   normalizeUptimeScope,
+  type ProbeEndpointType,
 } from '../constants'
 import type { ChannelMonitor } from '../types'
 
@@ -66,6 +74,13 @@ function createMonitorFormSchema(maxPeriodHours: number) {
       name: z.string().trim().min(1).max(MAX_MONITOR_NAME_LENGTH),
       group: z.string().trim().min(1),
       model: z.string().trim().min(1),
+      probe_endpoint_type: z.enum([
+        PROBE_ENDPOINT_AUTO,
+        PROBE_ENDPOINT_OPENAI,
+        PROBE_ENDPOINT_OPENAI_RESPONSE,
+        PROBE_ENDPOINT_ANTHROPIC,
+        PROBE_ENDPOINT_GEMINI,
+      ]),
       icon: z.string().trim().max(128),
       enabled: z.boolean(),
       uptime_scope: z.enum([UPTIME_SCOPE_RECENT, UPTIME_SCOPE_ALL]),
@@ -133,6 +148,7 @@ const EMPTY_VALUES: MonitorFormValues = {
   name: '',
   group: '',
   model: '',
+  probe_endpoint_type: PROBE_ENDPOINT_AUTO,
   icon: '',
   enabled: true,
   uptime_scope: UPTIME_SCOPE_RECENT,
@@ -171,6 +187,9 @@ export function MonitorDialog(props: MonitorDialogProps) {
         name: props.editData.name,
         group: props.editData.group,
         model: props.editData.model,
+        probe_endpoint_type: normalizeProbeEndpointType(
+          props.editData.probe_endpoint_type
+        ),
         icon: props.editData.icon ?? '',
         enabled: props.editData.enabled,
         uptime_scope: normalizeUptimeScope(props.editData.uptime_scope),
@@ -199,8 +218,8 @@ export function MonitorDialog(props: MonitorDialogProps) {
   }, [props.editData, props.open, reset, maxPeriodHours])
 
   const groupModelsQuery = useQuery({
-    queryKey: ['group-models', selectedGroup],
-    queryFn: () => getGroupModels(selectedGroup),
+    queryKey: ['group-models', selectedGroup, 'probe-only'],
+    queryFn: () => getGroupModels(selectedGroup, { probeOnly: true }),
     enabled: props.open && selectedGroup !== '',
     staleTime: 60_000,
   })
@@ -212,11 +231,39 @@ export function MonitorDialog(props: MonitorDialogProps) {
 
   const modelOptions = useMemo(
     () =>
-      (groupModelsQuery.data ?? []).map((modelName) => ({
-        value: modelName,
-        label: modelName,
-      })),
+      (groupModelsQuery.data ?? [])
+        .filter((modelName) => !isUnsupportedProbeModelName(modelName))
+        .map((modelName) => ({
+          value: modelName,
+          label: modelName,
+        })),
     [groupModelsQuery.data]
+  )
+
+  const probeEndpointOptions = useMemo(
+    () => [
+      {
+        value: PROBE_ENDPOINT_AUTO,
+        label: t('Auto (detect from model & channel)'),
+      },
+      {
+        value: PROBE_ENDPOINT_OPENAI,
+        label: t('OpenAI Chat (/v1/chat/completions)'),
+      },
+      {
+        value: PROBE_ENDPOINT_OPENAI_RESPONSE,
+        label: t('OpenAI Responses (/v1/responses)'),
+      },
+      {
+        value: PROBE_ENDPOINT_ANTHROPIC,
+        label: t('Anthropic Messages (/v1/messages)'),
+      },
+      {
+        value: PROBE_ENDPOINT_GEMINI,
+        label: t('Gemini (/v1beta/models)'),
+      },
+    ],
+    [t]
   )
 
   const uptimeScopeOptions = useMemo(
@@ -250,6 +297,16 @@ export function MonitorDialog(props: MonitorDialogProps) {
     if (isGroupChanged && props.takenGroups.includes(values.group)) {
       form.setError('group', {
         message: t('This group is already monitored.'),
+      })
+      return
+    }
+    const unchangedLegacyProbeModel =
+      Boolean(props.editData) &&
+      props.editData?.group === values.group &&
+      props.editData?.model === values.model
+    if (!unchangedLegacyProbeModel && isUnsupportedProbeModelName(values.model)) {
+      form.setError('model', {
+        message: t('This model does not support streaming health probes.'),
       })
       return
     }
@@ -381,12 +438,44 @@ export function MonitorDialog(props: MonitorDialogProps) {
                         ? t('Select a group first')
                         : t('Search models...')
                     }
-                    emptyText={t('No models available in this group')}
+                    emptyText={t(
+                      'No probe-compatible streaming models available in this group'
+                    )}
                   />
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Used only to send a minimal-token health probe when no streaming requests occur for 5 minutes (and for default icon detection). Hidden on the public page.'
+                    'Used only to send a minimal-token streaming probe when a 5-minute window has no real requests (and for default icon detection). Only streaming chat models are allowed. Hidden on the public page.'
+                  )}
+                </FormDescription>
+                <FormMessage />
+              </FormItem>
+            )}
+          />
+
+          <FormField
+            control={form.control}
+            name='probe_endpoint_type'
+            render={({ field }) => (
+              <FormItem>
+                <FormLabel>{t('Probe endpoint')}</FormLabel>
+                <FormControl>
+                  <Combobox
+                    options={probeEndpointOptions}
+                    value={field.value}
+                    onValueChange={(value: string | null) => {
+                      if (value === null) return
+                      const normalized: ProbeEndpointType =
+                        normalizeProbeEndpointType(value)
+                      field.onChange(normalized)
+                    }}
+                    placeholder={t('Select a probe endpoint')}
+                    searchPlaceholder={t('Search...')}
+                  />
+                </FormControl>
+                <FormDescription>
+                  {t(
+                    'Defaults to automatic protocol detection. Override this for pass-through channels (such as NewAPI or Sub2API) whose upstream group only accepts a specific endpoint.'
                   )}
                 </FormDescription>
                 <FormMessage />

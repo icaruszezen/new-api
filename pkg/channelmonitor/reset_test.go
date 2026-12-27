@@ -25,6 +25,8 @@ func TestResetMonitorDataClearsHotBeatsForThatMonitor(t *testing.T) {
 
 	assert.Equal(t, 0, countFilledHotBeats("m1"))
 	assert.Equal(t, 1, countFilledHotBeats("m2"), "reset must not drop another monitor's pending sample")
+	assert.True(t, WasResetAfter("m1", 1), "timestamps before reset must be marked stale")
+	assert.False(t, WasResetAfter("m2", 1), "unreset monitors must not be marked stale")
 }
 
 func TestResetMonitorCacheDataClearsOnlyCacheTokensInHotBeats(t *testing.T) {

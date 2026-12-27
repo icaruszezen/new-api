@@ -279,4 +279,67 @@ describe('ChannelMonitoringSettings toggles and reset', () => {
       })
     })
   })
+
+  test('renders explicit probe endpoint badge and persists endpoint override', async () => {
+    apiMocks.getChannelMonitoringConfig.mockResolvedValue({
+      enabled: true,
+      show_cache_rate: false,
+      cache_rate_exclude_uncached: false,
+      max_cache_rate_period_hours: 168,
+      monitors: [
+        monitor({
+          id: 'm1',
+          group: 'default',
+          model: 'claude-sonnet-4',
+          probe_endpoint_type: 'anthropic',
+        }),
+      ],
+    })
+    apiMocks.getGroupModels.mockResolvedValue(['claude-sonnet-4'])
+    apiMocks.updateChannelMonitoringConfig.mockResolvedValue({
+      success: true,
+      message: '',
+      data: {
+        enabled: true,
+        show_cache_rate: false,
+        cache_rate_exclude_uncached: false,
+        max_cache_rate_period_hours: 168,
+        monitors: [
+          monitor({
+            id: 'm1',
+            group: 'default',
+            model: 'claude-sonnet-4',
+            probe_endpoint_type: 'openai-response',
+          }),
+        ],
+      },
+    })
+
+    const user = userEvent.setup()
+    renderSettings()
+
+    expect(await screen.findByText('Anthropic')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Edit' }))
+
+    await user.click(
+      await screen.findByDisplayValue('Anthropic Messages (/v1/messages)')
+    )
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'OpenAI Responses (/v1/responses)',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(apiMocks.updateChannelMonitoringConfig).toHaveBeenCalledWith({
+        monitors: [
+          expect.objectContaining({
+            id: 'm1',
+            probe_endpoint_type: 'openai-response',
+          }),
+        ],
+      })
+    })
+  })
 })

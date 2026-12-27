@@ -206,6 +206,12 @@ func normalizeCacheTracks(stats *CacheStats) (input int64, hit int64, cachedOnly
 
 // RecordProbeResult 记录一次系统主动探测的结果。系统探测不计入缓存率。
 func RecordProbeResult(monitorId string, success bool, ttftMs int, channelId int) {
+	RecordProbeResultAt(monitorId, success, ttftMs, channelId, 0)
+}
+
+// RecordProbeResultAt 按目标时间戳记录一次系统主动探测的结果。
+// 传入发起探测时的时间戳可保证跨 5 分钟整点才完成的探测仍归入发起窗口，不会留下永久空白格。
+func RecordProbeResultAt(monitorId string, success bool, ttftMs int, channelId int, sampleTs int64) {
 	if monitorId == "" {
 		return
 	}
@@ -220,6 +226,7 @@ func RecordProbeResult(monitorId string, success bool, ttftMs int, channelId int
 		HasTtft:   hasTtft,
 		ChannelId: channelId,
 		Source:    model.ChannelMonitorSourceProbe,
+		Timestamp: sampleTs,
 	})
 }
 
@@ -271,11 +278,12 @@ func markClusterBucketActivityAsync(monitorId string, bucketTs int64, sampleTs i
 		})
 		return
 	}
-	if model.DB == nil {
+	db := model.DB
+	if db == nil {
 		return
 	}
 	gopool.Go(func() {
-		_ = model.TouchChannelMonitorActivity(monitorId, sampleTs, source)
+		_ = model.TouchChannelMonitorActivityWithDB(db, monitorId, sampleTs, source)
 	})
 }
 

@@ -78,6 +78,7 @@ export function useSaveMonitors() {
         model: monitor.model,
         icon: monitor.icon,
         enabled: monitor.enabled,
+        probe_endpoint_type: monitor.probe_endpoint_type,
         uptime_scope: monitor.uptime_scope,
         cache_rate_scope: monitor.cache_rate_scope,
         cache_rate_period_hours: monitor.cache_rate_period_hours,

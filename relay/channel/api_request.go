@@ -537,6 +537,10 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		}
 	}
 
+	if info != nil && info.IsChannelTest && c != nil && c.Request != nil && c.Request.Context() != nil {
+		req = req.WithContext(c.Request.Context())
+	}
+
 	resp, err := relayClient.Do(service.TraceEarlyUpstreamResponse(req))
 	if err != nil {
 		logger.LogError(c, "do request failed: "+err.Error())

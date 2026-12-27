@@ -144,7 +144,7 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	// 如果指定了端点类型，使用指定的端点类型
 	if endpointType != "" {
 		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
-			requestPath = endpointInfo.Path
+			requestPath = strings.ReplaceAll(endpointInfo.Path, "{model}", testModel)
 		}
 	} else {
 		// 如果没有指定端点类型，使用原有的自动检测逻辑
@@ -168,17 +168,19 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 
 		// responses-only models
-		if strings.Contains(strings.ToLower(testModel), "codex") {
+		if strings.Contains(strings.ToLower(testModel), "codex") || common.IsOpenAIResponseOnlyModel(testModel) {
 			requestPath = "/v1/responses"
 		}
 
 	}
-	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
-	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
+	// Gemini 原生流式通过 URL action（:streamGenerateContent?alt=sse）表达而非请求体字段，
+	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致。
+	requestURL := requestPath
 	if isStream && constant.EndpointType(endpointType) == constant.EndpointTypeGemini {
 		requestPath = strings.Replace(requestPath, ":generateContent", ":streamGenerateContent", 1)
+		requestURL = requestPath + "?alt=sse"
 	}
-	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestPath, nil)
+	c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, requestURL, nil)
 
 	cache, err := model.GetUserCache(testUserID)
 	if err != nil {
@@ -287,12 +289,14 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	info.IsChannelTest = true
 	info.InitChannelMeta(c)
 
-	err = attachTestBillingRequestInput(info, request)
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed),
+	if !opts.skipConsumeLog {
+		err = attachTestBillingRequestInput(info, request)
+		if err != nil {
+			return testResult{
+				context:     c,
+				localErr:    err,
+				newAPIError: types.NewError(err, types.ErrorCodeJsonMarshalFailed),
+			}
 		}
 	}
 
@@ -305,9 +309,13 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 		}
 	}
 
+	origModel := testModel
 	testModel = info.UpstreamModelName
 	// 更新请求中的模型名称
 	request.SetModelName(testModel)
+	if origModel != "" && testModel != "" && origModel != testModel && strings.Contains(info.RequestURLPath, "/v1beta/models/"+origModel+":") {
+		info.RequestURLPath = strings.Replace(info.RequestURLPath, "/v1beta/models/"+origModel+":", "/v1beta/models/"+testModel+":", 1)
+	}
 
 	apiType, _ := common.ChannelType2APIType(channel.Type)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
@@ -332,12 +340,15 @@ func testChannel(ctx context.Context, channel *model.Channel, testUserID int, te
 	//logInfo.ApiKey = ""
 	common.SysLog(fmt.Sprintf("testing channel %d with model %s , info %+v ", channel.Id, testModel, info.ToString()))
 
-	priceData, err := helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
-	if err != nil {
-		return testResult{
-			context:     c,
-			localErr:    err,
-			newAPIError: types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
+	var priceData hosttypes.PriceData
+	if !opts.skipConsumeLog {
+		priceData, err = helper.ModelPriceHelper(c, info, 0, request.GetTokenCountMeta())
+		if err != nil {
+			return testResult{
+				context:     c,
+				localErr:    err,
+				newAPIError: types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithStatusCode(http.StatusBadRequest)),
+			}
 		}
 	}
 
@@ -803,10 +814,14 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 				Input: testResponsesInput,
 			}
 		case constant.EndpointTypeAnthropic:
+			anthropicMaxTokens := uint(16)
+			if strings.Contains(strings.ToLower(model), "thinking") {
+				anthropicMaxTokens = 4096
+			}
 			return &dto.ClaudeRequest{
 				Model:     model,
 				Stream:    lo.ToPtr(isStream),
-				MaxTokens: channelTestMaxTokens(16, maxTokens),
+				MaxTokens: channelTestMaxTokens(anthropicMaxTokens, maxTokens),
 				Messages: []dto.ClaudeMessage{
 					{
 						Role:    "user",
@@ -836,11 +851,11 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 						Content: "hi",
 					},
 				},
-				MaxTokens: channelTestMaxTokens(16, maxTokens),
 			}
 			if isStream {
 				req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 			}
+			applyOpenAITestMaxTokens(req, model, maxTokens)
 			return req
 		}
 	}
@@ -866,8 +881,8 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 		}
 	}
 
-	// Responses-only models (e.g. codex series)
-	if strings.Contains(strings.ToLower(model), "codex") {
+	// Responses-only models (e.g. codex series, o3-pro, deep-research)
+	if strings.Contains(strings.ToLower(model), "codex") || common.IsOpenAIResponseOnlyModel(model) {
 		return &dto.OpenAIResponsesRequest{
 			Model:           model,
 			Input:           json.RawMessage(`[{"role":"user","content":"hi"}]`),
@@ -891,19 +906,24 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 		testRequest.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
 	}
 
-	if dto.IsOpenAIReasoningOModel(model) {
-		testRequest.MaxCompletionTokens = channelTestMaxTokens(16, maxTokens)
-	} else if strings.Contains(model, "thinking") {
-		if !strings.Contains(model, "claude") {
-			testRequest.MaxTokens = channelTestMaxTokens(50, maxTokens)
-		}
-	} else if strings.Contains(model, "gemini") {
-		testRequest.MaxTokens = channelTestMaxTokens(3000, maxTokens)
-	} else {
-		testRequest.MaxTokens = channelTestMaxTokens(16, maxTokens)
-	}
+	applyOpenAITestMaxTokens(testRequest, model, maxTokens)
 
 	return testRequest
+}
+
+func applyOpenAITestMaxTokens(req *dto.GeneralOpenAIRequest, model string, maxTokens *uint) {
+	lower := strings.ToLower(model)
+	if dto.IsOpenAIReasoningOModel(model) {
+		req.MaxCompletionTokens = channelTestMaxTokens(16, maxTokens)
+	} else if strings.Contains(lower, "thinking") {
+		if !strings.Contains(lower, "claude") {
+			req.MaxTokens = channelTestMaxTokens(50, maxTokens)
+		}
+	} else if strings.Contains(lower, "gemini") {
+		req.MaxTokens = channelTestMaxTokens(3000, maxTokens)
+	} else {
+		req.MaxTokens = channelTestMaxTokens(16, maxTokens)
+	}
 }
 
 func channelTestMaxTokens(fallback uint, override *uint) *uint {

@@ -455,10 +455,10 @@ func TouchChannelMonitorBeatTs(monitorId string, beatTs int64, source int) error
 // TouchChannelMonitorActivity 在未启用 Redis 的多实例场景下，仅在时间戳更新且晚于 ResetAt 时
 // 单向推进 last_beat_ts（每桶首次样本轻触一次），避免其它节点在活跃 5 分钟窗口内误发合成探测。
 func TouchChannelMonitorActivity(monitorId string, sampleTs int64, source int) error {
-	return touchChannelMonitorActivityWithDB(DB, monitorId, sampleTs, source)
+	return TouchChannelMonitorActivityWithDB(DB, monitorId, sampleTs, source)
 }
 
-func touchChannelMonitorActivityWithDB(db *gorm.DB, monitorId string, sampleTs int64, source int) error {
+func TouchChannelMonitorActivityWithDB(db *gorm.DB, monitorId string, sampleTs int64, source int) error {
 	if db == nil || monitorId == "" || sampleTs <= 0 {
 		return nil
 	}

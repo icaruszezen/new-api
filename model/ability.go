@@ -48,6 +48,27 @@ func GetGroupEnabledModels(group string) []string {
 	return models
 }
 
+// GroupModelChannelType 表示某个分组下已启用能力对应的 (模型, 渠道类型) 去重投影。
+type GroupModelChannelType struct {
+	Model       string `gorm:"column:model"`
+	ChannelType int    `gorm:"column:channel_type"`
+}
+
+// GetGroupEnabledModelChannelTypes 返回某个分组下所有已启用能力及其所属渠道类型，
+// 供渠道监控过滤并校验支持流式探活的模型。
+func GetGroupEnabledModelChannelTypes(group string) ([]GroupModelChannelType, error) {
+	if DB == nil || group == "" {
+		return nil, nil
+	}
+	var rows []GroupModelChannelType
+	err := DB.Table("abilities").
+		Select("DISTINCT abilities.model AS model, channels.type AS channel_type").
+		Joins("INNER JOIN channels ON abilities.channel_id = channels.id").
+		Where("abilities."+commonGroupCol+" = ? AND abilities.enabled = ?", group, true).
+		Scan(&rows).Error
+	return rows, err
+}
+
 // IsModelConfiguredForGroups checks enabled and disabled channel abilities for
 // the requested model and its routing name.
 func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error) {

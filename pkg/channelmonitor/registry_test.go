@@ -195,6 +195,27 @@ func TestValidateMonitorsRejectsInvalidInput(t *testing.T) {
 			modelInGroup: allowAllPairs,
 			wantMessage:  "cache rate offset must be between",
 		},
+		{
+			name:         "unsupported embedding probe model",
+			monitors:     []Monitor{{Name: "Embed", Group: "default", Model: "text-embedding-3-large"}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "does not support streaming health probes",
+		},
+		{
+			name:         "unsupported image probe model",
+			monitors:     []Monitor{{Name: "Img", Group: "default", Model: "dall-e-3"}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "does not support streaming health probes",
+		},
+		{
+			name:         "invalid probe endpoint type",
+			monitors:     []Monitor{{Name: "Pro", Group: "default", Model: "gpt-5", ProbeEndpointType: "invalid-proto"}},
+			groupExists:  allowAll,
+			modelInGroup: allowAllPairs,
+			wantMessage:  "probe endpoint type must be one of",
+		},
 	}
 
 	for _, testCase := range cases {
@@ -305,4 +326,41 @@ func TestValidateMonitorsWithExistingAllowsLegacyDuplicateCleanupAndRegeneratesI
 	}, legacy, allowAll, allowAllPairs)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "duplicated monitor for group")
+}
+
+func TestValidateMonitorsWithProbePolicyHandlesEndpointsAndLegacyUnsupportedModels(t *testing.T) {
+	legacy := []Monitor{
+		{Id: "m-legacy-embed", Name: "Legacy Embed", Group: "embed", Model: "text-embedding-3-small", Enabled: true},
+		{Id: "m-chat", Name: "Chat", Group: "default", Model: "gpt-5", Enabled: true},
+	}
+
+	// Keeping an existing legacy monitor with an unchanged unsupported model must not deadlock edits to other monitors.
+	normalized, err := ValidateMonitorsWithProbePolicy(
+		[]Monitor{
+			{Id: "m-legacy-embed", Name: "Legacy Embed Renamed", Group: "embed", Model: "text-embedding-3-small", Enabled: true},
+			{Id: "m-chat", Name: "Chat", Group: "default", Model: "gpt-5", ProbeEndpointType: "auto", Enabled: true},
+			{Name: "Claude", Group: "vip", Model: "claude-sonnet-4", ProbeEndpointType: ProbeEndpointAnthropic, Enabled: true},
+		},
+		legacy,
+		allowAll,
+		allowAllPairs,
+		func(_ string, modelName string) bool { return modelName != "kling-v1" },
+	)
+	require.NoError(t, err)
+	require.Len(t, normalized, 3)
+	assert.Equal(t, ProbeEndpointAuto, normalized[1].ProbeEndpointType)
+	assert.Equal(t, ProbeEndpointAnthropic, normalized[2].ProbeEndpointType)
+
+	// Changing a monitor to a channel-unsupported model must be rejected.
+	_, err = ValidateMonitorsWithProbePolicy(
+		[]Monitor{
+			{Id: "m-chat", Name: "Chat", Group: "default", Model: "kling-v1", Enabled: true},
+		},
+		legacy,
+		allowAll,
+		allowAllPairs,
+		func(_ string, modelName string) bool { return modelName != "kling-v1" },
+	)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "does not support streaming health probes")
 }

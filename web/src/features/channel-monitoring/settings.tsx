@@ -53,6 +53,7 @@ import {
   normalizeCacheRatePeriodHours,
   normalizeCacheRateScope,
   normalizeUptimeScope,
+  probeEndpointBadgeLabel,
 } from './constants'
 import { useResetMonitor } from './hooks/use-reset-monitor'
 import { useSaveMonitors } from './hooks/use-save-monitors'
@@ -86,6 +87,9 @@ function MonitorRow(props: {
         })
       : t('Cache rate: all requests')
   const offsetText = formatCacheRateOffset(props.monitor.cache_rate_offset)
+  const probeEndpointLabel = probeEndpointBadgeLabel(
+    props.monitor.probe_endpoint_type
+  )
 
   return (
     <li className='border-border/60 bg-card flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5'>
@@ -101,6 +105,11 @@ function MonitorRow(props: {
           {!props.monitor.enabled && (
             <Badge variant='secondary'>{t('Disabled')}</Badge>
           )}
+          {probeEndpointLabel ? (
+            <Badge variant='outline' className='font-mono text-[11px]'>
+              {probeEndpointLabel}
+            </Badge>
+          ) : null}
           {offsetText ? (
             <Badge variant='outline' className='font-mono text-[11px]'>
               {t('Cache offset {{offset}}', { offset: offsetText })}
@@ -281,6 +290,7 @@ export function ChannelMonitoringSettings() {
       name: values.name,
       group: values.group,
       model: values.model,
+      probe_endpoint_type: values.probe_endpoint_type,
       icon: values.icon,
       enabled: values.enabled,
       uptime_scope: values.uptime_scope,

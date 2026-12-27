@@ -76,9 +76,16 @@ export async function resetChannelMonitorCacheRate(id: string) {
   return res.data
 }
 
-export async function getGroupModels(group: string): Promise<string[]> {
+export async function getGroupModels(
+  group: string,
+  options?: { probeOnly?: boolean }
+): Promise<string[]> {
+  const params: Record<string, string | boolean> = { group }
+  if (options?.probeOnly) {
+    params.probe_only = true
+  }
   const res = await api.get<ApiResponse<string[]>>('/api/group/models', {
-    params: { group },
+    params,
   })
   return res.data.data ?? []
 }

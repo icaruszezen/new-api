@@ -36,6 +36,8 @@ export function useSaveMonitors() {
 
   const save = async (update: {
     enabled?: boolean
+    show_cache_rate?: boolean
+    cache_rate_exclude_uncached?: boolean
     monitors?: ChannelMonitor[]
   }) => {
     if (savingRef.current) {
@@ -76,12 +78,26 @@ export function useSaveMonitors() {
         model: monitor.model,
         icon: monitor.icon,
         enabled: monitor.enabled,
+        probe_endpoint_type: monitor.probe_endpoint_type,
         uptime_scope: monitor.uptime_scope,
+        cache_rate_scope: monitor.cache_rate_scope,
+        cache_rate_period_hours: monitor.cache_rate_period_hours,
+        cache_rate_offset: monitor.cache_rate_offset,
         sort: index,
       })),
     })
 
   const setEnabled = (enabled: boolean) => save({ enabled })
+  const setShowCacheRate = (showCacheRate: boolean) =>
+    save({ show_cache_rate: showCacheRate })
+  const setCacheRateExcludeUncached = (exclude: boolean) =>
+    save({ cache_rate_exclude_uncached: exclude })
 
-  return { saveMonitors, setEnabled, isSaving }
+  return {
+    saveMonitors,
+    setEnabled,
+    setShowCacheRate,
+    setCacheRateExcludeUncached,
+    isSaving,
+  }
 }

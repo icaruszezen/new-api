@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import dayjs from 'dayjs'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -24,7 +23,13 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
-import { beatBarColor } from '@/features/channel-monitoring/lib/monitor-colors'
+import { DEFAULT_SAMPLE_WINDOW_SECONDS } from '@/features/channel-monitoring/constants'
+import {
+  beatBarColor,
+  beatWindowSuccessRate,
+  buildAlignedBeatSlots,
+  formatBeatTimeRange,
+} from '@/features/channel-monitoring/lib/monitor-colors'
 import {
   BEAT_STATUS_DOWN,
   BEAT_STATUS_SLOW,
@@ -35,32 +40,34 @@ import { cn } from '@/lib/utils'
 
 export type UniformBeatBarProps = {
   beats: readonly Beat[]
-  /** Number of slots to render; older history is trimmed, missing history is padded. */
+  /** Number of slots to render (48 × 5m = 4 hours). */
   slots: number
+  /** Server-aligned start timestamp (seconds) of the earliest 5m slot. */
+  windowStartTs?: number
+  /** Duration of each slot in seconds (defaults to 300). */
+  windowSeconds?: number
   className?: string
 }
 
 /**
- * Uniform-height availability strip for the next monitoring card.
- * Slots read left-to-right from earliest to now; every bar shares the same
+ * Uniform-height 4-hour availability strip for the next monitoring card.
+ * Slots align chronologically from 4h ago to now; every bar shares the same
  * vertical height and communicates health through color alone.
  */
 export function UniformBeatBar(props: UniformBeatBarProps) {
   const { t } = useTranslation()
-
-  const visible = props.beats.slice(-props.slots)
-  const gapCount = Math.max(0, props.slots - visible.length)
-  const slots: { id: string; beat?: Beat }[] = [
-    ...Array.from({ length: gapCount }, (_, offset) => ({
-      id: `gap-${gapCount - offset}`,
-    })),
-    ...visible.map((beat) => ({ id: `beat-${beat.ts}`, beat })),
-  ]
+  const windowSeconds = props.windowSeconds ?? DEFAULT_SAMPLE_WINDOW_SECONDS
+  const slots = buildAlignedBeatSlots(
+    props.beats,
+    props.slots,
+    props.windowStartTs,
+    windowSeconds
+  )
 
   const statusLabel = (status: number): string => {
     if (status === BEAT_STATUS_UP) return t('Normal')
-    if (status === BEAT_STATUS_SLOW) return t('Slow')
-    if (status === BEAT_STATUS_DOWN) return t('Failed')
+    if (status === BEAT_STATUS_SLOW) return t('Degraded')
+    if (status === BEAT_STATUS_DOWN) return t('Abnormal')
     return t('No data')
   }
 
@@ -74,20 +81,51 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
       >
         {slots.map((slot) => {
           if (!slot.beat) {
+            const emptyTimeRange =
+              slot.slotTs && slot.slotTs > 0
+                ? formatBeatTimeRange(slot.slotTs, windowSeconds)
+                : ''
+            if (!emptyTimeRange) {
+              return (
+                <div
+                  key={slot.id}
+                  data-slot='beat-gap'
+                  className='h-full min-w-0 flex-1 rounded-[2px] bg-slate-200/80 dark:bg-white/[0.08]'
+                  aria-hidden='true'
+                />
+              )
+            }
             return (
-              <div
-                key={slot.id}
-                data-slot='beat-gap'
-                className='h-full min-w-0 flex-1 rounded-[2px] bg-slate-200/80 dark:bg-white/[0.08]'
-                aria-hidden='true'
-              />
+              <div key={slot.id} className='h-full min-w-0 flex-1'>
+                <Tooltip>
+                  <TooltipTrigger
+                    render={
+                      <div
+                        data-slot='beat-gap'
+                        className='h-full w-full rounded-[2px] bg-slate-200/80 transition-opacity hover:opacity-75 dark:bg-white/[0.08]'
+                      />
+                    }
+                  />
+                  <TooltipContent
+                    side='top'
+                    className='flex flex-col items-start gap-0.5 text-xs'
+                  >
+                    <div className='flex items-center gap-2'>
+                      <span className='font-medium'>{t('No data')}</span>
+                      <span className='text-background/70 font-mono text-[11px] tabular-nums'>
+                        {emptyTimeRange}
+                      </span>
+                    </div>
+                  </TooltipContent>
+                </Tooltip>
+              </div>
             )
           }
 
           const beat = slot.beat
           const color = beatBarColor(beat)
-          const timeLabel =
-            beat.ts > 0 ? dayjs.unix(beat.ts).format('MM-DD HH:mm') : ''
+          const timeRange = formatBeatTimeRange(beat.ts, windowSeconds)
+          const successRate = beatWindowSuccessRate(beat)
 
           return (
             <div key={slot.id} className='h-full min-w-0 flex-1'>
@@ -109,15 +147,15 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
                     <span className='font-medium'>
                       {statusLabel(beat.status)}
                     </span>
-                    {timeLabel ? (
+                    {timeRange ? (
                       <span className='text-background/70 font-mono text-[11px] tabular-nums'>
-                        {timeLabel}
+                        {timeRange}
                       </span>
                     ) : null}
                   </div>
-                  {beat.ttft_ms > 0 ? (
+                  {successRate !== null ? (
                     <span className='text-background/75 tabular-nums'>
-                      {t('First token')} {beat.ttft_ms} ms
+                      {t('Success rate')} {successRate.toFixed(1)}%
                     </span>
                   ) : null}
                 </TooltipContent>
@@ -128,7 +166,7 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
       </div>
 
       <div className='text-muted-foreground/80 flex items-center justify-between text-[11px]'>
-        <span>{t('Earliest')}</span>
+        <span>{t('4h ago')}</span>
         <span>{t('Now')}</span>
       </div>
     </div>

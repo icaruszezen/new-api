@@ -75,6 +75,39 @@ func shouldIgnoreMonitorError(err *types.NewAPIError) bool {
 	return containsMonitorIgnoreText(text)
 }
 
+// ShouldIgnoreErrorLog 对日志表中回填的错误记录复用与实时采样一致的排除规则。
+func ShouldIgnoreErrorLog(statusCode int, errorType string, errorCode string, content string) bool {
+	if statusCode == http.StatusBadRequest || statusCode == statusOriginConnectionTimedOut {
+		return true
+	}
+	if strings.HasPrefix(errorCode, "channel:") {
+		return false
+	}
+
+	switch types.ErrorCode(errorCode) {
+	case types.ErrorCodeInsufficientUserQuota,
+		types.ErrorCodePreConsumeTokenQuotaFailed,
+		types.ErrorCodeAccessDenied,
+		types.ErrorCodeModelNotFound,
+		types.ErrorCodePromptBlocked,
+		types.ErrorCodeSensitiveWordsDetected,
+		types.ErrorCodeViolationFeeGrokCSAM:
+		return true
+	}
+
+	switch statusCode {
+	case http.StatusUnauthorized, http.StatusNotFound, 499:
+		return true
+	}
+
+	text := strings.ToLower(strings.Join([]string{
+		errorCode,
+		errorType,
+		content,
+	}, " "))
+	return containsMonitorIgnoreText(text)
+}
+
 func containsMonitorIgnoreText(text string) bool {
 	needles := []string{
 		"context canceled",

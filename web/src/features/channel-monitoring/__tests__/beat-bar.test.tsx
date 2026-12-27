@@ -23,6 +23,7 @@ import { describe, expect, test } from 'vitest'
 import { TooltipProvider } from '@/components/ui/tooltip'
 
 import { BeatBar } from '../components/beat-bar'
+import { formatBeatTimeRange } from '../lib/monitor-colors'
 import {
   BEAT_STATUS_DOWN,
   BEAT_STATUS_SLOW,
@@ -30,8 +31,8 @@ import {
   type Beat,
 } from '../types'
 
-function beat(ts: number, status: number, ttftMs = 0): Beat {
-  return { ts, status, ttft_ms: ttftMs }
+function beat(ts: number, status: number, successRate?: number): Beat {
+  return { ts, status, success_rate: successRate }
 }
 
 function renderedSlots() {
@@ -50,73 +51,68 @@ describe('BeatBar', () => {
 
     const rendered = renderedSlots()
     expect(rendered).toHaveLength(5)
-    // Padding sits on the left so the newest sample stays anchored to "Now".
     expect(rendered.slice(0, 4).every((el) => el.ariaHidden === 'true')).toBe(
       true
     )
   })
 
-  test('renders one slot per beat when history fills the bar', () => {
+  test('aligns 48 five-minute slots across 4 hours with interior empty gaps', () => {
+    const start = 1_700_000_100
     render(
-      <BeatBar
-        beats={[
-          beat(10, BEAT_STATUS_UP),
-          beat(20, BEAT_STATUS_SLOW),
-          beat(30, BEAT_STATUS_DOWN),
-        ]}
-        slots={3}
-      />
+      <TooltipProvider delay={0}>
+        <BeatBar
+          beats={[
+            beat(start, BEAT_STATUS_UP, 100),
+            beat(start + 600, BEAT_STATUS_DOWN, 0),
+          ]}
+          slots={4}
+          windowStartTs={start}
+          windowSeconds={300}
+        />
+      </TooltipProvider>
     )
 
-    expect(renderedSlots()).toHaveLength(3)
+    const rendered = renderedSlots()
+    expect(rendered).toHaveLength(4)
+    expect(rendered[0].querySelector('[data-slot="beat-gap"]')).toBeNull()
+    expect(rendered[1].querySelector('[data-slot="beat-gap"]')).not.toBeNull()
+    expect(rendered[2].querySelector('[data-slot="beat-gap"]')).toBeNull()
+    expect(rendered[3].querySelector('[data-slot="beat-gap"]')).not.toBeNull()
   })
 
-  test('keeps only the newest slots when history exceeds the bar', () => {
+  test('reveals No data and 5-minute time range when hovering an aligned empty slot', async () => {
+    const user = userEvent.setup()
+    const start = 1_700_000_100
+    const expectedGapRange = formatBeatTimeRange(start + 300, 300)
     render(
-      <BeatBar
-        beats={[
-          beat(10, BEAT_STATUS_DOWN),
-          beat(20, BEAT_STATUS_UP),
-          beat(30, BEAT_STATUS_UP),
-        ]}
-        slots={2}
-      />
+      <TooltipProvider delay={0}>
+        <BeatBar
+          beats={[beat(start, BEAT_STATUS_UP, 100)]}
+          slots={2}
+          windowStartTs={start}
+          windowSeconds={300}
+        />
+      </TooltipProvider>
     )
 
-    expect(renderedSlots()).toHaveLength(2)
-  })
+    const rendered = renderedSlots()
+    await user.hover(slotTrigger(rendered[1]))
 
-  test('colours a mixed window from request counts, not the representative status', () => {
-    render(
-      <BeatBar
-        beats={[
-          {
-            ts: 10,
-            status: BEAT_STATUS_UP,
-            ttft_ms: 120,
-            request_total: 10,
-            request_up: 1,
-            request_down: 9,
-          },
-        ]}
-        slots={1}
-      />
-    )
-
-    expect(slotTrigger(renderedSlots()[0])).toHaveStyle({
-      backgroundColor: 'rgb(248, 113, 113)',
-    })
+    expect(await screen.findByText('No data')).toBeInTheDocument()
+    expect(screen.getByText(expectedGapRange)).toBeInTheDocument()
   })
 
   test('colours each slot by window success rate', () => {
     render(
       <BeatBar
         beats={[
-          beat(10, BEAT_STATUS_UP),
-          beat(20, BEAT_STATUS_SLOW),
-          beat(30, BEAT_STATUS_DOWN),
+          beat(10, BEAT_STATUS_UP, 100),
+          beat(15, BEAT_STATUS_UP, 98),
+          beat(20, BEAT_STATUS_SLOW, 97.9),
+          beat(25, BEAT_STATUS_SLOW, 49),
+          beat(30, BEAT_STATUS_DOWN, 0),
         ]}
-        slots={3}
+        slots={5}
       />
     )
 
@@ -125,9 +121,15 @@ describe('BeatBar', () => {
       backgroundColor: 'rgb(22, 163, 74)',
     })
     expect(slotTrigger(rendered[1])).toHaveStyle({
-      backgroundColor: 'rgb(22, 163, 74)',
+      backgroundColor: 'rgb(34, 197, 94)',
     })
     expect(slotTrigger(rendered[2])).toHaveStyle({
+      backgroundColor: 'hsl(89.9 84% 52%)',
+    })
+    expect(slotTrigger(rendered[3])).toHaveStyle({
+      backgroundColor: 'hsl(55 84% 52%)',
+    })
+    expect(slotTrigger(rendered[4])).toHaveStyle({
       backgroundColor: 'rgb(239, 67, 67)',
     })
   })
@@ -163,10 +165,10 @@ describe('BeatBar', () => {
     ).toBe(true)
   })
 
-  test('renders past and now axis labels', () => {
-    render(<BeatBar beats={[]} slots={3} />)
+  test('renders 4h ago and Now axis labels', () => {
+    render(<BeatBar beats={[]} slots={48} />)
 
-    expect(screen.getByText('Past')).toBeInTheDocument()
+    expect(screen.getByText('4h ago')).toBeInTheDocument()
     expect(screen.getByText('Now')).toBeInTheDocument()
   })
 
@@ -178,32 +180,34 @@ describe('BeatBar', () => {
     expect(rendered.every((el) => el.ariaHidden === 'true')).toBe(true)
   })
 
-  test('reveals status and first-token latency on hover without a timestamp', async () => {
+  test('reveals 5-minute time range, status and success rate on hover without first token latency', async () => {
     const user = userEvent.setup()
+    const ts = 1_700_000_100
+    const expectedRange = formatBeatTimeRange(ts, 300)
     render(
       <TooltipProvider delay={0}>
         <BeatBar
-          beats={[beat(1_700_000_000, BEAT_STATUS_UP, 3230)]}
+          beats={[beat(ts, BEAT_STATUS_SLOW, 85.5)]}
           slots={1}
+          windowStartTs={ts}
+          windowSeconds={300}
         />
       </TooltipProvider>
     )
 
     await user.hover(slotTrigger(renderedSlots()[0]))
 
-    expect(await screen.findByText('Normal')).toBeInTheDocument()
-    expect(screen.getByText('First token 3230 ms')).toBeInTheDocument()
-    expect(screen.queryByText('11-15 06:13:20')).not.toBeInTheDocument()
+    expect(await screen.findByText('Degraded')).toBeInTheDocument()
+    expect(screen.getByText(expectedRange)).toBeInTheDocument()
+    expect(screen.getByText('Success rate 85.5%')).toBeInTheDocument()
+    expect(screen.queryByText(/First token/i)).not.toBeInTheDocument()
   })
 
   test('keeps hover details off the page-muted colour so they stay readable', async () => {
     const user = userEvent.setup()
     render(
       <TooltipProvider delay={0}>
-        <BeatBar
-          beats={[beat(1_700_000_000, BEAT_STATUS_UP, 3230)]}
-          slots={1}
-        />
+        <BeatBar beats={[beat(1_700_000_100, BEAT_STATUS_UP, 100)]} slots={1} />
       </TooltipProvider>
     )
 
@@ -213,7 +217,6 @@ describe('BeatBar', () => {
       '[data-slot="tooltip-content"]'
     )
 
-    // The tooltip surface is inverted, so muted page text vanishes in both themes.
     expect(tooltip).not.toBeNull()
     expect(tooltip?.outerHTML).not.toContain('text-muted-foreground')
   })

@@ -30,11 +30,9 @@ function makeMonitor(overrides: Partial<MonitorView> = {}): MonitorView {
   return {
     id: 'm1',
     name: 'Monitor',
-    model: 'gpt-5',
     icon: 'OpenAI',
     status: 'up',
     avg_ttft_ms: 1000,
-    ping_ms: 30,
     uptime: 99.5,
     beats: [],
     ...overrides,
@@ -100,26 +98,23 @@ describe('channel monitoring vendor extraction and filtering', () => {
     ])
   })
 
-  test('combines abnormal status, vendor filter, and keyword search across name, model, and translated vendor label', () => {
+  test('combines abnormal status, vendor filter, and keyword search across name and translated vendor label', () => {
     const monitors = [
       makeMonitor({
         id: 'openai-up',
         name: 'gpt pool',
-        model: 'gpt-5-sol',
         icon: 'OpenAI',
         status: 'up',
       }),
       makeMonitor({
         id: 'claude-down',
         name: 'kiro channel',
-        model: 'claude-sonnet-4',
         icon: 'Claude.Color',
         status: 'down',
       }),
       makeMonitor({
         id: 'zhipu-degraded',
         name: 'glm channel',
-        model: 'glm-4.7',
         icon: 'Zhipu.Color',
         status: 'degraded',
       }),
@@ -149,7 +144,7 @@ describe('channel monitoring vendor extraction and filtering', () => {
       filterMonitors(monitors, {
         onlyAbnormal: false,
         vendorId: null,
-        query: 'sonnet',
+        query: 'kiro',
       }).map((m) => m.id)
     ).toEqual(['claude-down'])
   })

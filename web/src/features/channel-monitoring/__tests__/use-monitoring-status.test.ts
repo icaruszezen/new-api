@@ -67,8 +67,9 @@ describe('useMonitoringStatus Retry-After backoff', () => {
   test('does not refetch when the window is focused after a successful load', async () => {
     apiMocks.getChannelMonitoringStatus.mockResolvedValue({
       enabled: true,
-      sample_window_seconds: 20,
-      beat_limit: 60,
+      show_cache_rate: false,
+      sample_window_seconds: 300,
+      beat_limit: 48,
       monitors: [],
     })
 
@@ -90,8 +91,9 @@ describe('useMonitoringStatus Retry-After backoff', () => {
       .mockRejectedValueOnce(rateLimitedError('5'))
       .mockResolvedValue({
         enabled: true,
-        sample_window_seconds: 20,
-        beat_limit: 60,
+        show_cache_rate: false,
+        sample_window_seconds: 300,
+        beat_limit: 48,
         monitors: [],
       })
 

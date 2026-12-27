@@ -21,6 +21,7 @@ import (
 // instances and each run is recorded as one task row. Call this before
 // service.StartSystemTaskRunner.
 func RegisterScheduledSystemTasks() {
+	channelmonitor.SetAfterBackfillHook(triggerChannelMonitorProbeTask)
 	service.RegisterSystemTaskHandler(channelTestHandler{})
 	service.RegisterSystemTaskHandler(modelUpdateHandler{})
 	service.RegisterSystemTaskHandler(midjourneyPollHandler{})
@@ -158,7 +159,8 @@ func (asyncTaskPollHandler) Run(ctx context.Context, task *model.SystemTask, run
 	finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusSucceeded, summary, nil)
 }
 
-// channelMonitorProbeHandler 刷新渠道监控的端点 ping，并为无用户流量的监控补发合成探测。
+// channelMonitorProbeHandler 为 5 分钟内无用户流量的启用监控补发最小 token 合成探测，
+// 并确保新监控项已完成首次近 24 小时历史日志回填。
 // Enabled() 把「是否配置了启用中的监控」折进开关，没有监控时调度器不会建任务行。
 type channelMonitorProbeHandler struct{}
 
@@ -169,7 +171,7 @@ func (channelMonitorProbeHandler) Enabled() bool {
 }
 
 func (channelMonitorProbeHandler) Interval() time.Duration {
-	return time.Duration(channel_monitoring_setting.GetSetting().ProbeIntervalSeconds) * time.Second
+	return time.Duration(channel_monitoring_setting.ProbeCheckIntervalSeconds) * time.Second
 }
 
 func (channelMonitorProbeHandler) NewPayload() any { return nil }

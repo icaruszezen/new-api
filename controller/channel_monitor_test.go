@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	_ "github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -38,8 +40,14 @@ func TestShouldSkipChannelMonitorSyntheticProbe(t *testing.T) {
 		{name: "bge embedding", model: "bge-m3", skip: true},
 		{name: "rerank", model: "jina-rerank-v2", skip: true},
 		{name: "moka embeddings channel", channel: &model.Channel{Type: constant.ChannelTypeMokaAI}, model: "m3e-base", skip: true},
+		{name: "jina channel", channel: &model.Channel{Type: constant.ChannelTypeJina}, model: "jina-colbert", skip: true},
 		{name: "seedream image", channel: &model.Channel{Type: constant.ChannelTypeVolcEngine}, model: "seedream-4", skip: true},
+		{name: "dall-e image", model: "dall-e-3", skip: true},
+		{name: "gpt-image-1", model: "gpt-image-1", skip: true},
+		{name: "flux image", model: "flux-pro", skip: true},
+		{name: "imagen image", model: "imagen-3.0-generate", skip: true},
 		{name: "kling video", channel: &model.Channel{Type: constant.ChannelTypeKling}, model: "kling-v1", skip: true},
+		{name: "sora video", channel: &model.Channel{Type: constant.ChannelTypeSora}, model: "sora-2", skip: true},
 		{name: "gemini chat still probes", model: "gemini-2.5-pro", skip: false},
 	}
 
@@ -51,23 +59,152 @@ func TestShouldSkipChannelMonitorSyntheticProbe(t *testing.T) {
 }
 
 func TestBuildTestRequestHonorsCheapMonitorProbeBudget(t *testing.T) {
-	gemini := buildTestRequest("gemini-2.5-pro", "", nil, true, common.GetPointer(uint(16)))
+	// Standard chat models get minimal 16-token probes.
+	chat := buildTestRequest("gpt-4o-mini", "", nil, true, channelMonitorProbeMaxTokens("gpt-4o-mini"))
+	chatReq, ok := chat.(*dto.GeneralOpenAIRequest)
+	require.True(t, ok)
+	require.NotNil(t, chatReq.MaxTokens)
+	assert.Equal(t, uint(16), *chatReq.MaxTokens)
+
+	// Gemini and thinking models keep safe default ceilings so thinking budgets do not trigger 400 or empty streams.
+	gemini := buildTestRequest("gemini-2.5-pro", "", nil, true, channelMonitorProbeMaxTokens("gemini-2.5-pro"))
 	req, ok := gemini.(*dto.GeneralOpenAIRequest)
 	require.True(t, ok)
 	require.NotNil(t, req.MaxTokens)
-	assert.Equal(t, uint(16), *req.MaxTokens)
+	assert.Equal(t, uint(3000), *req.MaxTokens)
 
-	native := buildTestRequest("gemini-2.5-pro", string(constant.EndpointTypeGemini), nil, true, common.GetPointer(uint(16)))
+	native := buildTestRequest("gemini-2.5-pro", string(constant.EndpointTypeGemini), nil, true, channelMonitorProbeMaxTokens("gemini-2.5-pro"))
 	geminiReq, ok := native.(*dto.GeminiChatRequest)
 	require.True(t, ok)
 	require.NotNil(t, geminiReq.GenerationConfig.MaxOutputTokens)
-	assert.Equal(t, uint(16), *geminiReq.GenerationConfig.MaxOutputTokens)
+	assert.Equal(t, uint(3000), *geminiReq.GenerationConfig.MaxOutputTokens)
 
-	unbounded := buildTestRequest("gemini-2.5-pro", "", nil, true, nil)
-	defaultReq, ok := unbounded.(*dto.GeneralOpenAIRequest)
+	claudeThinking := buildTestRequest("claude-3-7-sonnet-20250219-thinking", string(constant.EndpointTypeAnthropic), nil, true, channelMonitorProbeMaxTokens("claude-3-7-sonnet-20250219-thinking"))
+	claudeReq, ok := claudeThinking.(*dto.ClaudeRequest)
 	require.True(t, ok)
-	require.NotNil(t, defaultReq.MaxTokens)
-	assert.Equal(t, uint(3000), *defaultReq.MaxTokens)
+	require.NotNil(t, claudeReq.MaxTokens)
+	assert.Equal(t, uint(4096), *claudeReq.MaxTokens)
+
+	explicitOpenAIO3 := buildTestRequest("o3-mini", string(constant.EndpointTypeOpenAI), nil, true, channelMonitorProbeMaxTokens("o3-mini"))
+	o3Req, ok := explicitOpenAIO3.(*dto.GeneralOpenAIRequest)
+	require.True(t, ok)
+	assert.Nil(t, o3Req.MaxTokens)
+	require.NotNil(t, o3Req.MaxCompletionTokens)
+	assert.Equal(t, uint(16), *o3Req.MaxCompletionTokens)
+
+	responses := buildTestRequest("gpt-5-codex", "", nil, true, channelMonitorProbeMaxTokens("gpt-5-codex"))
+	respReq, ok := responses.(*dto.OpenAIResponsesRequest)
+	require.True(t, ok)
+	require.NotNil(t, respReq.MaxOutputTokens)
+	assert.Equal(t, uint(16), *respReq.MaxOutputTokens)
+
+	o3Pro := buildTestRequest("o3-pro", "", nil, true, channelMonitorProbeMaxTokens("o3-pro"))
+	o3ProReq, ok := o3Pro.(*dto.OpenAIResponsesRequest)
+	require.True(t, ok)
+	require.NotNil(t, o3ProReq.MaxOutputTokens)
+	assert.Equal(t, uint(16), *o3ProReq.MaxOutputTokens)
+}
+
+func TestIsChannelMonitorIdleForProbe(t *testing.T) {
+	const (
+		bucket = int64(1_700_000_100)
+		window = int64(300)
+		grace  = int64(60)
+	)
+	cases := []struct {
+		name               string
+		now                int64
+		idleSeconds        int64
+		lastActivityTs     int64
+		hasCurrentActivity bool
+		wantIdle           bool
+	}{
+		{
+			name:               "active current bucket never probes",
+			now:                bucket + 120,
+			idleSeconds:        300,
+			lastActivityTs:     bucket + 10,
+			hasCurrentActivity: true,
+			wantIdle:           false,
+		},
+		{
+			name:               "first sample or post-reset probes immediately",
+			now:                bucket + 5,
+			idleSeconds:        300,
+			lastActivityTs:     0,
+			hasCurrentActivity: false,
+			wantIdle:           true,
+		},
+		{
+			name:               "waits during first 60s grace period when previous bucket was active",
+			now:                bucket + 59,
+			idleSeconds:        300,
+			lastActivityTs:     bucket - 10,
+			hasCurrentActivity: false,
+			wantIdle:           false,
+		},
+		{
+			name:               "probes once 60s grace period has elapsed in empty 5m bucket",
+			now:                bucket + 60,
+			idleSeconds:        300,
+			lastActivityTs:     bucket - 10,
+			hasCurrentActivity: false,
+			wantIdle:           true,
+		},
+		{
+			name:               "respects explicit probe_interval_seconds above 300",
+			now:                bucket + 120,
+			idleSeconds:        900,
+			lastActivityTs:     bucket - 240,
+			hasCurrentActivity: false,
+			wantIdle:           false,
+		},
+		{
+			name:               "probes once explicit interval above 300 is reached",
+			now:                bucket + 120,
+			idleSeconds:        900,
+			lastActivityTs:     bucket - 780,
+			hasCurrentActivity: false,
+			wantIdle:           true,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := isChannelMonitorIdleForProbe(tc.now, bucket, window, tc.idleSeconds, grace, tc.lastActivityTs, tc.hasCurrentActivity)
+			assert.Equal(t, tc.wantIdle, got)
+		})
+	}
+}
+
+func TestResolveChannelMonitorProbeEndpointAndSelectionPath(t *testing.T) {
+	advancedAnthropicSetting := `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/messages","upstream_path":"/v1/messages"}]}}`
+	advancedEmbedSetting := `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1/embeddings","upstream_path":"/v1/embeddings"}]}}`
+	advancedAnthropic := &model.Channel{Type: constant.ChannelTypeAdvancedCustom, OtherSettings: advancedAnthropicSetting}
+	advancedEmbed := &model.Channel{Type: constant.ChannelTypeAdvancedCustom, OtherSettings: advancedEmbedSetting}
+
+	assert.Equal(t, "", channelMonitorRequestPath("claude-sonnet-4", ""))
+	assert.Equal(t, "/v1/responses", channelMonitorRequestPath("o3-pro", ""))
+	assert.Equal(t, "/v1/messages", channelMonitorRequestPath("claude-sonnet-4", channelmonitor.ProbeEndpointAnthropic))
+	assert.Equal(t, "/v1beta/models/gemini-2.5-pro:streamGenerateContent", channelMonitorRequestPath("gemini-2.5-pro", channelmonitor.ProbeEndpointGemini))
+
+	ep, ok := resolveChannelMonitorProbeEndpoint(advancedAnthropic, channelmonitor.Monitor{Model: "claude-sonnet-4"})
+	assert.True(t, ok)
+	assert.Equal(t, string(constant.EndpointTypeAnthropic), ep)
+
+	_, ok = resolveChannelMonitorProbeEndpoint(advancedEmbed, channelmonitor.Monitor{Model: "claude-sonnet-4"})
+	assert.False(t, ok)
+
+	ep, ok = resolveChannelMonitorProbeEndpoint(&model.Channel{Type: constant.ChannelTypeSub2API}, channelmonitor.Monitor{Model: "claude-sonnet-4"})
+	assert.True(t, ok)
+	assert.Equal(t, string(constant.EndpointTypeAnthropic), ep)
+
+	ep, ok = resolveChannelMonitorProbeEndpoint(&model.Channel{Type: constant.ChannelTypeSub2API}, channelmonitor.Monitor{Model: "gemini-2.5-pro"})
+	assert.True(t, ok)
+	assert.Equal(t, string(constant.EndpointTypeGemini), ep)
+
+	ep, ok = resolveChannelMonitorProbeEndpoint(&model.Channel{Type: constant.ChannelTypeNewAPI}, channelmonitor.Monitor{Model: "gpt-5", ProbeEndpointType: channelmonitor.ProbeEndpointOpenAIResponse})
+	assert.True(t, ok)
+	assert.Equal(t, string(constant.EndpointTypeOpenAIResponse), ep)
 }
 
 func TestChannelMonitorProbeResultFromTest(t *testing.T) {
@@ -254,16 +391,6 @@ func createMonitorTestChannel(t *testing.T, db *gorm.DB, id int, group string, p
 	return ch
 }
 
-func newClosedTestServerURL(t *testing.T) string {
-	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
-	url := srv.URL
-	srv.Close()
-	return url
-}
-
 func TestRunChannelMonitorProbeTaskRetriesAcrossGroupChannels(t *testing.T) {
 	monitorsJSON := `[{"id":"m-group","name":"Group","group":"default","model":"channel-retry-model","enabled":true}]`
 	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
@@ -310,7 +437,6 @@ func TestRunChannelMonitorProbeTaskRetriesAcrossGroupChannels(t *testing.T) {
 	assert.Equal(t, 1, summary.Monitors)
 	assert.Equal(t, 1, summary.Probed)
 	assert.Equal(t, 0, summary.Failed)
-	assert.Equal(t, 1, summary.Pinged)
 
 	mu.Lock()
 	assert.Equal(t, 1, firstPostCount, "highest-priority channel is attempted first")
@@ -322,16 +448,11 @@ func TestRunChannelMonitorProbeTaskRetriesAcrossGroupChannels(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, status.Monitors, 1)
 	assert.Equal(t, channelmonitor.MonitorStatusUp, status.Monitors[0].Status)
-	assert.Greater(t, status.Monitors[0].PingMs, 0)
 	require.Len(t, status.Monitors[0].Beats, 1)
 	assert.Equal(t, int64(1), status.Monitors[0].Beats[0].RequestUp)
 	assert.Equal(t, int64(0), status.Monitors[0].Beats[0].RequestDown)
-
-	states, err := model.GetChannelMonitorStates([]string{"m-group"})
-	require.NoError(t, err)
-	require.Len(t, states, 1)
-	assert.Equal(t, ch2.Id, states[0].ChannelId, "ping must be recorded against the winning channel")
-	assert.Greater(t, states[0].PingMs, 0)
+	require.NotNil(t, status.Monitors[0].Beats[0].SuccessRate)
+	assert.InDelta(t, 100.0, *status.Monitors[0].Beats[0].SuccessRate, 0.0001)
 
 	// Synthetic probe must remain side-effect-free: no Auto-Ban and no consume/error logs.
 	var reloaded model.Channel
@@ -340,6 +461,7 @@ func TestRunChannelMonitorProbeTaskRetriesAcrossGroupChannels(t *testing.T) {
 	var logCount int64
 	require.NoError(t, db.Model(&model.Log{}).Count(&logCount).Error)
 	assert.Zero(t, logCount)
+	_ = ch2
 }
 
 func TestRunChannelMonitorProbeTaskRetriesMultiKeyChannel(t *testing.T) {
@@ -567,44 +689,34 @@ func TestRunChannelMonitorProbeTaskMixedExcludedAndCountableFailures(t *testing.
 	}
 }
 
-func TestRunChannelMonitorProbeTaskActiveGroupPingFallsBack(t *testing.T) {
-	monitorsJSON := `[{"id":"m-ping","name":"PingFallback","group":"default","model":"channel-retry-model","enabled":true}]`
+func TestRunChannelMonitorProbeTaskSkipsActiveGroupWithoutProbingOrPinging(t *testing.T) {
+	monitorsJSON := `[{"id":"m-active","name":"ActiveGroup","group":"default","model":"channel-retry-model","enabled":true}]`
 	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 2)
 
-	// Mark monitor active with a recent beat so synthetic probing is skipped.
-	require.NoError(t, model.TouchChannelMonitorBeatTs("m-ping", time.Now().Unix(), model.ChannelMonitorSourceUser))
+	// Mark monitor active in the current 5-minute window so synthetic probing is skipped.
+	require.NoError(t, model.TouchChannelMonitorBeatTs("m-active", time.Now().Unix(), model.ChannelMonitorSourceUser))
 
-	deadURL := newClosedTestServerURL(t)
-	var secondPostHits int
+	var requestHits int
 	var mu sync.Mutex
-	healthy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost {
-			mu.Lock()
-			secondPostHits++
-			mu.Unlock()
-		}
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		requestHits++
+		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 	}))
-	t.Cleanup(healthy.Close)
+	t.Cleanup(upstream.Close)
 
-	createMonitorTestChannel(t, db, 241, "default", 10, deadURL, "", 0)
-	ch2 := createMonitorTestChannel(t, db, 242, "default", 5, healthy.URL, "", 0)
+	createMonitorTestChannel(t, db, 241, "default", 10, upstream.URL, "", 0)
 	model.InitChannelCache()
 
 	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
 	require.NoError(t, err)
 	assert.Equal(t, 0, summary.Probed, "active group must not trigger synthetic chat probes")
-	assert.Equal(t, 1, summary.Pinged, "ping must fall back to healthy backup channel in the group")
+	assert.Equal(t, 0, summary.Failed)
 
 	mu.Lock()
-	assert.Zero(t, secondPostHits)
+	assert.Zero(t, requestHits, "endpoint ping and synthetic probes must both be skipped for active groups")
 	mu.Unlock()
-
-	states, err := model.GetChannelMonitorStates([]string{"m-ping"})
-	require.NoError(t, err)
-	require.Len(t, states, 1)
-	assert.Equal(t, ch2.Id, states[0].ChannelId)
-	assert.Greater(t, states[0].PingMs, 0)
 }
 
 func TestRelayStreamingRetryRecordsGroupSuccessWithWinningAttemptTtft(t *testing.T) {
@@ -656,4 +768,416 @@ func TestRelayStreamingRetryRecordsGroupSuccessWithWinningAttemptTtft(t *testing
 	assert.Equal(t, int64(0), beat.RequestDown)
 	assert.Less(t, beat.TtftMs, int(firstAttemptDelay.Milliseconds()),
 		"winning-attempt TTFT must exclude the failed first channel's delay")
+}
+
+func TestChannelMonitoringAdminConfigAndCacheRateResetAPI(t *testing.T) {
+	monitorsJSON := `[{"id":"m-api","name":"API Monitor","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+	prevOptionMap := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = prevOptionMap
+	})
+	createMonitorTestChannel(t, db, 261, "default", 10, "http://127.0.0.1:1", "", 0)
+	model.InitChannelCache()
+
+	// PersistChannelMonitorSample meta updated.
+	now := time.Now().Unix()
+	bucketTs := now - (now % 300)
+	require.NoError(t, model.PersistChannelMonitorSample(model.ChannelMonitorBeat{
+		MonitorId:             "m-api",
+		BucketTs:              bucketTs,
+		Status:                model.ChannelMonitorStatusUp,
+		RequestTotal:          4,
+		RequestUp:             4,
+		TtftSumMs:             800,
+		TtftCount:             4,
+		CacheInputTokens:      1000,
+		CacheHitTokens:        800,
+		CachedOnlyInputTokens: 1000,
+		CachedOnlyHitTokens:   800,
+	}, &model.ChannelMonitorStat{
+		MonitorId:             "m-api",
+		HourTs:                bucketTs - (bucketTs % 3600),
+		Total:                 4,
+		UpCount:               4,
+		TtftSumMs:             800,
+		TtftCount:             4,
+		CacheInputTokens:      1000,
+		CacheHitTokens:        800,
+		CachedOnlyInputTokens: 1000,
+		CachedOnlyHitTokens:   800,
+	}, model.ChannelMonitorSampleMeta{
+		FirstSampleTs:      now,
+		LastSampleTs:       now,
+		CacheFirstSampleTs: now,
+		CacheLastSampleTs:  now,
+	}))
+
+	gin.SetMode(gin.TestMode)
+
+	// Update global switches + per-monitor cache rate config.
+	putBody := `{"show_cache_rate":true,"cache_rate_exclude_uncached":true,"monitors":[{"id":"m-api","name":"API Monitor","group":"default","model":"channel-retry-model","enabled":true,"cache_rate_scope":"period","cache_rate_period_hours":6,"cache_rate_offset":2.5}]}`
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/channel-monitoring/config", strings.NewReader(putBody))
+	c.Request.Header.Set("Content-Type", "application/json")
+	c.Set("id", 1)
+	UpdateChannelMonitoringConfig(c)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	var cfgResp struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+		Data    struct {
+			Enabled                  bool                     `json:"enabled"`
+			ShowCacheRate            bool                     `json:"show_cache_rate"`
+			CacheRateExcludeUncached bool                     `json:"cache_rate_exclude_uncached"`
+			MaxCacheRatePeriodHours  int                      `json:"max_cache_rate_period_hours"`
+			Monitors                 []channelmonitor.Monitor `json:"monitors"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &cfgResp))
+	require.True(t, cfgResp.Success, cfgResp.Message)
+	assert.True(t, cfgResp.Data.ShowCacheRate)
+	assert.True(t, cfgResp.Data.CacheRateExcludeUncached)
+	assert.Equal(t, 168, cfgResp.Data.MaxCacheRatePeriodHours)
+	require.Len(t, cfgResp.Data.Monitors, 1)
+	assert.Equal(t, channelmonitor.CacheRateScopePeriod, cfgResp.Data.Monitors[0].CacheRateScope)
+	assert.Equal(t, 6, cfgResp.Data.Monitors[0].CacheRatePeriodHours)
+	assert.InDelta(t, 2.5, cfgResp.Data.Monitors[0].CacheRateOffset, 0.0001)
+
+	// Public status reflects adjusted cache rate (80% + 2.5% = 82.5%).
+	channelmonitor.InvalidateStatusCache()
+	status, err := channelmonitor.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Monitors, 1)
+	require.NotNil(t, status.Monitors[0].CacheRate)
+	assert.InDelta(t, 82.5, *status.Monitors[0].CacheRate, 0.0001)
+
+	// Reset cache rate only: cache_rate becomes nil while uptime stays 100%.
+	resetRec := httptest.NewRecorder()
+	rc, _ := gin.CreateTestContext(resetRec)
+	rc.Request = httptest.NewRequest(http.MethodPost, "/api/channel-monitoring/m-api/reset-cache-rate", nil)
+	rc.Params = gin.Params{{Key: "id", Value: "m-api"}}
+	rc.Set("id", 1)
+	ResetChannelMonitorCacheRate(rc)
+
+	require.Equal(t, http.StatusOK, resetRec.Code)
+	assert.Contains(t, resetRec.Body.String(), `"success":true`)
+
+	status, err = channelmonitor.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Monitors, 1)
+	assert.Nil(t, status.Monitors[0].CacheRate)
+	require.NotNil(t, status.Monitors[0].Uptime)
+	assert.InDelta(t, 100.0, *status.Monitors[0].Uptime, 0.0001)
+}
+
+func TestRunChannelMonitorProbeTaskRespectsProbeIntervalAboveFiveMinutes(t *testing.T) {
+	monitorsJSON := `[{"id":"m-long","name":"LongInterval","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+
+	// Raise probe interval above 300s (e.g. 900s) and mark last activity 6 minutes ago
+	// (previous 5m bucket, so current 5m bucket is empty, yet elapsed < 900s).
+	require.NoError(t, config.GlobalConfig.LoadFromDB(map[string]string{
+		"channel_monitoring_setting.enabled":                "true",
+		"channel_monitoring_setting.probe_interval_seconds": "900",
+		"channel_monitoring_setting.monitors":               monitorsJSON,
+	}))
+	now := time.Now().Unix()
+	require.NoError(t, model.TouchChannelMonitorBeatTs("m-long", now-360, model.ChannelMonitorSourceUser))
+
+	var hits int
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(upstream.Close)
+	createMonitorTestChannel(t, db, 271, "default", 10, upstream.URL, "", 0)
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, summary.Probed, "probe_interval_seconds > 300 must not be forced every 5 minutes")
+	mu.Lock()
+	assert.Zero(t, hits)
+	mu.Unlock()
+}
+
+func TestRunChannelMonitorProbeTaskRunsConcurrentlyAndHonorsExplicitEndpoint(t *testing.T) {
+	monitorsJSON := `[` +
+		`{"id":"m-slow","name":"Slow","group":"g-slow","model":"channel-retry-model","enabled":true},` +
+		`{"id":"m-fast","name":"Fast","group":"g-fast","model":"channel-retry-model","probe_endpoint_type":"anthropic","enabled":true}` +
+		`]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+
+	slowStarted := make(chan struct{}, 1)
+	releaseSlow := make(chan struct{})
+	slowUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case slowStarted <- struct{}{}:
+		default:
+		}
+		<-releaseSlow
+		w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, channelRetryChatSSE)
+	}))
+	t.Cleanup(func() {
+		close(releaseSlow)
+		slowUpstream.Close()
+	})
+
+	var fastPath string
+	var fastDone = make(chan struct{}, 1)
+	fastUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fastPath = r.URL.Path
+		select {
+		case fastDone <- struct{}{}:
+		default:
+		}
+		w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"channel-retry-model\",\"usage\":{\"input_tokens\":4,\"output_tokens\":0}}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n")
+	}))
+	t.Cleanup(fastUpstream.Close)
+
+	createMonitorTestChannel(t, db, 281, "g-slow", 10, slowUpstream.URL, "", 0)
+	priority := int64(10)
+	weight := uint(1)
+	autoBan := 0
+	fastCh := &model.Channel{
+		Id:       282,
+		Type:     constant.ChannelTypeNewAPI,
+		Key:      "sk-fast",
+		Name:     "fast-newapi",
+		Status:   common.ChannelStatusEnabled,
+		Models:   channelRetryTestModel,
+		Group:    "g-fast",
+		BaseURL:  &fastUpstream.URL,
+		Priority: &priority,
+		Weight:   &weight,
+		AutoBan:  &autoBan,
+	}
+	require.NoError(t, db.Create(fastCh).Error)
+	require.NoError(t, fastCh.AddAbilities(db))
+	model.InitChannelCache()
+
+	doneCh := make(chan channelMonitorProbeSummary, 1)
+	errCh := make(chan error, 1)
+	go func() {
+		summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+		doneCh <- summary
+		errCh <- err
+	}()
+
+	// Fast monitor must complete while slow monitor is still blocked, proving concurrent execution.
+	select {
+	case <-slowStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("slow monitor probe did not start")
+	}
+	select {
+	case <-fastDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("fast monitor probe was blocked behind slow monitor")
+	}
+
+	releaseSlow <- struct{}{}
+
+	require.NoError(t, <-errCh)
+	summary := <-doneCh
+	assert.Equal(t, 2, summary.Probed)
+	assert.Equal(t, 0, summary.Failed)
+	assert.Equal(t, "/v1/messages", fastPath, "explicit anthropic probe_endpoint_type must hit /v1/messages")
+}
+
+func TestProbeChannelMonitorGroupTimeoutCountsAsFailureWhileParentCancelSkips(t *testing.T) {
+	monitorsJSON := `[{"id":"m-timeout","name":"Timeout","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+
+	unblock := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-unblock:
+		}
+	}))
+	t.Cleanup(func() {
+		close(unblock)
+		upstream.Close()
+	})
+
+	createMonitorTestChannel(t, db, 291, "default", 10, upstream.URL, "", 0)
+	model.InitChannelCache()
+
+	monitor := channelmonitor.Monitor{Id: "m-timeout", Name: "Timeout", Group: "default", Model: channelRetryTestModel, Enabled: true}
+
+	// Per-monitor timeout with an alive parent context must record a countable failure instead of leaving a blank slot.
+	probeCtx, cancel := context.WithTimeout(context.Background(), 120*time.Millisecond)
+	defer cancel()
+	timeoutOutcome := probeChannelMonitorGroupWithParent(probeCtx, context.Background(), monitor, 1)
+	assert.True(t, timeoutOutcome.probed)
+	assert.False(t, timeoutOutcome.success)
+	assert.False(t, timeoutOutcome.ignored)
+	assert.False(t, timeoutOutcome.skipped)
+
+	// Parent cancellation must still skip cleanly.
+	parentCtx, parentCancel := context.WithCancel(context.Background())
+	parentCancel()
+	cancelOutcome := probeChannelMonitorGroupWithParent(parentCtx, parentCtx, monitor, 1)
+	assert.True(t, cancelOutcome.skipped)
+}
+
+func TestGetGroupModelsProbeOnlyAndRejectsUnsupportedProbeModelsAndEnqueuesOnReset(t *testing.T) {
+	monitorsJSON := `[{"id":"m-probe-api","name":"API","group":"default","model":"channel-retry-model","enabled":true}]`
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+	require.NoError(t, db.AutoMigrate(&model.SystemTask{}))
+	prevOptionMap := common.OptionMap
+	common.OptionMap = map[string]string{}
+	t.Cleanup(func() {
+		common.OptionMap = prevOptionMap
+	})
+
+	priority := int64(10)
+	weight := uint(1)
+	autoBan := 0
+	baseURL := "http://127.0.0.1:1"
+	mixedCh := &model.Channel{
+		Id:       301,
+		Type:     constant.ChannelTypeOpenAI,
+		Key:      "sk-mixed",
+		Name:     "mixed-ch",
+		Status:   common.ChannelStatusEnabled,
+		Models:   "channel-retry-model,text-embedding-3-small,dall-e-3",
+		Group:    "default",
+		BaseURL:  &baseURL,
+		Priority: &priority,
+		Weight:   &weight,
+		AutoBan:  &autoBan,
+	}
+	require.NoError(t, db.Create(mixedCh).Error)
+	require.NoError(t, mixedCh.AddAbilities(db))
+
+	klingCh := &model.Channel{
+		Id:       302,
+		Type:     constant.ChannelTypeKling,
+		Key:      "sk-kling",
+		Name:     "kling-ch",
+		Status:   common.ChannelStatusEnabled,
+		Models:   "kling-v1",
+		Group:    "default",
+		BaseURL:  &baseURL,
+		Priority: &priority,
+		Weight:   &weight,
+		AutoBan:  &autoBan,
+	}
+	require.NoError(t, db.Create(klingCh).Error)
+	require.NoError(t, klingCh.AddAbilities(db))
+	model.InitChannelCache()
+
+	gin.SetMode(gin.TestMode)
+
+	// probe_only=true must return only streaming probe-compatible models.
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/group/models?group=default&probe_only=true", nil)
+	GetGroupModels(c)
+	require.Equal(t, http.StatusOK, rec.Code)
+	var modelsResp struct {
+		Success bool     `json:"success"`
+		Data    []string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &modelsResp))
+	require.True(t, modelsResp.Success)
+	assert.Equal(t, []string{"channel-retry-model"}, modelsResp.Data)
+
+	// Saving a monitor with an unsupported embedding or Kling-only model must be rejected.
+	for _, badModel := range []string{"text-embedding-3-small", "dall-e-3", "kling-v1"} {
+		badBody := fmt.Sprintf(`{"monitors":[{"name":"Bad","group":"default","model":"%s","enabled":true}]}`, badModel)
+		badRec := httptest.NewRecorder()
+		bc, _ := gin.CreateTestContext(badRec)
+		bc.Request = httptest.NewRequest(http.MethodPut, "/api/channel-monitoring/config", strings.NewReader(badBody))
+		bc.Request.Header.Set("Content-Type", "application/json")
+		bc.Set("id", 1)
+		UpdateChannelMonitoringConfig(bc)
+		require.Equal(t, http.StatusOK, badRec.Code)
+		assert.Contains(t, badRec.Body.String(), `"success":false`, "badModel=%s", badModel)
+		assert.Contains(t, badRec.Body.String(), "does not support streaming health probes", "badModel=%s", badModel)
+	}
+
+	// Resetting a monitor must enqueue an immediate channel_monitor_probe task.
+	resetRec := httptest.NewRecorder()
+	rc, _ := gin.CreateTestContext(resetRec)
+	rc.Request = httptest.NewRequest(http.MethodPost, "/api/channel-monitoring/m-probe-api/reset", nil)
+	rc.Params = gin.Params{{Key: "id", Value: "m-probe-api"}}
+	rc.Set("id", 1)
+	ResetChannelMonitor(rc)
+	require.Equal(t, http.StatusOK, resetRec.Code)
+	assert.Contains(t, resetRec.Body.String(), `"success":true`)
+
+	require.Eventually(t, func() bool {
+		task, err := model.GetActiveSystemTask(model.SystemTaskTypeChannelMonitorProbe)
+		return err == nil && task != nil
+	}, 2*time.Second, 20*time.Millisecond, "reset must enqueue an immediate probe task")
+}
+
+func TestRunChannelMonitorProbeTaskSucceedsWithoutModelRatioConfigured(t *testing.T) {
+	const unsetRatioModel = "custom-unset-ratio-model-probe"
+	monitorsJSON := fmt.Sprintf(`[{"id":"m-unset-ratio","name":"Custom","group":"default","model":%q,"enabled":true}]`, unsetRatioModel)
+	db := setupChannelMonitorProbeTestEnv(t, monitorsJSON, 0)
+
+	// Explicitly remove accept_unset_model_ratio_model from root so ModelPriceHelper would reject with 400 if invoked.
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", 1).Update("setting", `{}`).Error)
+
+	var hits int
+	var mu sync.Mutex
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hits++
+		mu.Unlock()
+		w.Header().Set("Content-Type", channelRetryContentTypeEvent)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, channelRetryChatSSE)
+	}))
+	t.Cleanup(upstream.Close)
+
+	priority := int64(10)
+	weight := uint(1)
+	autoBan := 0
+	ch := &model.Channel{
+		Id:       311,
+		Type:     constant.ChannelTypeOpenAI,
+		Key:      "sk-unset",
+		Name:     "unset-ratio-ch",
+		Status:   common.ChannelStatusEnabled,
+		Models:   unsetRatioModel,
+		Group:    "default",
+		BaseURL:  &upstream.URL,
+		Priority: &priority,
+		Weight:   &weight,
+		AutoBan:  &autoBan,
+	}
+	require.NoError(t, db.Create(ch).Error)
+	require.NoError(t, ch.AddAbilities(db))
+	model.InitChannelCache()
+
+	summary, err := runChannelMonitorProbeTask(context.Background(), nil)
+	require.NoError(t, err)
+	assert.Equal(t, 1, summary.Probed)
+	assert.Equal(t, 0, summary.Failed)
+	mu.Lock()
+	assert.Equal(t, 1, hits, "probe must not be aborted with 400 by ModelPriceHelper when skipConsumeLog is true")
+	mu.Unlock()
+
+	channelmonitor.InvalidateStatusCache()
+	status, err := channelmonitor.Status()
+	require.NoError(t, err)
+	require.Len(t, status.Monitors, 1)
+	assert.Equal(t, channelmonitor.MonitorStatusUp, status.Monitors[0].Status)
+	require.Len(t, status.Monitors[0].Beats, 1)
 }

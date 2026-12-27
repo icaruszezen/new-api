@@ -46,11 +46,13 @@ export async function getChannelMonitoringConfig(): Promise<ChannelMonitorsConfi
 }
 
 /**
- * Partial update: omitted fields are left untouched, so toggling the switch
+ * Partial update: omitted fields are left untouched, so toggling a switch
  * does not have to resend the whole monitor list.
  */
 export async function updateChannelMonitoringConfig(update: {
   enabled?: boolean
+  show_cache_rate?: boolean
+  cache_rate_exclude_uncached?: boolean
   monitors?: ChannelMonitor[]
 }) {
   const res = await api.put<ApiResponse<ChannelMonitorsConfig>>(
@@ -67,9 +69,23 @@ export async function resetChannelMonitor(id: string) {
   return res.data
 }
 
-export async function getGroupModels(group: string): Promise<string[]> {
+export async function resetChannelMonitorCacheRate(id: string) {
+  const res = await api.post<ApiResponse<null>>(
+    `/api/channel-monitoring/${encodeURIComponent(id)}/reset-cache-rate`
+  )
+  return res.data
+}
+
+export async function getGroupModels(
+  group: string,
+  options?: { probeOnly?: boolean }
+): Promise<string[]> {
+  const params: Record<string, string | boolean> = { group }
+  if (options?.probeOnly) {
+    params.probe_only = true
+  }
   const res = await api.get<ApiResponse<string[]>>('/api/group/models', {
-    params: { group },
+    params,
   })
   return res.data.data ?? []
 }

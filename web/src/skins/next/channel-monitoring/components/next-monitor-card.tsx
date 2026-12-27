@@ -16,11 +16,12 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Gauge, Timer } from 'lucide-react'
+import { Database, Timer } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { uptimeDisplayStyle } from '@/features/channel-monitoring/lib/monitor-colors'
 import type {
   MonitorStatus,
   MonitorView,
@@ -34,6 +35,12 @@ import { UniformBeatBar } from './uniform-beat-bar'
 export type NextMonitorCardProps = {
   monitor: MonitorView
   slots: number
+  /** Whether the global cache rate display switch is enabled. */
+  showCacheRate?: boolean
+  /** Server-aligned start timestamp (seconds) of the earliest 5m slot. */
+  windowStartTs?: number
+  /** Duration of each trend slot in seconds. */
+  windowSeconds?: number
   /** Seconds until the next poll; omitted when auto-refresh is paused. */
   countdown?: number
 }
@@ -51,23 +58,11 @@ function statusPillClass(status: MonitorStatus): string {
   }
 }
 
-function uptimeValueClass(uptime: number | null): string {
-  if (uptime === null || Number.isNaN(uptime)) {
-    return 'text-muted-foreground'
-  }
-  if (uptime >= 95) {
-    return 'text-emerald-600 dark:text-emerald-400'
-  }
-  if (uptime >= 85) {
-    return 'text-amber-600 dark:text-amber-400'
-  }
-  return 'text-red-600 dark:text-rose-400'
-}
-
 function CompactMetricTile(props: {
   icon: ReactNode
   label: string
-  value: number
+  displayValue: string | null
+  unit: string
 }) {
   return (
     <div
@@ -85,11 +80,11 @@ function CompactMetricTile(props: {
       </div>
       <div className='mt-1 flex items-baseline gap-0.5 tabular-nums'>
         <span className='text-foreground truncate text-[13.5px] leading-none font-semibold'>
-          {props.value > 0 ? props.value : '--'}
+          {props.displayValue ?? '--'}
         </span>
-        {props.value > 0 ? (
+        {props.displayValue !== null ? (
           <span className='text-muted-foreground shrink-0 text-[10.5px]'>
-            ms
+            {props.unit}
           </span>
         ) : null}
       </div>
@@ -111,6 +106,16 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
     down: t('Abnormal'),
     unknown: t('No data'),
   }
+
+  const ttftDisplay =
+    props.monitor.avg_ttft_ms > 0 ? String(props.monitor.avg_ttft_ms) : null
+  const cacheRateDisplay =
+    typeof props.monitor.cache_rate === 'number' &&
+    Number.isFinite(props.monitor.cache_rate)
+      ? props.monitor.cache_rate.toFixed(1)
+      : null
+
+  const uptimeStyle = uptimeDisplayStyle(props.monitor.uptime)
 
   return (
     <article
@@ -141,17 +146,11 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
             >
               {props.monitor.name}
             </h2>
-            <div className='text-muted-foreground mt-0.5 flex min-w-0 items-center gap-1 text-[11.5px] leading-tight'>
-              {vendorLabel ? (
-                <span className='shrink-0'>{vendorLabel}</span>
-              ) : null}
-              <span
-                title={props.monitor.model}
-                className='min-w-0 truncate font-mono text-[11px]'
-              >
-                {props.monitor.model}
-              </span>
-            </div>
+            {vendorLabel ? (
+              <div className='text-muted-foreground mt-0.5 truncate text-[11.5px] leading-tight'>
+                {vendorLabel}
+              </div>
+            ) : null}
           </div>
         </div>
 
@@ -178,8 +177,9 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
             data-slot='monitor-success-rate'
             className={cn(
               'mt-1 text-[23px] leading-none font-bold tracking-tight tabular-nums',
-              uptimeValueClass(props.monitor.uptime)
+              uptimeStyle.className
             )}
+            style={uptimeStyle.style}
           >
             {props.monitor.uptime === null
               ? '--'
@@ -187,18 +187,37 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
           </div>
         </div>
 
-        <div className='grid max-w-[196px] min-w-0 flex-1 grid-cols-2 gap-1.5'>
-          <CompactMetricTile
-            icon={<Timer className='size-3' />}
-            label={t('First token')}
-            value={props.monitor.avg_ttft_ms}
-          />
-          <CompactMetricTile
-            icon={<Gauge className='size-3' />}
-            label={t('Ping')}
-            value={props.monitor.ping_ms}
-          />
-        </div>
+        {props.showCacheRate ? (
+          <div
+            data-slot='monitor-secondary-metrics'
+            className='grid max-w-[196px] min-w-0 flex-1 grid-cols-2 gap-1.5'
+          >
+            <CompactMetricTile
+              icon={<Timer className='size-3' />}
+              label={t('First token')}
+              displayValue={ttftDisplay}
+              unit='ms'
+            />
+            <CompactMetricTile
+              icon={<Database className='size-3' />}
+              label={t('Cache rate')}
+              displayValue={cacheRateDisplay}
+              unit='%'
+            />
+          </div>
+        ) : (
+          <div
+            data-slot='monitor-secondary-metrics'
+            className='w-[100px] shrink-0'
+          >
+            <CompactMetricTile
+              icon={<Timer className='size-3' />}
+              label={t('First token')}
+              displayValue={ttftDisplay}
+              unit='ms'
+            />
+          </div>
+        )}
       </div>
 
       <div className='mt-3.5 space-y-1.5'>
@@ -211,7 +230,12 @@ export function NextMonitorCard(props: NextMonitorCardProps) {
           ) : null}
         </div>
         <TooltipProvider delay={80}>
-          <UniformBeatBar beats={props.monitor.beats} slots={props.slots} />
+          <UniformBeatBar
+            beats={props.monitor.beats}
+            slots={props.slots}
+            windowStartTs={props.windowStartTs}
+            windowSeconds={props.windowSeconds}
+          />
         </TooltipProvider>
       </div>
     </article>

@@ -562,8 +562,49 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	cacheStats := buildChannelMonitorCacheStats(ctx, relayInfo, originUsage, billingUsage, summary)
 	gopool.Go(func() {
 		perfmetrics.RecordRelaySample(relayInfo, true, int64(summary.CompletionTokens))
-		channelmonitor.RecordRelaySample(relayInfo, true)
+		channelmonitor.RecordRelaySample(relayInfo, true, cacheStats)
 	})
+}
+
+func buildChannelMonitorCacheStats(
+	ctx *gin.Context,
+	relayInfo *relaycommon.RelayInfo,
+	originUsage *dto.Usage,
+	billingUsage *dto.Usage,
+	summary textQuotaSummary,
+) *channelmonitor.CacheStats {
+	if originUsage == nil || relayInfo == nil || !relayInfo.IsStream || relayInfo.IsChannelTest {
+		return nil
+	}
+	if common.GetContextKeyBool(ctx, constant.ContextKeyLocalCountTokens) {
+		return nil
+	}
+	if originUsage.BillingUsage != nil && originUsage.BillingUsage.Estimated {
+		return nil
+	}
+
+	cacheRead := max(summary.CacheTokens, 0)
+	cacheWrite := max(cacheWriteTokensTotal(summary), 0)
+	cacheTotal := cacheRead + cacheWrite
+
+	legacyClaudeDerived := isLegacyClaudeDerivedOpenAIUsage(relayInfo, billingUsage)
+	var totalInput int
+	if summary.IsClaudeUsageSemantic || legacyClaudeDerived {
+		totalInput = max(summary.PromptTokens, 0) + cacheTotal
+	} else {
+		totalInput = max(summary.PromptTokens, cacheTotal)
+	}
+	if totalInput <= 0 {
+		return nil
+	}
+	if cacheTotal > totalInput {
+		cacheTotal = totalInput
+	}
+	return &channelmonitor.CacheStats{
+		InputTokens: int64(totalInput),
+		CacheTokens: int64(cacheTotal),
+	}
 }

@@ -22,7 +22,6 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test, vi } from 'vitest'
 
 import type { ChannelMonitor } from '../types'
-import { monitorPairKey } from '../constants'
 
 const apiMocks = vi.hoisted(() => ({
   getGroupModels: vi.fn(),
@@ -41,7 +40,8 @@ const { MonitorDialog } = await import('../components/monitor-dialog')
 
 function renderDialog(options: {
   editData?: ChannelMonitor
-  takenPairs?: string[]
+  takenGroups?: string[]
+  maxCacheRatePeriodHours?: number
   onSave?: (values: unknown) => void
 }) {
   const client = new QueryClient({
@@ -56,7 +56,8 @@ function renderDialog(options: {
         onOpenChange={vi.fn()}
         editData={options.editData}
         groups={['default', 'vip']}
-        takenPairs={options.takenPairs ?? []}
+        takenGroups={options.takenGroups ?? []}
+        maxCacheRatePeriodHours={options.maxCacheRatePeriodHours ?? 168}
         onSave={onSave}
       />
     </QueryClientProvider>
@@ -66,7 +67,7 @@ function renderDialog(options: {
 }
 
 describe('MonitorDialog', () => {
-  test('loads models scoped to the selected group', async () => {
+  test('loads probe models scoped to the selected group', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5', 'claude-4'])
 
     renderDialog({
@@ -81,7 +82,110 @@ describe('MonitorDialog', () => {
     })
 
     await waitFor(() => {
-      expect(apiMocks.getGroupModels).toHaveBeenCalledWith('vip')
+      expect(apiMocks.getGroupModels).toHaveBeenCalledWith('vip', {
+        probeOnly: true,
+      })
+    })
+  })
+
+  test('filters unsupported non-streaming models out of the probe model picker', async () => {
+    apiMocks.getGroupModels.mockResolvedValue([
+      'gpt-5',
+      'text-embedding-3-large',
+      'dall-e-3',
+      'jina-rerank-v2',
+    ])
+    const user = userEvent.setup()
+
+    renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await waitFor(() => {
+      expect(apiMocks.getGroupModels).toHaveBeenCalledWith('vip', {
+        probeOnly: true,
+      })
+    })
+    await user.click(screen.getByDisplayValue('gpt-5'))
+    expect(await screen.findByRole('option', { name: 'gpt-5' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'text-embedding-3-large' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'dall-e-3' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: 'jina-rerank-v2' })
+    ).not.toBeInTheDocument()
+  })
+
+  test('submits selected explicit probe endpoint override', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['claude-sonnet-4'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Claude',
+        group: 'vip',
+        model: 'claude-sonnet-4',
+        icon: 'Anthropic',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await user.click(
+      screen.getByDisplayValue('Auto (detect from model & channel)')
+    )
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'Anthropic Messages (/v1/messages)',
+      })
+    )
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: 'claude-sonnet-4',
+          probe_endpoint_type: 'anthropic',
+        })
+      )
+    })
+  })
+
+  test('allows saving an unchanged legacy monitor with an unsupported probe model', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm-legacy',
+        name: 'Legacy',
+        group: 'vip',
+        model: 'text-embedding-3-small',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Legacy',
+          model: 'text-embedding-3-small',
+        })
+      )
     })
   })
 
@@ -90,8 +194,6 @@ describe('MonitorDialog', () => {
 
     renderDialog({})
 
-    // A group-less request would return every model in the deployment, which is
-    // not routable for the monitor being created.
     await waitFor(() => {
       expect(apiMocks.getGroupModels).not.toHaveBeenCalled()
     })
@@ -100,7 +202,7 @@ describe('MonitorDialog', () => {
     ).toBeInTheDocument()
   })
 
-  test('blocks submission and reports the clash for an already monitored pair', async () => {
+  test('blocks submission and reports the clash when switching to an already monitored group', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -108,25 +210,132 @@ describe('MonitorDialog', () => {
       editData: {
         id: 'm1',
         name: 'Pro',
-        group: 'vip',
+        group: 'default',
         model: 'gpt-5',
         enabled: true,
         sort: 0,
       },
-      takenPairs: [monitorPairKey('vip', 'gpt-5')],
+      takenGroups: ['vip'],
     })
 
+    await user.click(screen.getByDisplayValue('default'))
+    await user.click(await screen.findByRole('option', { name: 'vip' }))
+    await user.click(screen.getByPlaceholderText('Search models...'))
+    await user.click(await screen.findByRole('option', { name: 'gpt-5' }))
     await user.click(screen.getByRole('button', { name: 'Update' }))
 
     await waitFor(() => {
       expect(
-        screen.getByText('This group and model pair is already monitored.')
+        screen.getByText('This group is already monitored.')
       ).toBeInTheDocument()
     })
     expect(onSave).not.toHaveBeenCalled()
   })
 
-  test('submits the edited monitor when the pair is free', async () => {
+  test('allows saving a legacy duplicate monitor when its group stays unchanged', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Legacy Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        enabled: true,
+        sort: 0,
+      },
+      takenGroups: ['vip'],
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Legacy Pro',
+          group: 'vip',
+        })
+      )
+    })
+  })
+
+  test('allows switching back from invalid custom period to all requests without hidden validation blocking submit', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        icon: 'OpenAI',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    await user.click(screen.getByDisplayValue('All requests (retained history)'))
+    await user.click(
+      await screen.findByRole('option', { name: 'Custom rolling period' })
+    )
+
+    const periodInput = screen.getByLabelText('Cache rate period (hours)')
+    await user.clear(periodInput)
+
+    await user.click(screen.getByDisplayValue('Custom rolling period'))
+    await user.click(
+      await screen.findByRole('option', {
+        name: 'All requests (retained history)',
+      })
+    )
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cache_rate_scope: 'all',
+          cache_rate_period_hours: 24,
+        })
+      )
+    })
+  })
+
+  test('accepts negative multi-decimal cache rate offsets without snapping empty input back to 0', async () => {
+    apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
+    const user = userEvent.setup()
+
+    const { onSave } = renderDialog({
+      editData: {
+        id: 'm1',
+        name: 'Pro',
+        group: 'vip',
+        model: 'gpt-5',
+        icon: 'OpenAI',
+        enabled: true,
+        sort: 0,
+      },
+    })
+
+    const offsetInput = screen.getByLabelText('Cache rate display offset (%)')
+    await user.clear(offsetInput)
+    expect(offsetInput).toHaveValue(null)
+    await user.type(offsetInput, '-2.25')
+
+    await user.click(screen.getByRole('button', { name: 'Update' }))
+
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cache_rate_offset: -2.25,
+        })
+      )
+    })
+  })
+
+  test('submits default cache rate config when edited monitor is saved', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -149,14 +358,18 @@ describe('MonitorDialog', () => {
         name: 'Pro',
         group: 'vip',
         model: 'gpt-5',
+        probe_endpoint_type: '',
         icon: 'OpenAI',
         enabled: true,
         uptime_scope: 'recent',
+        cache_rate_scope: 'all',
+        cache_rate_period_hours: 24,
+        cache_rate_offset: 0,
       })
     })
   })
 
-  test('submits the chosen success rate window for the monitor', async () => {
+  test('submits custom rolling cache rate period and percentage offset', async () => {
     apiMocks.getGroupModels.mockResolvedValue(['gpt-5'])
     const user = userEvent.setup()
 
@@ -170,18 +383,21 @@ describe('MonitorDialog', () => {
         enabled: true,
         sort: 0,
         uptime_scope: 'recent',
+        cache_rate_scope: 'all',
       },
     })
 
-    await user.click(screen.getByDisplayValue('Recent windows'))
+    await user.click(screen.getByDisplayValue('All requests (retained history)'))
     await user.click(
-      await screen.findByRole('option', { name: 'All historical samples' })
+      await screen.findByRole('option', { name: 'Custom rolling period' })
     )
-    expect(
-      screen.getByText(
-        'Recent windows count every scored request in those trend slots. All historical samples use the retained hourly totals.'
-      )
-    ).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '6h' }))
+
+    const offsetInput = screen.getByLabelText('Cache rate display offset (%)')
+    await user.clear(offsetInput)
+    await user.type(offsetInput, '2.5')
+
     await user.click(screen.getByRole('button', { name: 'Update' }))
 
     await waitFor(() => {
@@ -189,9 +405,13 @@ describe('MonitorDialog', () => {
         name: 'Pro',
         group: 'vip',
         model: 'gpt-5',
+        probe_endpoint_type: '',
         icon: 'OpenAI',
         enabled: true,
-        uptime_scope: 'all',
+        uptime_scope: 'recent',
+        cache_rate_scope: 'period',
+        cache_rate_period_hours: 6,
+        cache_rate_offset: 2.5,
       })
     })
   })

@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import {
   ArrowDown,
   ArrowUp,
+  DatabaseBackup,
   Pencil,
   Plus,
   RotateCcw,
@@ -44,10 +45,15 @@ import {
   type MonitorFormValues,
 } from './components/monitor-dialog'
 import {
+  CACHE_RATE_SCOPE_PERIOD,
+  DEFAULT_MAX_CACHE_RATE_PERIOD_HOURS,
   MAX_MONITORS,
   UPTIME_SCOPE_ALL,
-  monitorPairKey,
+  formatCacheRateOffset,
+  normalizeCacheRatePeriodHours,
+  normalizeCacheRateScope,
   normalizeUptimeScope,
+  probeEndpointBadgeLabel,
 } from './constants'
 import { useResetMonitor } from './hooks/use-reset-monitor'
 import { useSaveMonitors } from './hooks/use-save-monitors'
@@ -57,13 +63,33 @@ function MonitorRow(props: {
   monitor: AdminMonitor
   isFirst: boolean
   isLast: boolean
+  maxCacheRatePeriodHours: number
   onEdit: () => void
   onRemove: () => void
   onMove: (direction: -1 | 1) => void
   onReset?: () => void
+  onResetCacheRate?: () => void
   disabled?: boolean
 }) {
   const { t } = useTranslation()
+  const uptimeScopeLabel =
+    normalizeUptimeScope(props.monitor.uptime_scope) === UPTIME_SCOPE_ALL
+      ? t('All historical samples')
+      : t('Last 4 hours')
+  const cacheScope = normalizeCacheRateScope(props.monitor.cache_rate_scope)
+  const cacheRateLabel =
+    cacheScope === CACHE_RATE_SCOPE_PERIOD
+      ? t('Cache rate: last {{hours}}h', {
+          hours: normalizeCacheRatePeriodHours(
+            props.monitor.cache_rate_period_hours,
+            props.maxCacheRatePeriodHours
+          ),
+        })
+      : t('Cache rate: all requests')
+  const offsetText = formatCacheRateOffset(props.monitor.cache_rate_offset)
+  const probeEndpointLabel = probeEndpointBadgeLabel(
+    props.monitor.probe_endpoint_type
+  )
 
   return (
     <li className='border-border/60 bg-card flex flex-wrap items-center gap-3 rounded-lg border px-3 py-2.5'>
@@ -72,19 +98,27 @@ function MonitorRow(props: {
       </span>
 
       <div className='min-w-0 flex-1'>
-        <div className='flex items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2'>
           <span className='truncate text-sm font-medium'>
             {props.monitor.name}
           </span>
           {!props.monitor.enabled && (
             <Badge variant='secondary'>{t('Disabled')}</Badge>
           )}
+          {probeEndpointLabel ? (
+            <Badge variant='outline' className='font-mono text-[11px]'>
+              {probeEndpointLabel}
+            </Badge>
+          ) : null}
+          {offsetText ? (
+            <Badge variant='outline' className='font-mono text-[11px]'>
+              {t('Cache offset {{offset}}', { offset: offsetText })}
+            </Badge>
+          ) : null}
         </div>
         <div className='text-muted-foreground truncate text-xs'>
-          {props.monitor.group} · {props.monitor.model} ·{' '}
-          {normalizeUptimeScope(props.monitor.uptime_scope) === UPTIME_SCOPE_ALL
-            ? t('All historical samples')
-            : t('Recent windows')}
+          {props.monitor.group} · {t('Probe model')}: {props.monitor.model} ·{' '}
+          {uptimeScopeLabel} · {cacheRateLabel}
         </div>
       </div>
 
@@ -109,12 +143,26 @@ function MonitorRow(props: {
         >
           <ArrowDown className='size-4' />
         </Button>
+        {props.onResetCacheRate && (
+          <Button
+            type='button'
+            variant='ghost'
+            size='icon'
+            aria-label={t('Reset cache rate')}
+            title={t('Reset cache rate')}
+            disabled={props.disabled}
+            onClick={props.onResetCacheRate}
+          >
+            <DatabaseBackup className='size-4' />
+          </Button>
+        )}
         {props.onReset && (
           <Button
             type='button'
             variant='ghost'
             size='icon'
             aria-label={t('Reset history')}
+            title={t('Reset history')}
             disabled={props.disabled}
             onClick={props.onReset}
           >
@@ -157,25 +205,61 @@ export function ChannelMonitoringSettings() {
     queryKey: ['groups'],
     queryFn: getGroups,
   })
-  const { saveMonitors, setEnabled, isSaving } = useSaveMonitors()
-  const { resetMonitor, isResetting } = useResetMonitor()
+  const {
+    saveMonitors,
+    setEnabled,
+    setShowCacheRate,
+    setCacheRateExcludeUncached,
+    isSaving,
+  } = useSaveMonitors()
+  const {
+    resetMonitor,
+    isResetting,
+    resetMonitorCacheRate,
+    isResettingCacheRate,
+  } = useResetMonitor()
 
   const [monitors, setMonitors] = useState<AdminMonitor[]>([])
   const [enabled, setEnabledState] = useState(false)
+  const [showCacheRate, setShowCacheRateState] = useState(false)
+  const [excludeUncached, setExcludeUncachedState] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editIndex, setEditIndex] = useState<number | null>(null)
   const [resetTarget, setResetTarget] = useState<AdminMonitor | null>(null)
+  const [resetCacheTarget, setResetCacheTarget] = useState<AdminMonitor | null>(
+    null
+  )
+
+  const maxCacheRatePeriodHours =
+    configQuery.data?.max_cache_rate_period_hours ??
+    DEFAULT_MAX_CACHE_RATE_PERIOD_HOURS
 
   useEffect(() => {
     if (!configQuery.data) return
     setMonitors(configQuery.data.monitors)
     setEnabledState(configQuery.data.enabled)
+    setShowCacheRateState(Boolean(configQuery.data.show_cache_rate))
+    setExcludeUncachedState(
+      Boolean(configQuery.data.cache_rate_exclude_uncached)
+    )
   }, [configQuery.data])
 
   const handleToggleEnabled = async (checked: boolean) => {
     setEnabledState(checked)
     const ok = await setEnabled(checked)
     if (!ok) setEnabledState(!checked)
+  }
+
+  const handleToggleShowCacheRate = async (checked: boolean) => {
+    setShowCacheRateState(checked)
+    const ok = await setShowCacheRate(checked)
+    if (!ok) setShowCacheRateState(!checked)
+  }
+
+  const handleToggleExcludeUncached = async (checked: boolean) => {
+    setExcludeUncachedState(checked)
+    const ok = await setCacheRateExcludeUncached(checked)
+    if (!ok) setExcludeUncachedState(!checked)
   }
 
   const persistInFlight = useRef(false)
@@ -196,14 +280,26 @@ export function ChannelMonitoringSettings() {
   }
 
   const handleSave = (values: MonitorFormValues) => {
+    const previous = editIndex === null ? undefined : monitors[editIndex]
+    // Switching a monitor to another group starts a fresh monitor identity so
+    // the previous group's history is not attached to the new group.
+    const nextId =
+      previous && previous.group === values.group ? previous.id : ''
     const base: AdminMonitor = {
-      id: editIndex === null ? '' : monitors[editIndex].id,
+      id: nextId,
       name: values.name,
       group: values.group,
       model: values.model,
+      probe_endpoint_type: values.probe_endpoint_type,
       icon: values.icon,
       enabled: values.enabled,
       uptime_scope: values.uptime_scope,
+      cache_rate_scope: values.cache_rate_scope,
+      cache_rate_period_hours:
+        values.cache_rate_scope === CACHE_RATE_SCOPE_PERIOD
+          ? values.cache_rate_period_hours
+          : 0,
+      cache_rate_offset: values.cache_rate_offset,
       sort: editIndex === null ? monitors.length : monitors[editIndex].sort,
       resolved_icon: values.icon,
     }
@@ -237,10 +333,10 @@ export function ChannelMonitoringSettings() {
     setDialogOpen(true)
   }
 
-  // Editing a row must not clash with itself, so its own pair is excluded.
-  const takenPairs = monitors
+  // Editing a row must not clash with itself, so its own group is excluded.
+  const takenGroups = monitors
     .filter((_, index) => index !== editIndex)
-    .map((monitor) => monitorPairKey(monitor.group, monitor.model))
+    .map((monitor) => monitor.group)
 
   const renderMonitorList = () => {
     if (configQuery.isLoading) {
@@ -278,10 +374,11 @@ export function ChannelMonitoringSettings() {
       <ul className='space-y-2'>
         {monitors.map((monitor, index) => (
           <MonitorRow
-            key={monitor.id || monitorPairKey(monitor.group, monitor.model)}
+            key={monitor.id || monitor.group}
             monitor={monitor}
             isFirst={index === 0}
             isLast={index === monitors.length - 1}
+            maxCacheRatePeriodHours={maxCacheRatePeriodHours}
             onEdit={() => {
               setEditIndex(index)
               setDialogOpen(true)
@@ -291,6 +388,9 @@ export function ChannelMonitoringSettings() {
             }
             onMove={(direction) => handleMove(index, direction)}
             onReset={monitor.id ? () => setResetTarget(monitor) : undefined}
+            onResetCacheRate={
+              monitor.id ? () => setResetCacheTarget(monitor) : undefined
+            }
             disabled={isSaving}
           />
         ))}
@@ -311,23 +411,70 @@ export function ChannelMonitoringSettings() {
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='mx-auto max-w-3xl space-y-6'>
-          <div className='border-border/60 flex flex-wrap items-center justify-between gap-4 rounded-lg border px-4 py-3'>
-            <div className='space-y-1'>
-              <div className='text-sm font-medium'>
-                {t('Enable public status page')}
+          <div className='space-y-2.5'>
+            <div className='border-border/60 flex items-center justify-between gap-4 rounded-lg border px-4 py-3'>
+              <div className='min-w-0 flex-1 space-y-1'>
+                <div className='text-sm font-medium'>
+                  {t('Enable public status page')}
+                </div>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Publishes /channel-monitoring and starts collecting samples from streaming requests.'
+                  )}
+                </p>
               </div>
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Publishes /channel-monitoring and starts collecting samples from streaming requests.'
-                )}
-              </p>
+              <Switch
+                className='shrink-0'
+                checked={enabled}
+                onCheckedChange={(checked) => void handleToggleEnabled(checked)}
+                disabled={isSaving || configQuery.isLoading}
+                aria-label={t('Enable public status page')}
+              />
             </div>
-            <Switch
-              checked={enabled}
-              onCheckedChange={(checked) => void handleToggleEnabled(checked)}
-              disabled={isSaving || configQuery.isLoading}
-              aria-label={t('Enable public status page')}
-            />
+
+            <div className='border-border/60 flex items-center justify-between gap-4 rounded-lg border px-4 py-3'>
+              <div className='min-w-0 flex-1 space-y-1'>
+                <div className='text-sm font-medium'>
+                  {t('Show cache rate')}
+                </div>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    "Displays each monitored group's streaming cache rate — (cache read + cache write) / total input tokens — beside first-token latency on the public status page. When disabled, cards only show first-token latency."
+                  )}
+                </p>
+              </div>
+              <Switch
+                className='shrink-0'
+                checked={showCacheRate}
+                onCheckedChange={(checked) =>
+                  void handleToggleShowCacheRate(checked)
+                }
+                disabled={isSaving || configQuery.isLoading}
+                aria-label={t('Show cache rate')}
+              />
+            </div>
+
+            <div className='border-border/60 flex items-center justify-between gap-4 rounded-lg border px-4 py-3'>
+              <div className='min-w-0 flex-1 space-y-1'>
+                <div className='text-sm font-medium'>
+                  {t('Only count cached requests')}
+                </div>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Automatically excludes streaming requests with zero cache read and write tokens when calculating cache rates. Takes effect immediately.'
+                  )}
+                </p>
+              </div>
+              <Switch
+                className='shrink-0'
+                checked={excludeUncached}
+                onCheckedChange={(checked) =>
+                  void handleToggleExcludeUncached(checked)
+                }
+                disabled={isSaving || configQuery.isLoading}
+                aria-label={t('Only count cached requests')}
+              />
+            </div>
           </div>
 
           <section className='space-y-3'>
@@ -335,7 +482,7 @@ export function ChannelMonitoringSettings() {
               <h3 className='text-sm font-medium'>{t('Monitors')}</h3>
               <p className='text-muted-foreground text-xs'>
                 {t(
-                  'Each monitor watches one model inside one group and renders as one card. Endpoint ping measures the network latency to the upstream the group resolves to, or to its proxy when one is configured.'
+                  'Each monitor watches all streaming requests in one group and renders as one card with a 4-hour (48 × 5 min) trend bar. New monitors automatically backfill the last 24 hours of streaming logs.'
                 )}
               </p>
             </div>
@@ -352,8 +499,32 @@ export function ChannelMonitoringSettings() {
           }}
           editData={editIndex === null ? undefined : monitors[editIndex]}
           groups={groupsQuery.data?.data ?? []}
-          takenPairs={takenPairs}
+          takenGroups={takenGroups}
+          maxCacheRatePeriodHours={maxCacheRatePeriodHours}
           onSave={handleSave}
+        />
+
+        <ConfirmDialog
+          open={resetCacheTarget !== null}
+          onOpenChange={(open) => {
+            if (!open) setResetCacheTarget(null)
+          }}
+          title={t('Reset cache rate')}
+          desc={t(
+            'This will clear recorded cache rate history for {{name}} and restart sampling from now. Availability stats, first-token latency, and trend bars will be kept.',
+            { name: resetCacheTarget?.name ?? '' }
+          )}
+          confirmText={t('Reset cache rate')}
+          destructive
+          isLoading={isResettingCacheRate}
+          handleConfirm={() => {
+            if (!resetCacheTarget?.id) return
+            void (async () => {
+              if (await resetMonitorCacheRate(resetCacheTarget.id)) {
+                setResetCacheTarget(null)
+              }
+            })()
+          }}
         />
 
         <ConfirmDialog
@@ -363,7 +534,7 @@ export function ChannelMonitoringSettings() {
           }}
           title={t('Reset history')}
           desc={t(
-            'This will delete all recorded samples, uptime stats, and ping data for {{name}}. Monitoring will start over.',
+            'This will delete all recorded samples, uptime stats, and cache rate history for {{name}}. Monitoring will start over.',
             { name: resetTarget?.name ?? '' }
           )}
           confirmText={t('Reset history')}

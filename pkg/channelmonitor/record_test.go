@@ -95,10 +95,14 @@ func TestHasActivitySinceSeesUnflushedHotBeats(t *testing.T) {
 	assert.False(t, HasActivitySince("m1", 0))
 
 	beat := &hotBeat{}
-	beat.offer(Sample{MonitorId: "m1", Status: model.ChannelMonitorStatusUp, TtftMs: 100, HasTtft: true})
-	hotBeats.Store(beatKey{monitorId: "m1", bucketTs: 100}, beat)
+	beat.offer(Sample{MonitorId: "m1", Status: model.ChannelMonitorStatusUp, TtftMs: 100, HasTtft: true, Timestamp: 1_500})
+	hotBeats.Store(beatKey{monitorId: "m1", bucketTs: 1_200}, beat)
 
 	assert.True(t, HasActivitySince("m1", 1_000))
+	assert.False(t, HasActivitySince("m1", 2_000))
+	assert.True(t, HasActivityInBucket("m1", 1_200))
+	assert.False(t, HasActivityInBucket("m1", 1_500))
+	assert.Equal(t, int64(1_500), LatestHotSampleTs("m1"))
 	assert.False(t, HasActivitySince("m2", 0))
 }
 
@@ -199,10 +203,54 @@ func TestRecordRelaySampleSkipsIgnoredUserErrors(t *testing.T) {
 				OriginModelName: "gpt-5",
 				LastError:       testCase.err,
 			}
-			RecordRelaySample(info, false)
+			RecordRelaySample(info, false, nil)
 			assert.Equal(t, 0, countFilledHotBeats("m1"))
 		})
 	}
+}
+
+func TestRecordRelaySampleRecordsAllModelsInGroupAndDualCacheTracks(t *testing.T) {
+	t.Cleanup(clearHotBeats)
+	t.Cleanup(resetMonitorRegistry)
+	clearHotBeats()
+	resetMonitorRegistry()
+	enableMonitoredRelay(t)
+
+	// Different model than configured probe model ("gpt-5") must still be recorded for group "default".
+	cachedReq := &relaycommon.RelayInfo{
+		IsStream:        true,
+		UsingGroup:      "default",
+		OriginModelName: "claude-sonnet-4",
+	}
+	RecordRelaySample(cachedReq, true, &CacheStats{InputTokens: 1000, CacheTokens: 800})
+
+	uncachedReq := &relaycommon.RelayInfo{
+		IsStream:        true,
+		UsingGroup:      "default",
+		OriginModelName: "gemini-2.5-pro",
+	}
+	RecordRelaySample(uncachedReq, true, &CacheStats{InputTokens: 1000, CacheTokens: 0})
+
+	// Non-streaming requests must be ignored for both availability and cache rate.
+	nonStreamReq := &relaycommon.RelayInfo{
+		IsStream:        false,
+		UsingGroup:      "default",
+		OriginModelName: "gpt-5",
+	}
+	RecordRelaySample(nonStreamReq, true, &CacheStats{InputTokens: 5000, CacheTokens: 5000})
+
+	// Synthetic probe records availability only, never cache tokens.
+	RecordProbeResult("m1", true, 120, 1)
+
+	hot := collectHotBeats(time.Now().Unix(), 300)
+	require.Len(t, hot["m1"], 1)
+	view := hot["m1"][0]
+	assert.Equal(t, int64(3), view.RequestTotal)
+	assert.Equal(t, int64(3), view.RequestUp)
+	assert.Equal(t, int64(2000), view.CacheInputTokens)
+	assert.Equal(t, int64(800), view.CacheHitTokens)
+	assert.Equal(t, int64(1000), view.CachedOnlyInputTokens)
+	assert.Equal(t, int64(800), view.CachedOnlyHitTokens)
 }
 
 func TestRecordRelaySampleRecordsUpstreamFailures(t *testing.T) {
@@ -215,14 +263,14 @@ func TestRecordRelaySampleRecordsUpstreamFailures(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		IsStream:        true,
 		UsingGroup:      "default",
-		OriginModelName: "gpt-5",
+		OriginModelName: "any-other-model",
 		LastError: types.NewErrorWithStatusCode(
 			errors.New("bad gateway"),
 			types.ErrorCodeBadResponseStatusCode,
 			http.StatusBadGateway,
 		),
 	}
-	RecordRelaySample(info, false)
+	RecordRelaySample(info, false, nil)
 	assert.Equal(t, 1, countFilledHotBeats("m1"))
 }
 
@@ -247,8 +295,8 @@ func TestRecordRelaySampleMixedAttemptFailures(t *testing.T) {
 		info.RecordMonitorGroupFailure("default", 11, true)
 		info.RecordMonitorGroupFailure("default", 12, false)
 
-		RecordRelaySample(info, false)
-		beats := collectHotBeats(20)["m1"]
+		RecordRelaySample(info, false, nil)
+		beats := collectHotBeats(time.Now().Unix(), 300)["m1"]
 		require.Len(t, beats, 1)
 		assert.Equal(t, model.ChannelMonitorStatusDown, beats[0].Status)
 		assert.Equal(t, int64(1), beats[0].RequestDown)
@@ -269,7 +317,7 @@ func TestRecordRelaySampleMixedAttemptFailures(t *testing.T) {
 		info.RecordMonitorGroupFailure("default", 11, false)
 		info.RecordMonitorGroupFailure("default", 12, false)
 
-		RecordRelaySample(info, false)
+		RecordRelaySample(info, false, nil)
 		assert.Equal(t, 0, countFilledHotBeats("m1"))
 	})
 }
@@ -301,7 +349,7 @@ func TestRecordRelaySampleAutoCrossGroupSpillover(t *testing.T) {
 		info := &relaycommon.RelayInfo{
 			IsStream:          true,
 			UsingGroup:        "default",
-			OriginModelName:   "gpt-5",
+			OriginModelName:   "claude-sonnet-4",
 			StartTime:         now.Add(-5 * time.Second),
 			FirstResponseTime: now.Add(-6 * time.Second),
 			ChannelMeta:       &relaycommon.ChannelMeta{ChannelId: 22},
@@ -311,11 +359,11 @@ func TestRecordRelaySampleAutoCrossGroupSpillover(t *testing.T) {
 		info.SetFirstResponseTime()
 		info.RecordMonitorGroupSuccess("default", 22)
 
-		RecordRelaySample(info, true)
+		RecordRelaySample(info, true, &CacheStats{InputTokens: 500, CacheTokens: 400})
 		// Calling RecordRelaySample a second time on the same RelayInfo must be a no-op.
-		RecordRelaySample(info, true)
+		RecordRelaySample(info, true, &CacheStats{InputTokens: 500, CacheTokens: 400})
 
-		hot := collectHotBeats(20)
+		hot := collectHotBeats(time.Now().Unix(), 300)
 		vipBeats := hot["m-vip"]
 		require.Len(t, vipBeats, 1)
 		assert.Equal(t, model.ChannelMonitorStatusDown, vipBeats[0].Status)
@@ -325,6 +373,8 @@ func TestRecordRelaySampleAutoCrossGroupSpillover(t *testing.T) {
 		require.Len(t, defaultBeats, 1)
 		assert.Equal(t, model.ChannelMonitorStatusUp, defaultBeats[0].Status)
 		assert.Equal(t, int64(1), defaultBeats[0].RequestUp)
+		assert.Equal(t, int64(500), defaultBeats[0].CacheInputTokens)
+		assert.Equal(t, int64(400), defaultBeats[0].CacheHitTokens)
 		assert.GreaterOrEqual(t, defaultBeats[0].TtftMs, 100)
 		assert.Less(t, defaultBeats[0].TtftMs, 1500)
 	})
@@ -350,9 +400,9 @@ func TestRecordRelaySampleAutoCrossGroupSpillover(t *testing.T) {
 		info.SetFirstResponseTime()
 		info.RecordMonitorGroupSuccess("default", 22)
 
-		RecordRelaySample(info, true)
+		RecordRelaySample(info, true, nil)
 
-		hot := collectHotBeats(20)
+		hot := collectHotBeats(time.Now().Unix(), 300)
 		assert.Empty(t, hot["m-vip"])
 		require.Len(t, hot["m-default"], 1)
 		assert.Equal(t, model.ChannelMonitorStatusUp, hot["m-default"][0].Status)
@@ -372,10 +422,30 @@ func enableMonitoredRelay(t *testing.T) {
 }
 
 func TestBucketStartAlignsToSampleWindow(t *testing.T) {
-	assert.Equal(t, int64(1_700_000_000), bucketStart(1_700_000_007, 20))
-	assert.Equal(t, int64(1_700_000_000), bucketStart(1_700_000_019, 20))
-	assert.Equal(t, int64(1_700_000_020), bucketStart(1_700_000_020, 20))
+	assert.Equal(t, int64(1_700_000_100), bucketStart(1_700_000_107, 300))
+	assert.Equal(t, int64(1_700_000_100), bucketStart(1_700_000_399, 300))
+	assert.Equal(t, int64(1_700_000_400), bucketStart(1_700_000_400, 300))
 	// A misconfigured window must not divide by zero or collapse every sample
 	// into a single bucket.
-	assert.Equal(t, int64(1_700_000_000), bucketStart(1_700_000_007, 0))
+	assert.Equal(t, int64(1_700_000_100), bucketStart(1_700_000_107, 0))
+}
+
+func TestRecordProbeResultAtAttributesToTargetBucket(t *testing.T) {
+	t.Cleanup(clearHotBeats)
+	t.Cleanup(resetMonitorRegistry)
+	clearHotBeats()
+	resetMonitorRegistry()
+	enableMonitoredRelay(t)
+
+	now := time.Now().Unix()
+	currentBucket := bucketStart(now, 300)
+	prevBucket := currentBucket - 300
+
+	RecordProbeResultAt("m1", true, 240, 12, prevBucket+295)
+
+	hot := collectHotBeats(now, 300)["m1"]
+	require.Len(t, hot, 1)
+	assert.Equal(t, prevBucket, hot[0].Ts, "probe must land in the bucket where it was initiated")
+	assert.Equal(t, model.ChannelMonitorStatusUp, hot[0].Status)
+	assert.Equal(t, int64(1), hot[0].RequestUp)
 }

@@ -22,6 +22,10 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
+import {
+  DEFAULT_BEAT_SLOTS,
+  DEFAULT_SAMPLE_WINDOW_SECONDS,
+} from './constants'
 import { MonitorCard } from './components/monitor-card'
 import { MonitorCardSkeleton } from './components/monitor-card-skeleton'
 import {
@@ -30,7 +34,6 @@ import {
 } from './hooks/use-monitoring-status'
 
 const SKELETON_KEYS = ['a', 'b', 'c', 'd']
-const DEFAULT_BEAT_SLOTS = 60
 
 function PageShell(props: { children: ReactNode; countdown?: number }) {
   const { t } = useTranslation()
@@ -119,6 +122,11 @@ export function ChannelMonitoring() {
             key={monitor.id}
             monitor={monitor}
             slots={data.beat_limit || DEFAULT_BEAT_SLOTS}
+            showCacheRate={data.show_cache_rate}
+            windowStartTs={data.window_start_ts}
+            windowSeconds={
+              data.sample_window_seconds || DEFAULT_SAMPLE_WINDOW_SECONDS
+            }
             countdown={countdown}
           />
         ))}

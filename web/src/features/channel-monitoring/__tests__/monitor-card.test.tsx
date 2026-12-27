@@ -35,40 +35,61 @@ function monitor(overrides: Partial<MonitorView> = {}): MonitorView {
   return {
     id: 'm1',
     name: 'ChatGPT-Pro',
-    model: 'gpt-5-sol',
     icon: 'OpenAI',
     status: 'up',
     avg_ttft_ms: 3201,
-    ping_ms: 23,
     uptime: 91.1543,
-    beats: [{ ts: 1_700_000_000, status: BEAT_STATUS_UP, ttft_ms: 3201 }],
+    cache_rate: 83.5,
+    beats: [{ ts: 1_700_000_100, status: BEAT_STATUS_UP, success_rate: 100 }],
     ...overrides,
   }
 }
 
 function renderCard(
   overrides: Partial<MonitorView> = {},
-  extras: { slots?: number; countdown?: number } = {}
+  extras: {
+    slots?: number
+    showCacheRate?: boolean
+    countdown?: number
+  } = {}
 ) {
   return render(
     <MonitorCard
       monitor={monitor(overrides)}
-      slots={extras.slots ?? 60}
+      slots={extras.slots ?? 12}
+      showCacheRate={extras.showCacheRate}
       countdown={extras.countdown}
     />
   )
 }
 
 describe('MonitorCard', () => {
-  test('shows the display name, model and both latency metrics', () => {
-    renderCard()
+  test('shows only first-token latency in a single-column row when cache rate display is disabled', () => {
+    renderCard({}, { showCacheRate: false })
 
     expect(screen.getByText('ChatGPT-Pro')).toBeInTheDocument()
-    expect(screen.getByText('gpt-5-sol')).toBeInTheDocument()
     expect(screen.getByText('First token')).toBeInTheDocument()
     expect(screen.getByText('3201')).toBeInTheDocument()
-    expect(screen.getByText('Endpoint ping')).toBeInTheDocument()
-    expect(screen.getByText('23')).toBeInTheDocument()
+    expect(screen.queryByText('Endpoint ping')).not.toBeInTheDocument()
+    expect(screen.queryByText('Cache rate')).not.toBeInTheDocument()
+
+    const metricRow = screen.getByText('First token').closest('.grid')
+    expect(metricRow).toHaveClass('grid-cols-1')
+    expect(metricRow?.childElementCount).toBe(1)
+  })
+
+  test('shows first token and cache rate side by side when cache rate display is enabled', () => {
+    renderCard({ cache_rate: 83.46 }, { showCacheRate: true })
+
+    expect(screen.getByText('First token')).toBeInTheDocument()
+    expect(screen.getByText('Cache rate')).toBeInTheDocument()
+    expect(screen.getByText('83.5')).toBeInTheDocument()
+    expect(screen.getByText('%')).toBeInTheDocument()
+    expect(screen.queryByText('Endpoint ping')).not.toBeInTheDocument()
+
+    const metricRow = screen.getByText('First token').closest('.grid')
+    expect(metricRow).toHaveClass('grid-cols-2')
+    expect(metricRow?.childElementCount).toBe(2)
   })
 
   test('renders uptime with two decimals so small regressions stay visible', () => {
@@ -77,36 +98,30 @@ describe('MonitorCard', () => {
     expect(screen.getByText('91.15%')).toBeInTheDocument()
   })
 
-  test('paints the success rate with the continuous HSL arc', () => {
+  test('paints the success rate with emerald >=98%, continuous HSL in (0%,98%), and red at 0%', () => {
     const { rerender } = renderCard({ uptime: 0 })
-    expect(screen.getByText('0.00%')).toHaveStyle({ color: 'hsl(0 72% 42%)' })
+    expect(screen.getByText('0.00%')).toHaveClass('text-red-600')
 
-    rerender(
-      <MonitorCard monitor={monitor({ uptime: 50 })} slots={60} />
-    )
-    expect(screen.getByText('50.00%')).toHaveStyle({ color: 'hsl(60 72% 42%)' })
+    rerender(<MonitorCard monitor={monitor({ uptime: 49 })} slots={12} />)
+    expect(screen.getByText('49.00%')).toHaveStyle({ '--uptime-hue': '55' })
 
-    rerender(
-      <MonitorCard monitor={monitor({ uptime: 100 })} slots={60} />
-    )
-    expect(screen.getByText('100.00%')).toHaveStyle({
-      color: 'hsl(120 72% 42%)',
-    })
+    rerender(<MonitorCard monitor={monitor({ uptime: 97.9 })} slots={12} />)
+    expect(screen.getByText('97.90%')).toHaveStyle({ '--uptime-hue': '89.9' })
 
-    rerender(
-      <MonitorCard monitor={monitor({ uptime: null })} slots={60} />
-    )
+    rerender(<MonitorCard monitor={monitor({ uptime: 98 })} slots={12} />)
+    expect(screen.getByText('98.00%')).toHaveClass('text-emerald-600')
+
+    rerender(<MonitorCard monitor={monitor({ uptime: null })} slots={12} />)
     const fallback = screen.getByText('Success rate').parentElement
       ?.lastElementChild
-    expect(fallback).toHaveStyle({ color: 'rgb(156, 163, 175)' })
+    expect(fallback).toHaveClass('text-muted-foreground')
   })
 
   test('labels success rate separately and puts the trend caption on the beat bar', () => {
-    renderCard({}, { slots: 30 })
+    renderCard({}, { slots: 12 })
 
     expect(screen.getByText('Success rate')).toBeInTheDocument()
     expect(screen.getByText('Availability trend')).toBeInTheDocument()
-    expect(screen.queryByText(/last 30 records|7 days/)).not.toBeInTheDocument()
   })
 
   test('shows the refresh countdown next to the trend caption when provided', () => {
@@ -117,17 +132,13 @@ describe('MonitorCard', () => {
     expect(countdown.parentElement).toBe(caption.parentElement)
   })
 
-  test('keeps the avatar circular and the name truncating beside a two-column metric row', () => {
+  test('keeps the avatar circular and the name truncating', () => {
     renderCard()
 
     const avatarIcon = screen.getAllByTestId('monitor-icon-OpenAI')[0]
     expect(avatarIcon.parentElement).toHaveClass('size-10')
     expect(avatarIcon.parentElement).toHaveClass('rounded-full')
     expect(screen.getByText('ChatGPT-Pro')).toHaveClass('truncate')
-
-    const metricRow = screen.getByText('First token').closest('.grid')
-    expect(metricRow).toHaveClass('grid-cols-2')
-    expect(metricRow?.childElementCount).toBe(2)
 
     const caption = screen.getByText('Availability trend')
     const bar = screen.getByRole('img')
@@ -137,9 +148,12 @@ describe('MonitorCard', () => {
   })
 
   test('falls back to a dash for metrics that have no measurement yet', () => {
-    renderCard({ avg_ttft_ms: 0, ping_ms: 0, uptime: null })
+    renderCard(
+      { avg_ttft_ms: 0, uptime: null, cache_rate: null },
+      { showCacheRate: true }
+    )
 
-    // Three placeholders: first token, endpoint ping and success rate.
+    // Three placeholders: first token, cache rate and success rate.
     expect(screen.getAllByText('--')).toHaveLength(3)
   })
 

@@ -22,6 +22,10 @@ import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 import {
+  DEFAULT_BEAT_SLOTS,
+  DEFAULT_SAMPLE_WINDOW_SECONDS,
+} from '@/features/channel-monitoring/constants'
+import {
   MONITORING_REFRESH_MS,
   useMonitoringStatus,
   useRefreshCountdown,
@@ -42,7 +46,6 @@ import {
   type VendorChip,
 } from './lib/vendors'
 
-const DEFAULT_BEAT_SLOTS = 60
 const REFRESH_30S_MS = 30_000
 
 const EMPTY_CARD_CLASS = cn(
@@ -230,6 +233,8 @@ export function NextChannelMonitoring() {
 
   const cardCountdown = refreshMode === 'paused' ? undefined : countdown
   const slots = data.beat_limit || DEFAULT_BEAT_SLOTS
+  const windowSeconds =
+    data.sample_window_seconds || DEFAULT_SAMPLE_WINDOW_SECONDS
 
   return (
     <NextPublicShell atmosphere={<MonitoringAtmosphere />}>
@@ -286,6 +291,9 @@ export function NextChannelMonitoring() {
                   key={monitor.id}
                   monitor={monitor}
                   slots={slots}
+                  showCacheRate={data.show_cache_rate}
+                  windowStartTs={data.window_start_ts}
+                  windowSeconds={windowSeconds}
                   countdown={cardCountdown}
                 />
               ))}

@@ -62,6 +62,7 @@ var channelMonitoringPermissionRoutes = []permissionRoute{
 	{method: http.MethodGet, path: "/config", permission: authz.ChannelRead, handler: controller.GetChannelMonitoringConfig},
 	{method: http.MethodPut, path: "/config", permission: authz.ChannelWrite, handler: controller.UpdateChannelMonitoringConfig},
 	{method: http.MethodPost, path: "/:id/reset", permission: authz.ChannelWrite, handler: controller.ResetChannelMonitor},
+	{method: http.MethodPost, path: "/:id/reset-cache-rate", permission: authz.ChannelWrite, handler: controller.ResetChannelMonitorCacheRate},
 }
 
 // registerHealthMonitorRoutes 挂载管理员健康监控中心的只读观测接口，统一复用 ChannelRead 权限。

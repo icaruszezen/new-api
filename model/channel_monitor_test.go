@@ -663,3 +663,70 @@ func TestResolveModelIconKeyFollowsFallbackChain(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveChannelMonitorBeatStatusBySuccessRate(t *testing.T) {
+	cases := []struct {
+		name      string
+		available int64
+		total     int64
+		expect    int
+	}{
+		{name: "no samples", available: 0, total: 0, expect: 0},
+		{name: "0 percent is abnormal (down)", available: 0, total: 10, expect: ChannelMonitorStatusDown},
+		{name: "0.1 percent is degraded", available: 1, total: 1000, expect: ChannelMonitorStatusSlow},
+		{name: "97.9 percent is degraded", available: 979, total: 1000, expect: ChannelMonitorStatusSlow},
+		{name: "exact 98 percent (49/50) is normal", available: 49, total: 50, expect: ChannelMonitorStatusUp},
+		{name: "exact 98 percent (98/100) is normal", available: 98, total: 100, expect: ChannelMonitorStatusUp},
+		{name: "99 percent is normal", available: 99, total: 100, expect: ChannelMonitorStatusUp},
+		{name: "100 percent is normal", available: 10, total: 10, expect: ChannelMonitorStatusUp},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expect, ResolveChannelMonitorBeatStatus(tc.available, tc.total))
+		})
+	}
+}
+
+func TestPersistChannelMonitorSampleResolves98PercentBucketAsNormal(t *testing.T) {
+	truncateTables(t)
+
+	bucketTs := int64(1_700_000_400)
+	hourTs := bucketTs - (bucketTs % 3600)
+
+	// Instance 1 flushes 49 successes (including slow responses); instance 2 flushes 1 failure => 49/50 = 98% (normal).
+	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
+		MonitorId:    "m98",
+		BucketTs:     bucketTs,
+		Status:       ChannelMonitorStatusSlow,
+		RequestTotal: 49,
+		RequestUp:    40,
+		RequestSlow:  9,
+		Source:       ChannelMonitorSourceUser,
+	}, &ChannelMonitorStat{
+		MonitorId: "m98",
+		HourTs:    hourTs,
+		Total:     49,
+		UpCount:   40,
+		SlowCount: 9,
+	}, ChannelMonitorSampleMeta{FirstSampleTs: bucketTs + 1, LastSampleTs: bucketTs + 10}))
+
+	require.NoError(t, PersistChannelMonitorSample(ChannelMonitorBeat{
+		MonitorId:    "m98",
+		BucketTs:     bucketTs,
+		Status:       ChannelMonitorStatusDown,
+		RequestTotal: 1,
+		RequestDown:  1,
+		Source:       ChannelMonitorSourceUser,
+	}, &ChannelMonitorStat{
+		MonitorId: "m98",
+		HourTs:    hourTs,
+		Total:     1,
+		DownCount: 1,
+	}, ChannelMonitorSampleMeta{FirstSampleTs: bucketTs + 20, LastSampleTs: bucketTs + 20}))
+
+	beats, err := GetChannelMonitorRecentBeats("m98", 10)
+	require.NoError(t, err)
+	require.Len(t, beats, 1)
+	assert.Equal(t, ChannelMonitorStatusUp, beats[0].Status, "98% merged success rate must persist as normal")
+}

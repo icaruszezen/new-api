@@ -19,18 +19,16 @@ For commercial licensing, please contact support@quantumnous.com
 
 import dayjs from 'dayjs'
 
-import { DEFAULT_SAMPLE_WINDOW_SECONDS } from '../constants'
+import {
+  DEFAULT_SAMPLE_WINDOW_SECONDS,
+  NORMAL_SUCCESS_RATE_THRESHOLD,
+} from '../constants'
 import {
   BEAT_STATUS_DOWN,
   BEAT_STATUS_SLOW,
   BEAT_STATUS_UP,
   type Beat,
 } from '../types'
-
-/** Availability HSL hue multiplier: 0%=red(0) / 50%=yellow(60) / 100%=green(120). */
-const HSL_HUE_PER_PERCENT = 1.2
-const HSL_SATURATION = 72
-const HSL_LIGHTNESS = 42
 
 export type HealthScoreBand =
   | 'score0'
@@ -46,18 +44,24 @@ export type HealthScoreBand =
   | 'score10'
   | 'unknown'
 
-/** Multi-stop green → yellow → red, matching sub2api V2 pulse cells. */
+/**
+ * Calibrated success-rate palette aligned with 5-minute window statuses:
+ * - >= 98% (Normal): greens (`score9`–`score10`)
+ * - (0%, 98%) (Degraded): yellow → amber → orange (`score1`–`score8`), never colliding with green or 0% pure red
+ * - 0% (Abnormal): pure red (`score0`)
+ * - No data: neutral gray (`unknown`)
+ */
 export const HEALTH_SCORE_COLORS: Record<HealthScoreBand, string> = {
   score10: '#16a34a',
   score9: '#22c55e',
-  score8: '#4ade80',
-  score7: '#a3e635',
-  score6: '#facc15',
-  score5: '#fbbf24',
-  score4: '#f59e0b',
-  score3: '#f97316',
-  score2: '#fb7185',
-  score1: '#f87171',
+  score8: '#facc15',
+  score7: '#fbbf24',
+  score6: '#f59e0b',
+  score5: '#fb923c',
+  score4: '#f97316',
+  score3: '#f26419',
+  score2: '#ea580c',
+  score1: '#e04f16',
   score0: 'rgb(239, 67, 67)',
   unknown: '#9ca3af',
 }
@@ -75,11 +79,18 @@ export type AlignedBeatSlot = {
   beat?: Beat
 }
 
-export function hslForPct(pct: number | null | undefined): string | undefined {
-  if (pct === null || pct === undefined || Number.isNaN(pct)) return undefined
-  const clamped = Math.max(0, Math.min(100, pct))
-  const hue = clamped * HSL_HUE_PER_PERCENT
-  return `hsl(${hue} ${HSL_SATURATION}% ${HSL_LIGHTNESS}%)`
+/** Shared success-rate text colour for both Classic and Next monitor cards. */
+export function uptimeValueClass(uptime: number | null | undefined): string {
+  if (uptime === null || uptime === undefined || Number.isNaN(uptime)) {
+    return 'text-muted-foreground'
+  }
+  if (uptime >= NORMAL_SUCCESS_RATE_THRESHOLD) {
+    return 'text-emerald-600 dark:text-emerald-400'
+  }
+  if (uptime > 0) {
+    return 'text-amber-600 dark:text-amber-400'
+  }
+  return 'text-red-600 dark:text-rose-400'
 }
 
 export function scoreToBand(
@@ -87,8 +98,17 @@ export function scoreToBand(
 ): HealthScoreBand {
   if (score == null || Number.isNaN(score)) return 'unknown'
   const clamped = Math.max(0, Math.min(100, score))
-  const band = Math.round(clamped / 10)
-  return `score${Math.max(0, Math.min(10, band))}` as HealthScoreBand
+  if (clamped <= 0) return 'score0'
+  if (clamped >= 100) return 'score10'
+  if (clamped >= NORMAL_SUCCESS_RATE_THRESHOLD) return 'score9'
+  if (clamped >= 88) return 'score8'
+  if (clamped >= 75) return 'score7'
+  if (clamped >= 60) return 'score6'
+  if (clamped >= 45) return 'score5'
+  if (clamped >= 30) return 'score4'
+  if (clamped >= 18) return 'score3'
+  if (clamped >= 8) return 'score2'
+  return 'score1'
 }
 
 export function beatWindowSuccessRate(beat: Beat): number | null {
@@ -98,7 +118,7 @@ export function beatWindowSuccessRate(beat: Beat): number | null {
   ) {
     return beat.success_rate
   }
-  if (beat.status === BEAT_STATUS_UP || beat.status === BEAT_STATUS_SLOW) {
+  if (beat.status === BEAT_STATUS_UP) {
     return 100
   }
   if (beat.status === BEAT_STATUS_DOWN) {
@@ -116,7 +136,14 @@ export function beatHeightPct(status: number | undefined): number {
 
 export function beatBarColor(beat?: Beat): string {
   if (!beat) return HEALTH_SCORE_COLORS.unknown
-  return HEALTH_SCORE_COLORS[scoreToBand(beatWindowSuccessRate(beat))]
+  const rate = beatWindowSuccessRate(beat)
+  if (rate !== null) {
+    return HEALTH_SCORE_COLORS[scoreToBand(rate)]
+  }
+  if (beat.status === BEAT_STATUS_SLOW) {
+    return HEALTH_SCORE_COLORS.score6
+  }
+  return HEALTH_SCORE_COLORS.unknown
 }
 
 /**

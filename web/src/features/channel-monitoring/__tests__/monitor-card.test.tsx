@@ -98,22 +98,23 @@ describe('MonitorCard', () => {
     expect(screen.getByText('91.15%')).toBeInTheDocument()
   })
 
-  test('paints the success rate with the continuous HSL arc', () => {
+  test('paints the success rate using the 98% normal / 0% abnormal colour thresholds', () => {
     const { rerender } = renderCard({ uptime: 0 })
-    expect(screen.getByText('0.00%')).toHaveStyle({ color: 'hsl(0 72% 42%)' })
+    expect(screen.getByText('0.00%')).toHaveClass('text-red-600')
 
-    rerender(<MonitorCard monitor={monitor({ uptime: 50 })} slots={12} />)
-    expect(screen.getByText('50.00%')).toHaveStyle({ color: 'hsl(60 72% 42%)' })
+    rerender(<MonitorCard monitor={monitor({ uptime: 0.1 })} slots={12} />)
+    expect(screen.getByText('0.10%')).toHaveClass('text-amber-600')
 
-    rerender(<MonitorCard monitor={monitor({ uptime: 100 })} slots={12} />)
-    expect(screen.getByText('100.00%')).toHaveStyle({
-      color: 'hsl(120 72% 42%)',
-    })
+    rerender(<MonitorCard monitor={monitor({ uptime: 97.99 })} slots={12} />)
+    expect(screen.getByText('97.99%')).toHaveClass('text-amber-600')
+
+    rerender(<MonitorCard monitor={monitor({ uptime: 98 })} slots={12} />)
+    expect(screen.getByText('98.00%')).toHaveClass('text-emerald-600')
 
     rerender(<MonitorCard monitor={monitor({ uptime: null })} slots={12} />)
     const fallback = screen.getByText('Success rate').parentElement
       ?.lastElementChild
-    expect(fallback).toHaveStyle({ color: 'rgb(156, 163, 175)' })
+    expect(fallback).toHaveClass('text-muted-foreground')
   })
 
   test('labels success rate separately and puts the trend caption on the beat bar', () => {

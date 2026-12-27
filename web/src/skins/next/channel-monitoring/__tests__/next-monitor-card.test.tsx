@@ -141,7 +141,30 @@ describe('NextMonitorCard', () => {
       />
     )
     expect(screen.getByText('0.00%')).toBeInTheDocument()
+    expect(screen.getByText('0.00%')).toHaveClass('text-red-600')
     expect(screen.getByText('Abnormal')).toBeInTheDocument()
+  })
+
+  test('applies 98% normal and 0% abnormal colour classes to the success rate value', () => {
+    const { rerender } = render(
+      <NextMonitorCard monitor={makeMonitor({ uptime: 98 })} slots={12} />
+    )
+    expect(screen.getByText('98.00%')).toHaveClass('text-emerald-600')
+
+    rerender(
+      <NextMonitorCard monitor={makeMonitor({ uptime: 97.99 })} slots={12} />
+    )
+    expect(screen.getByText('97.99%')).toHaveClass('text-amber-600')
+
+    rerender(
+      <NextMonitorCard monitor={makeMonitor({ uptime: 0.1 })} slots={12} />
+    )
+    expect(screen.getByText('0.10%')).toHaveClass('text-amber-600')
+
+    rerender(
+      <NextMonitorCard monitor={makeMonitor({ uptime: 0 })} slots={12} />
+    )
+    expect(screen.getByText('0.00%')).toHaveClass('text-red-600')
   })
 
   test('shows status, 5-minute range, and window success rate on beat hover without first token or request counts', async () => {

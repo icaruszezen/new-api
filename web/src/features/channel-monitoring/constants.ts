@@ -27,6 +27,9 @@ export const MAX_MONITORS = 50
 export const DEFAULT_SAMPLE_WINDOW_SECONDS = 300
 export const DEFAULT_BEAT_SLOTS = 12
 
+/** Mirrors model.ChannelMonitorNormalRateThresholdPercent. */
+export const NORMAL_SUCCESS_RATE_THRESHOLD = 98
+
 /** Mirrors pkg/channelmonitor.UptimeScopeRecent / UptimeScopeAll. */
 export const UPTIME_SCOPE_RECENT = 'recent'
 export const UPTIME_SCOPE_ALL = 'all'

@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,7 +15,36 @@ const (
 	ChannelMonitorStatusUp   = 1
 	ChannelMonitorStatusSlow = 2
 	ChannelMonitorStatusDown = 3
+
+	// ChannelMonitorNormalRateThresholdPercent 是 5 分钟窗口判定为「正常」的最低成功率百分比（含）。
+	ChannelMonitorNormalRateThresholdPercent = 98
 )
+
+// ResolveChannelMonitorBeatStatus 仅按窗口成功率判定 5 分钟格状态：
+// 无有效样本返回 0；0% 为异常（down）；(0%, 98%) 为降级（slow）；>= 98% 为正常（up）。
+// 慢响应计入可用成功数，不再单独触发降级。
+func ResolveChannelMonitorBeatStatus(available int64, total int64) int {
+	if total <= 0 {
+		return 0
+	}
+	if available <= 0 {
+		return ChannelMonitorStatusDown
+	}
+	if available >= total {
+		return ChannelMonitorStatusUp
+	}
+	// 98/100 约简为 49/50，使用整数乘法避免浮点舍入误差；极大计数回退到浮点防止溢出。
+	if total <= math.MaxInt64/50 {
+		if available*50 >= total*49 {
+			return ChannelMonitorStatusUp
+		}
+		return ChannelMonitorStatusSlow
+	}
+	if float64(available)/float64(total)*100 >= ChannelMonitorNormalRateThresholdPercent {
+		return ChannelMonitorStatusUp
+	}
+	return ChannelMonitorStatusSlow
+}
 
 // beat 来源，用于区分真实用户流量与系统主动探测。
 const (
@@ -232,6 +262,9 @@ func PersistChannelMonitorSample(beat ChannelMonitorBeat, stat *ChannelMonitorSt
 			return err
 		}
 		if len(existingBeats) == 0 {
+			if beat.RequestTotal > 0 {
+				beat.Status = ResolveChannelMonitorBeatStatus(beat.RequestUp+beat.RequestSlow, beat.RequestTotal)
+			}
 			if err := tx.Create(&beat).Error; err != nil {
 				return err
 			}
@@ -337,18 +370,12 @@ func mergeChannelMonitorBeat(dst *ChannelMonitorBeat, src ChannelMonitorBeat) {
 	dst.CachedOnlyInputTokens += src.CachedOnlyInputTokens
 	dst.CachedOnlyHitTokens += src.CachedOnlyHitTokens
 
-	available := dst.RequestUp + dst.RequestSlow
-	switch {
-	case dst.RequestTotal == 0:
+	if dst.RequestTotal == 0 {
 		if src.Status != 0 {
 			dst.Status = src.Status
 		}
-	case available == 0:
-		dst.Status = ChannelMonitorStatusDown
-	case dst.RequestDown > 0 || (dst.RequestUp == 0 && dst.RequestSlow > 0):
-		dst.Status = ChannelMonitorStatusSlow
-	default:
-		dst.Status = ChannelMonitorStatusUp
+	} else {
+		dst.Status = ResolveChannelMonitorBeatStatus(dst.RequestUp+dst.RequestSlow, dst.RequestTotal)
 	}
 }
 

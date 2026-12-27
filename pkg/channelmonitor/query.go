@@ -422,20 +422,32 @@ func latestStatus(beats []BeatView) string {
 	}
 }
 
-// resolveBeatStatus 根据窗口请求计数组合判定该格状态，保证颜色、成功率与状态文案一致：
-// 全失败为 down；存在部分失败或全部慢响应为 slow（降级）；全部正常为 up。
+// resolveBeatStatus 仅按窗口成功率判定该格状态，保证颜色、成功率与状态文案一致：
+// >= 98% 为 up（正常）；(0%, 98%) 为 slow（降级）；0% 为 down（异常）；无样本为 0。
+// 慢响应计入可用成功数，不再单独触发降级。
 func resolveBeatStatus(beat BeatView) int {
 	if beat.RequestTotal > 0 {
-		available := beat.RequestUp + beat.RequestSlow
-		if available == 0 {
+		return model.ResolveChannelMonitorBeatStatus(beat.RequestUp+beat.RequestSlow, beat.RequestTotal)
+	}
+	if beat.SuccessRate != nil {
+		rate := *beat.SuccessRate
+		switch {
+		case rate <= 0:
 			return model.ChannelMonitorStatusDown
-		}
-		if beat.RequestDown > 0 || (beat.RequestUp == 0 && beat.RequestSlow > 0) {
+		case rate >= model.ChannelMonitorNormalRateThresholdPercent:
+			return model.ChannelMonitorStatusUp
+		default:
 			return model.ChannelMonitorStatusSlow
 		}
-		return model.ChannelMonitorStatusUp
 	}
-	return beat.Status
+	switch beat.Status {
+	case model.ChannelMonitorStatusUp, model.ChannelMonitorStatusSlow:
+		return model.ChannelMonitorStatusUp
+	case model.ChannelMonitorStatusDown:
+		return model.ChannelMonitorStatusDown
+	default:
+		return 0
+	}
 }
 
 func beatSuccessRatePtr(beat BeatView) *float64 {

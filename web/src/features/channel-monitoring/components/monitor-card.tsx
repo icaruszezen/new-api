@@ -26,7 +26,7 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 
-import { hslForPct } from '../lib/monitor-colors'
+import { uptimeValueClass } from '../lib/monitor-colors'
 import type { MonitorStatus, MonitorView } from '../types'
 import { BeatBar } from './beat-bar'
 
@@ -167,10 +167,10 @@ export function MonitorCard(props: MonitorCardProps) {
             {t('Success rate')}
           </span>
           <span
-            className='text-2xl font-semibold tabular-nums'
-            style={{
-              color: hslForPct(props.monitor.uptime) ?? 'rgb(156 163 175)',
-            }}
+            className={cn(
+              'text-2xl font-semibold tabular-nums',
+              uptimeValueClass(props.monitor.uptime)
+            )}
           >
             {props.monitor.uptime == null
               ? '--'

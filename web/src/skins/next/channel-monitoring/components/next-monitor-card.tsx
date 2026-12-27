@@ -21,6 +21,7 @@ import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { uptimeValueClass } from '@/features/channel-monitoring/lib/monitor-colors'
 import type {
   MonitorStatus,
   MonitorView,
@@ -55,19 +56,6 @@ function statusPillClass(status: MonitorStatus): string {
     default:
       return 'bg-slate-500/10 text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'
   }
-}
-
-function uptimeValueClass(uptime: number | null): string {
-  if (uptime === null || Number.isNaN(uptime)) {
-    return 'text-muted-foreground'
-  }
-  if (uptime >= 95) {
-    return 'text-emerald-600 dark:text-emerald-400'
-  }
-  if (uptime >= 85) {
-    return 'text-amber-600 dark:text-amber-400'
-  }
-  return 'text-red-600 dark:text-rose-400'
 }
 
 function CompactMetricTile(props: {

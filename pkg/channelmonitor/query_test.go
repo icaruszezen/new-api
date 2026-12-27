@@ -14,6 +14,9 @@ import (
 )
 
 func TestLatestStatusReflectsNewestBeat(t *testing.T) {
+	rate98 := 98.0
+	rate979 := 97.9
+	rate0 := 0.0
 	cases := []struct {
 		name   string
 		beats  []BeatView
@@ -29,12 +32,45 @@ func TestLatestStatusReflectsNewestBeat(t *testing.T) {
 			expect: MonitorStatusUp,
 		},
 		{
-			name:   "slow beat maps to degraded",
+			name: "100% slow requests still map to normal (up)",
+			beats: []BeatView{{
+				Ts:           1,
+				Status:       model.ChannelMonitorStatusSlow,
+				RequestTotal: 5,
+				RequestSlow:  5,
+			}},
+			expect: MonitorStatusUp,
+		},
+		{
+			name:   "legacy slow beat without counts maps to normal (up)",
 			beats:  []BeatView{{Ts: 1, Status: model.ChannelMonitorStatusSlow}},
+			expect: MonitorStatusUp,
+		},
+		{
+			name: "exact 98% success rate maps to normal (up)",
+			beats: []BeatView{{
+				Ts:           1,
+				Status:       model.ChannelMonitorStatusSlow,
+				RequestTotal: 100,
+				RequestUp:    95,
+				RequestSlow:  3,
+				RequestDown:  2,
+			}},
+			expect: MonitorStatusUp,
+		},
+		{
+			name: "97.9% success rate maps to degraded",
+			beats: []BeatView{{
+				Ts:           1,
+				Status:       model.ChannelMonitorStatusUp,
+				RequestTotal: 1000,
+				RequestUp:    979,
+				RequestDown:  21,
+			}},
 			expect: MonitorStatusDegraded,
 		},
 		{
-			name: "partial failure beat maps to degraded",
+			name: "partial failure beat (80%) maps to degraded",
 			beats: []BeatView{{
 				Ts:           1,
 				Status:       model.ChannelMonitorStatusUp,
@@ -45,9 +81,50 @@ func TestLatestStatusReflectsNewestBeat(t *testing.T) {
 			expect: MonitorStatusDegraded,
 		},
 		{
-			name:   "failed beat maps to down",
+			name: "0.1% success rate still maps to degraded",
+			beats: []BeatView{{
+				Ts:           1,
+				Status:       model.ChannelMonitorStatusDown,
+				RequestTotal: 1000,
+				RequestUp:    1,
+				RequestDown:  999,
+			}},
+			expect: MonitorStatusDegraded,
+		},
+		{
+			name: "0% success rate maps to abnormal (down)",
+			beats: []BeatView{{
+				Ts:           1,
+				Status:       model.ChannelMonitorStatusUp,
+				RequestTotal: 5,
+				RequestDown:  5,
+			}},
+			expect: MonitorStatusDown,
+		},
+		{
+			name:   "failed legacy beat maps to down",
 			beats:  []BeatView{{Ts: 1, Status: model.ChannelMonitorStatusDown}},
 			expect: MonitorStatusDown,
+		},
+		{
+			name:   "explicit success rate 98% without counts maps to up",
+			beats:  []BeatView{{Ts: 1, SuccessRate: &rate98}},
+			expect: MonitorStatusUp,
+		},
+		{
+			name:   "explicit success rate 97.9% without counts maps to degraded",
+			beats:  []BeatView{{Ts: 1, SuccessRate: &rate979}},
+			expect: MonitorStatusDegraded,
+		},
+		{
+			name:   "explicit success rate 0% without counts maps to down",
+			beats:  []BeatView{{Ts: 1, SuccessRate: &rate0}},
+			expect: MonitorStatusDown,
+		},
+		{
+			name:   "empty status beat maps to unknown",
+			beats:  []BeatView{{Ts: 1, Status: 0}},
+			expect: MonitorStatusUnknown,
 		},
 	}
 

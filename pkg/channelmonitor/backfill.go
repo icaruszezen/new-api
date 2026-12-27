@@ -288,6 +288,9 @@ func backfillMonitorWithFinish(ctx context.Context, monitor Monitor, now int64, 
 
 	beats := make([]model.ChannelMonitorBeat, 0, len(completedBuckets))
 	for _, agg := range completedBuckets {
+		if agg.beat.RequestTotal > 0 {
+			agg.beat.Status = model.ResolveChannelMonitorBeatStatus(agg.beat.RequestUp+agg.beat.RequestSlow, agg.beat.RequestTotal)
+		}
 		beats = append(beats, agg.beat)
 	}
 	sort.Slice(beats, func(i, j int) bool { return beats[i].BucketTs < beats[j].BucketTs })

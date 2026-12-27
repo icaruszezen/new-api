@@ -171,6 +171,7 @@ func TestBackfillMonitorImportsLast24hGroupStreamLogs(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, beats, 1)
 	assert.Equal(t, prevBucket, beats[0].BucketTs)
+	assert.Equal(t, model.ChannelMonitorStatusSlow, beats[0].Status)
 	assert.Equal(t, int64(4), beats[0].RequestTotal)
 	assert.Equal(t, int64(3), beats[0].RequestUp)
 	assert.Equal(t, int64(1), beats[0].RequestDown)

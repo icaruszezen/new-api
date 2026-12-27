@@ -103,7 +103,7 @@ func persistBeat(key beatKey, snap beatSnapshot) error {
 	return model.PersistChannelMonitorSample(model.ChannelMonitorBeat{
 		MonitorId:             key.monitorId,
 		BucketTs:              key.bucketTs,
-		Status:                snap.sample.Status,
+		Status:                model.ResolveChannelMonitorBeatStatus(snap.upCount+snap.slowCount, total),
 		TtftMs:                snap.sample.TtftMs,
 		ChannelId:             snap.sample.ChannelId,
 		Source:                snap.sample.Source,

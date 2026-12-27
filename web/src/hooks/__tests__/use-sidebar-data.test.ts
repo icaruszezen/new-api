@@ -88,11 +88,12 @@ describe('useSidebarData ticket management', () => {
   // Admins get the classic console under either site skin, so the support
   // inbox must be listed in the admin group for both.
   test.each(['classic', 'next'])(
-    'lists Ticket Management in the admin group when the site skin is %s',
+    'lists Ticket Management and Health Monitor in the admin group when the site skin is %s',
     (uiSkin) => {
       setUiSkin(uiSkin)
 
       expect(adminItemUrls()).toContain('/ticket-management')
+      expect(adminItemUrls()).toContain('/health-monitor')
     }
   )
 })

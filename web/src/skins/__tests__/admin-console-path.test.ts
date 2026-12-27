@@ -25,6 +25,7 @@ import {
 
 describe('isAdminConsolePath', () => {
   test.each([
+    '/health-monitor',
     '/channels',
     '/channels/12',
     '/channel-monitoring-settings',

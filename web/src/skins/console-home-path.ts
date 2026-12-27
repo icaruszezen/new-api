@@ -78,6 +78,7 @@ const NEXT_CONSOLE_PATH_PREFIXES = [
   '/playground',
   '/chat',
   '/chat2link',
+  '/health-monitor',
   '/channels',
   '/channel-monitoring-settings',
   '/iq-check-settings',

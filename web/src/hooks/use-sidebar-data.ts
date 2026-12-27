@@ -25,6 +25,7 @@ import {
   FlaskConical,
   Gauge,
   Headset,
+  HeartPulse,
   Key,
   LayoutDashboard,
   ListTodo,
@@ -135,6 +136,11 @@ export function useSidebarData(): SidebarData {
         id: 'admin',
         title: t('Admin'),
         items: [
+          {
+            title: t('Health Monitor'),
+            url: '/health-monitor',
+            icon: HeartPulse,
+          },
           {
             title: t('Channels'),
             url: '/channels',

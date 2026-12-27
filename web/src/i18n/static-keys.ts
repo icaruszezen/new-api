@@ -616,4 +616,20 @@ export const STATIC_I18N_KEYS = [
   'Partial issues',
   'All abnormal',
   'Zhipu GLM',
+
+  // Admin health monitor dynamic option and status labels
+  'Last 1 hour',
+  'Last 6 hours',
+  'Last 24 hours',
+  'Last 7 days',
+  'With traffic',
+  'Abnormal only',
+  'Success rate',
+  'Cache hit rate',
+  'Retry rate',
+  'Requests & Errors',
+  'Healthy',
+  'Degraded',
+  'Critical',
+  'No traffic',
 ] as const

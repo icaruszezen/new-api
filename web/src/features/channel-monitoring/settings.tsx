@@ -75,7 +75,7 @@ function MonitorRow(props: {
   const uptimeScopeLabel =
     normalizeUptimeScope(props.monitor.uptime_scope) === UPTIME_SCOPE_ALL
       ? t('All historical samples')
-      : t('Last 1 hour')
+      : t('Last 4 hours')
   const cacheScope = normalizeCacheRateScope(props.monitor.cache_rate_scope)
   const cacheRateLabel =
     cacheScope === CACHE_RATE_SCOPE_PERIOD
@@ -482,7 +482,7 @@ export function ChannelMonitoringSettings() {
               <h3 className='text-sm font-medium'>{t('Monitors')}</h3>
               <p className='text-muted-foreground text-xs'>
                 {t(
-                  'Each monitor watches all streaming requests in one group and renders as one card with a 1-hour (12 × 5 min) trend bar. New monitors automatically backfill the last 24 hours of streaming logs.'
+                  'Each monitor watches all streaming requests in one group and renders as one card with a 4-hour (48 × 5 min) trend bar. New monitors automatically backfill the last 24 hours of streaming logs.'
                 )}
               </p>
             </div>

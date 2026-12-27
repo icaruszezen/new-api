@@ -69,7 +69,7 @@ describe('useMonitoringStatus Retry-After backoff', () => {
       enabled: true,
       show_cache_rate: false,
       sample_window_seconds: 300,
-      beat_limit: 12,
+      beat_limit: 48,
       monitors: [],
     })
 
@@ -93,7 +93,7 @@ describe('useMonitoringStatus Retry-After backoff', () => {
         enabled: true,
         show_cache_rate: false,
         sample_window_seconds: 300,
-        beat_limit: 12,
+        beat_limit: 48,
         monitors: [],
       })
 

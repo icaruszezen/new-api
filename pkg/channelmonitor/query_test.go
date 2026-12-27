@@ -271,8 +271,8 @@ func TestStatusCacheRateModesAndPrivacy(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, status.ShowCacheRate)
 	assert.Equal(t, 300, status.SampleWindowSeconds)
-	assert.Equal(t, 12, status.BeatLimit)
-	assert.Equal(t, currentBucket-11*300, status.WindowStartTs)
+	assert.Equal(t, 48, status.BeatLimit)
+	assert.Equal(t, currentBucket-47*300, status.WindowStartTs)
 	require.Len(t, status.Monitors, 2)
 	assert.Nil(t, status.Monitors[0].CacheRate)
 	assert.Nil(t, status.Monitors[1].CacheRate)
@@ -453,7 +453,7 @@ func TestLoadBeatsAggregatesLegacy20sBeatsInto300sSlotsAndMergesHot(t *testing.T
 	}))
 
 	// Pending hot beat from another instance/current slot merges additively into the same 300s slot.
-	beats, err := loadBeats("m-legacy", slotStart, 300, 12, []BeatView{
+	beats, err := loadBeats("m-legacy", slotStart, 300, 48, []BeatView{
 		{
 			Ts:           slotStart,
 			Status:       model.ChannelMonitorStatusUp,

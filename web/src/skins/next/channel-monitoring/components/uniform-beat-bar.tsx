@@ -40,7 +40,7 @@ import { cn } from '@/lib/utils'
 
 export type UniformBeatBarProps = {
   beats: readonly Beat[]
-  /** Number of slots to render (12 × 5m = 1 hour). */
+  /** Number of slots to render (48 × 5m = 4 hours). */
   slots: number
   /** Server-aligned start timestamp (seconds) of the earliest 5m slot. */
   windowStartTs?: number
@@ -50,8 +50,8 @@ export type UniformBeatBarProps = {
 }
 
 /**
- * Uniform-height 1-hour availability strip for the next monitoring card.
- * Slots align chronologically from 1h ago to now; every bar shares the same
+ * Uniform-height 4-hour availability strip for the next monitoring card.
+ * Slots align chronologically from 4h ago to now; every bar shares the same
  * vertical height and communicates health through color alone.
  */
 export function UniformBeatBar(props: UniformBeatBarProps) {
@@ -166,7 +166,7 @@ export function UniformBeatBar(props: UniformBeatBarProps) {
       </div>
 
       <div className='text-muted-foreground/80 flex items-center justify-between text-[11px]'>
-        <span>{t('1h ago')}</span>
+        <span>{t('4h ago')}</span>
         <span>{t('Now')}</span>
       </div>
     </div>

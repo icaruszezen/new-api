@@ -282,8 +282,8 @@ func computeDisplayCacheRate(hitTokens int64, inputTokens int64, offset float64)
 	return &adjusted
 }
 
-// loadBeats 合并最近 1 小时时间窗内已落库的 beat 与内存热桶，按 5 分钟槽对齐并升序返回。
-// 对升级前遗留的 20 秒粒度历史 beat 自动按 300 秒桶重聚合，确保升级后 1 小时趋势条立即可读。
+// loadBeats 合并最近 4 小时时间窗内已落库的 beat 与内存热桶，按 5 分钟槽对齐并升序返回。
+// 对升级前遗留的 20 秒粒度历史 beat 自动按 300 秒桶重聚合，确保升级后 4 小时趋势条立即可读。
 func loadBeats(monitorId string, windowStartTs int64, sampleWindowSeconds int, limit int, pending []BeatView) ([]BeatView, error) {
 	rows, err := model.GetChannelMonitorBeatsSince(monitorId, windowStartTs)
 	if err != nil {
@@ -480,7 +480,7 @@ func averageTtft(beats []BeatView, sinceTs int64) int {
 	return int(sum / count)
 }
 
-// resolveMonitorUptime 按监控项口径选择成功率样本：recent 用最近 1 小时（12 格 × 5 分钟）计入的请求，
+// resolveMonitorUptime 按监控项口径选择成功率样本：recent 用最近 4 小时（48 格 × 5 分钟）计入的请求，
 // all 用保留期内小时汇总加上尚未刷盘的热桶。
 func resolveMonitorUptime(monitor Monitor, recentBeats []BeatView, history model.ChannelMonitorUptime, hot []BeatView) *float64 {
 	if uptimeScopeOf(monitor) == UptimeScopeAll {

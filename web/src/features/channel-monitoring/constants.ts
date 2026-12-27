@@ -23,9 +23,9 @@ export const MAX_MONITOR_NAME_LENGTH = 64
 /** Mirrors pkg/channelmonitor.MaxMonitors. */
 export const MAX_MONITORS = 50
 
-/** Mirrors setting/channel_monitoring_setting 1-hour / 5-minute trend bar defaults. */
+/** Mirrors setting/channel_monitoring_setting 4-hour / 5-minute trend bar defaults. */
 export const DEFAULT_SAMPLE_WINDOW_SECONDS = 300
-export const DEFAULT_BEAT_SLOTS = 12
+export const DEFAULT_BEAT_SLOTS = 48
 
 /** Mirrors model.ChannelMonitorNormalRateThresholdPercent. */
 export const NORMAL_SUCCESS_RATE_THRESHOLD = 98

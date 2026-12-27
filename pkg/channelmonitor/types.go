@@ -15,7 +15,7 @@ type Monitor struct {
 	Sort    int    `json:"sort"`
 	// ProbeEndpointType 可选，指定空闲主动探活使用的入口协议端点；空值表示按模型与渠道自动推导。
 	ProbeEndpointType string `json:"probe_endpoint_type,omitempty"`
-	// UptimeScope 决定公开卡片成功率的样本范围。空值按 recent（最近 1 小时）处理。
+	// UptimeScope 决定公开卡片成功率的样本范围。空值按 recent（最近 4 小时）处理。
 	UptimeScope string `json:"uptime_scope,omitempty"`
 	// CacheRateScope 决定公开卡片缓存率的统计范围。空值按 all（保留期全部小时汇总）处理。
 	CacheRateScope string `json:"cache_rate_scope,omitempty"`
@@ -77,7 +77,7 @@ type MonitorView struct {
 	Name   string `json:"name"`
 	Icon   string `json:"icon"`
 	Status string `json:"status"`
-	// AvgTtftMs 是最近 1 小时（12 格 × 5 分钟）内全部成功流式请求的 TTFT 均值。
+	// AvgTtftMs 是最近 4 小时（48 格 × 5 分钟）内全部成功流式请求的 TTFT 均值。
 	AvgTtftMs int `json:"avg_ttft_ms"`
 	// Uptime 无样本时为 nil，前端显示 "--"；全失败时为 0。
 	Uptime *float64 `json:"uptime"`
@@ -87,7 +87,7 @@ type MonitorView struct {
 }
 
 // StatusView 是 GET /api/channel-monitoring/status 的响应体。
-// 底部趋势条固定为最近 1 小时（BeatLimit=12 格 × SampleWindowSeconds=300 秒），
+// 底部趋势条固定为最近 4 小时（BeatLimit=48 格 × SampleWindowSeconds=300 秒），
 // WindowStartTs 为最左侧第 1 格的起始秒，供前端按服务端时钟精确对齐空槽。
 type StatusView struct {
 	Enabled             bool          `json:"enabled"`
@@ -106,7 +106,7 @@ const (
 	MonitorStatusDown     = "down"
 )
 
-// 成功率统计口径：recent 用最近 1 小时（12 格 × 5 分钟）计入的全部请求，all 用保留期内的小时汇总。
+// 成功率统计口径：recent 用最近 4 小时（48 格 × 5 分钟）计入的全部请求，all 用保留期内的小时汇总。
 const (
 	UptimeScopeRecent = "recent"
 	UptimeScopeAll    = "all"

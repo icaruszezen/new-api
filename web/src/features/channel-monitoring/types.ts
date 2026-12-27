@@ -51,7 +51,7 @@ export type ChannelMonitoringStatus = {
   enabled: boolean
   show_cache_rate: boolean
   sample_window_seconds: number
-  /** Slot count behind the 1-hour availability trend bar (12 × 5m). */
+  /** Slot count behind the 4-hour availability trend bar (48 × 5m). */
   beat_limit: number
   /** Unix timestamp (seconds) of the earliest 5-minute slot in the bar. */
   window_start_ts?: number
@@ -69,7 +69,7 @@ export type ChannelMonitor = {
   sort: number
   /** Empty = auto-detect; otherwise explicit endpoint protocol for idle probes. */
   probe_endpoint_type?: string
-  /** recent = last 1 hour (12 × 5m); all = retained hourly totals. */
+  /** recent = last 4 hours (48 × 5m); all = retained hourly totals. */
   uptime_scope?: string
   /** all = retained hourly totals (default); period = custom rolling hours. */
   cache_rate_scope?: string

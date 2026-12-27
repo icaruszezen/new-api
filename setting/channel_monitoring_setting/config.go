@@ -34,15 +34,15 @@ const (
 	// 最新一格尽快填色以及留足约 3–4 分钟的重试与慢响应余量。
 	ProbeGraceSeconds = 60
 
-	// 趋势条固定展示最近 1 小时（12 格 × 5 分钟）。
+	// 趋势条固定展示最近 4 小时（48 格 × 5 分钟）。
 	DefaultSampleWindowSeconds = 300
-	DefaultBeatLimit           = 12
+	DefaultBeatLimit           = 48
 
 	DefaultSlowThresholdMs = 60000
 	MinSlowThresholdMs     = 1000
 
 	DefaultBeatRetentionHours = 24
-	MinBeatRetentionHours     = 1
+	MinBeatRetentionHours     = 4
 
 	DefaultStatRetentionDays = 7
 	MinStatRetentionDays     = 1

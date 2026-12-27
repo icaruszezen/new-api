@@ -46,7 +46,7 @@ describe('ChannelMonitoring page', () => {
         enabled: true,
         show_cache_rate: false,
         sample_window_seconds: 300,
-        beat_limit: 12,
+        beat_limit: 48,
         window_start_ts: 1_700_000_100,
         monitors: [
           {
@@ -91,7 +91,7 @@ describe('ChannelMonitoring page', () => {
         enabled: true,
         show_cache_rate: false,
         sample_window_seconds: 300,
-        beat_limit: 12,
+        beat_limit: 48,
         monitors: [],
       },
       isLoading: false,
@@ -116,7 +116,7 @@ describe('ChannelMonitoring page', () => {
         enabled: true,
         show_cache_rate: false,
         sample_window_seconds: 300,
-        beat_limit: 12,
+        beat_limit: 48,
         window_start_ts: 1_700_000_100,
         monitors: [
           {

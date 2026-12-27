@@ -56,7 +56,7 @@ describe('BeatBar', () => {
     )
   })
 
-  test('aligns 12 five-minute slots across 1 hour with interior empty gaps', () => {
+  test('aligns 48 five-minute slots across 4 hours with interior empty gaps', () => {
     const start = 1_700_000_100
     render(
       <TooltipProvider delay={0}>
@@ -165,10 +165,10 @@ describe('BeatBar', () => {
     ).toBe(true)
   })
 
-  test('renders 1h ago and Now axis labels', () => {
-    render(<BeatBar beats={[]} slots={12} />)
+  test('renders 4h ago and Now axis labels', () => {
+    render(<BeatBar beats={[]} slots={48} />)
 
-    expect(screen.getByText('1h ago')).toBeInTheDocument()
+    expect(screen.getByText('4h ago')).toBeInTheDocument()
     expect(screen.getByText('Now')).toBeInTheDocument()
   })
 

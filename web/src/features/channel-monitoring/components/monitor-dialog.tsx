@@ -268,7 +268,7 @@ export function MonitorDialog(props: MonitorDialogProps) {
 
   const uptimeScopeOptions = useMemo(
     () => [
-      { value: UPTIME_SCOPE_RECENT, label: t('Last 1 hour') },
+      { value: UPTIME_SCOPE_RECENT, label: t('Last 4 hours') },
       { value: UPTIME_SCOPE_ALL, label: t('All historical samples') },
     ],
     [t]
@@ -538,7 +538,7 @@ export function MonitorDialog(props: MonitorDialogProps) {
                 </FormControl>
                 <FormDescription>
                   {t(
-                    'Last 1 hour counts scored streaming requests across the 12 five-minute trend slots. All historical samples use the retained hourly totals.'
+                    'Last 4 hours counts scored streaming requests across the 48 five-minute trend slots. All historical samples use the retained hourly totals.'
                   )}
                 </FormDescription>
                 <FormMessage />

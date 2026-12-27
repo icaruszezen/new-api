@@ -32,7 +32,7 @@ import { BeatBar } from './beat-bar'
 
 type MonitorCardProps = {
   monitor: MonitorView
-  /** Slot count behind the 1-hour availability trend bar (12 × 5m). */
+  /** Slot count behind the 4-hour availability trend bar (48 × 5m). */
   slots: number
   /** Whether the global cache rate display switch is enabled. */
   showCacheRate?: boolean

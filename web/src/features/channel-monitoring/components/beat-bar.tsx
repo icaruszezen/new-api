@@ -42,7 +42,7 @@ import {
 
 type BeatBarProps = {
   beats: Beat[]
-  /** Number of slots to render (12 × 5m = 1 hour). */
+  /** Number of slots to render (48 × 5m = 4 hours). */
   slots: number
   /** Server-aligned start timestamp (seconds) of the earliest slot. */
   windowStartTs?: number
@@ -52,8 +52,8 @@ type BeatBarProps = {
 }
 
 /**
- * 1-hour availability trend strip (12 × 5-minute slots). Slots align left-to-right
- * from 1h ago to now; missing 5-minute intervals stay visible as gray gaps.
+ * 4-hour availability trend strip (48 × 5-minute slots). Slots align left-to-right
+ * from 4h ago to now; missing 5-minute intervals stay visible as gray gaps.
  * Colour follows each 5-minute window's success rate; height follows its status.
  */
 export function BeatBar(props: BeatBarProps) {
@@ -182,7 +182,7 @@ export function BeatBar(props: BeatBarProps) {
         })}
       </div>
       <div className='text-muted-foreground flex items-center justify-between text-[10px] font-medium tracking-[0.14em] uppercase'>
-        <span>{t('1h ago')}</span>
+        <span>{t('4h ago')}</span>
         <span>{t('Now')}</span>
       </div>
     </div>

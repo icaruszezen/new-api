@@ -74,7 +74,7 @@ describe('NextMonitorCard', () => {
     expect(screen.queryByText('Ping')).not.toBeInTheDocument()
     expect(screen.queryByText('Cache rate')).not.toBeInTheDocument()
     expect(screen.getByText('Refreshing in 42s')).toBeInTheDocument()
-    expect(screen.getByText('1h ago')).toBeInTheDocument()
+    expect(screen.getByText('4h ago')).toBeInTheDocument()
     expect(screen.getByText('Now')).toBeInTheDocument()
   })
 
@@ -94,12 +94,12 @@ describe('NextMonitorCard', () => {
     expect(screen.queryByText('Ping')).not.toBeInTheDocument()
   })
 
-  test('renders uniform-height beat slots with chronological gaps matching the 1-hour slot count', () => {
+  test('renders uniform-height beat slots with chronological gaps matching the 4-hour slot count', () => {
     const start = 1_700_000_100
     const { container } = render(
       <NextMonitorCard
         monitor={makeMonitor()}
-        slots={12}
+        slots={48}
         windowStartTs={start}
         windowSeconds={300}
       />
@@ -107,7 +107,7 @@ describe('NextMonitorCard', () => {
 
     const gaps = container.querySelectorAll('[data-slot="beat-gap"]')
     const cells = container.querySelectorAll('[data-slot="beat-cell"]')
-    expect(gaps).toHaveLength(9)
+    expect(gaps).toHaveLength(45)
     expect(cells).toHaveLength(3)
 
     for (const cell of cells) {

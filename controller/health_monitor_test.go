@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/healthmonitor"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -31,6 +32,7 @@ func setupHealthMonitorControllerTestEnv(t *testing.T) *gorm.DB {
 		&model.HealthMonitorBucket{},
 		&model.HealthMonitorError{},
 		&model.HealthMonitorState{},
+		&model.SystemTask{},
 	))
 
 	prevDB := model.DB
@@ -119,6 +121,21 @@ func TestHealthMonitorEndpointsValidationAndResponses(t *testing.T) {
 	assert.False(t, errResp.Success)
 	assert.Contains(t, errResp.Message, "window")
 
+	// Invalid channel_id=0 and invalid error_kind return success=false
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health-monitor/detail?window=1h&channel_id=0", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.False(t, errResp.Success)
+	assert.Contains(t, errResp.Message, "channel_id")
+
+	rec = httptest.NewRecorder()
+	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health-monitor/detail?window=1h&error_kind=bogus", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &errResp))
+	assert.False(t, errResp.Success)
+	assert.Contains(t, errResp.Message, "error_kind")
+
 	// Valid overview
 	rec = httptest.NewRecorder()
 	engine.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/health-monitor/overview?window=1h", nil))
@@ -160,4 +177,21 @@ func TestHealthMonitorEndpointsValidationAndResponses(t *testing.T) {
 	assert.True(t, recentResp.Success)
 	require.Len(t, recentResp.Data.Items, 1)
 	assert.Equal(t, "req-err-1", recentResp.Data.Items[0].RequestId)
+
+	// Scheduled task Enabled() tracks LogConsumeEnabled || ErrorLogEnabled
+	prevConsume := common.LogConsumeEnabled
+	prevErrLog := constant.ErrorLogEnabled
+	t.Cleanup(func() {
+		common.LogConsumeEnabled = prevConsume
+		constant.ErrorLogEnabled = prevErrLog
+	})
+	handler := healthMonitorCollectHandler{}
+	common.LogConsumeEnabled = false
+	constant.ErrorLogEnabled = false
+	assert.False(t, handler.Enabled())
+	common.LogConsumeEnabled = true
+	assert.True(t, handler.Enabled())
+	common.LogConsumeEnabled = false
+	constant.ErrorLogEnabled = true
+	assert.True(t, handler.Enabled())
 }

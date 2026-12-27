@@ -41,11 +41,16 @@ import {
   buildChannelsPageSearch,
   buildUsageLogsSearch,
   formatCompactNumber,
+  formatLatencyMs,
   formatMs,
   formatPercent,
   getRateToneClass,
 } from '../lib/format'
-import type { ChannelHealthItem, HealthWindow } from '../types'
+import type {
+  ChannelHealthItem,
+  HealthErrorKind,
+  HealthWindow,
+} from '../types'
 import { ErrorsTab } from './errors-tab'
 import { HealthStatusBadge } from './health-status-badge'
 import { ModelsTab } from './models-tab'
@@ -62,6 +67,7 @@ export function ChannelDetailDrawer(props: {
 }) {
   const { t } = useTranslation()
   const [drawerTab, setDrawerTab] = useState<'models' | 'errors'>('errors')
+  const [errorKind, setErrorKind] = useState<HealthErrorKind>('all')
   const open = props.channel != null
   const channelId = props.channel?.channel_id ?? 0
 
@@ -72,6 +78,7 @@ export function ChannelDetailDrawer(props: {
       props.group,
       channelId,
       props.model,
+      errorKind,
       props.includeIgnored,
       props.excludeUncached,
     ],
@@ -81,6 +88,7 @@ export function ChannelDetailDrawer(props: {
         group: props.group || undefined,
         channelId,
         model: props.model || undefined,
+        errorKind,
         includeIgnored: props.includeIgnored,
         excludeUncached: props.excludeUncached,
       }),
@@ -138,6 +146,7 @@ export function ChannelDetailDrawer(props: {
                         model: props.model || undefined,
                         startTs: detailQuery.data?.window.start_ts,
                         endTs: detailQuery.data?.window.end_ts,
+                        granularity: detailQuery.data?.window.granularity,
                       })}
                     />
                   }
@@ -241,7 +250,10 @@ export function ChannelDetailDrawer(props: {
                       {t('Latency / TTFT')}
                     </div>
                     <div className='mt-0.5 font-mono text-lg font-semibold tabular-nums'>
-                      {formatMs(target.avg_latency_ms)}
+                      {formatLatencyMs(
+                        target.avg_latency_ms,
+                        target.latency_sample_count
+                      )}
                     </div>
                     <div className='text-muted-foreground text-[10px] tabular-nums'>
                       TTFT {formatMs(target.avg_ttft_ms)}
@@ -269,7 +281,7 @@ export function ChannelDetailDrawer(props: {
             >
               <TabsList>
                 <TabsTrigger value='errors'>
-                  {t('Error summary')} ({detailQuery.data?.errors.length ?? 0})
+                  {t('Error summary')} ({detailQuery.data?.total_error_count ?? 0})
                 </TabsTrigger>
                 <TabsTrigger value='models'>
                   {t('Models')} ({detailQuery.data?.models.length ?? 0})
@@ -285,6 +297,8 @@ export function ChannelDetailDrawer(props: {
                   group={props.group}
                   channelId={channelId > 0 ? channelId : undefined}
                   model={props.model}
+                  errorKind={errorKind}
+                  onErrorKindChange={setErrorKind}
                   includeIgnored={props.includeIgnored}
                   loading={detailQuery.isLoading}
                 />

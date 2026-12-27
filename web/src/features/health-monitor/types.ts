@@ -22,6 +22,8 @@ export type HealthStatus = 'critical' | 'degraded' | 'healthy' | 'idle'
 
 export type HealthDetailTab = 'channels' | 'models' | 'errors'
 
+export type HealthErrorKind = 'all' | 'final' | 'retry'
+
 export type GroupFilterMode = 'all' | 'active' | 'abnormal'
 
 export type TrendMetricKey =
@@ -58,6 +60,7 @@ export interface MetricSummary {
   success_rate: number | null
   raw_success_rate: number | null
   avg_latency_ms: number
+  latency_sample_count: number
   avg_ttft_ms: number
   ttft_sample_count: number
   cache_hit_rate: number | null
@@ -122,6 +125,7 @@ export interface ErrorSummaryItem {
   sample_request_id: string
   is_retry_error: boolean
   is_ignored: boolean
+  is_retry_exhausted: boolean
   is_group_level: boolean
   group_name: string
   channel_id: number
@@ -138,6 +142,7 @@ export interface RecentErrorItem {
   log_type: number
   is_retry_error: boolean
   is_ignored: boolean
+  is_retry_exhausted: boolean
   is_group_level: boolean
   group_name: string
   channel_id: number
@@ -191,6 +196,7 @@ export interface HealthQueryParams {
   group?: string
   channelId?: number
   model?: string
+  errorKind?: HealthErrorKind
   includeIgnored: boolean
   excludeUncached: boolean
 }

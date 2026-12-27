@@ -18,11 +18,12 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ExternalLink, FileText, RefreshCw, X } from 'lucide-react'
-import { useState } from 'react'
+import { AlertCircle, ExternalLink, FileText, RefreshCw, X } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { SectionPageLayout } from '@/components/layout'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
@@ -52,20 +53,72 @@ import type {
   ChannelHealthItem,
   GroupFilterMode,
   HealthDetailTab,
+  HealthErrorKind,
   HealthWindow,
 } from './types'
 
-export function HealthMonitor() {
+export interface HealthMonitorSearchState {
+  window?: HealthWindow
+  group?: string
+  model?: string
+  tab?: HealthDetailTab
+}
+
+export function HealthMonitor(props: {
+  search?: HealthMonitorSearchState
+  onSearchChange?: (patch: HealthMonitorSearchState) => void
+}) {
   const { t } = useTranslation()
 
-  const [windowValue, setWindowValue] = useState<HealthWindow>('24h')
-  const [selectedGroup, setSelectedGroup] = useState('')
-  const [selectedModel, setSelectedModel] = useState('')
+  const [localWindow, setLocalWindow] = useState<HealthWindow>('24h')
+  const [localGroup, setLocalGroup] = useState('')
+  const [localModel, setLocalModel] = useState('')
+  const [localTab, setLocalTab] = useState<HealthDetailTab>('channels')
+
+  const isControlled = props.onSearchChange !== undefined
+  const windowValue: HealthWindow = isControlled
+    ? (props.search?.window ?? '24h')
+    : localWindow
+  const selectedGroup = isControlled ? (props.search?.group ?? '') : localGroup
+  const selectedModel = isControlled ? (props.search?.model ?? '') : localModel
+  const activeTab: HealthDetailTab = isControlled
+    ? (props.search?.tab ?? 'channels')
+    : localTab
+
+  const setWindowValue = (next: HealthWindow) => {
+    if (props.onSearchChange) {
+      props.onSearchChange({ window: next })
+    } else {
+      setLocalWindow(next)
+    }
+  }
+  const setSelectedGroup = (next: string) => {
+    if (props.onSearchChange) {
+      props.onSearchChange({ group: next || undefined })
+    } else {
+      setLocalGroup(next)
+    }
+  }
+  const setSelectedModel = (next: string) => {
+    if (props.onSearchChange) {
+      props.onSearchChange({ model: next || undefined })
+    } else {
+      setLocalModel(next)
+    }
+  }
+  const setActiveTab = (next: HealthDetailTab) => {
+    if (props.onSearchChange) {
+      props.onSearchChange({ tab: next })
+    } else {
+      setLocalTab(next)
+    }
+  }
+
   const [includeIgnored, setIncludeIgnored] = useState(false)
   const [excludeUncached, setExcludeUncached] = useState(false)
+  const [errorKind, setErrorKind] = useState<HealthErrorKind>('all')
   const [groupSearch, setGroupSearch] = useState('')
   const [groupFilterMode, setGroupFilterMode] = useState<GroupFilterMode>('all')
-  const [activeTab, setActiveTab] = useState<HealthDetailTab>('channels')
   const [drawerChannel, setDrawerChannel] = useState<ChannelHealthItem | null>(
     null
   )
@@ -95,6 +148,7 @@ export function HealthMonitor() {
       windowValue,
       selectedGroup,
       selectedModel,
+      errorKind,
       includeIgnored,
       excludeUncached,
     ],
@@ -103,6 +157,7 @@ export function HealthMonitor() {
         window: windowValue,
         group: selectedGroup || undefined,
         model: selectedModel || undefined,
+        errorKind,
         includeIgnored,
         excludeUncached,
       }),
@@ -112,8 +167,15 @@ export function HealthMonitor() {
 
   const overview = overviewQuery.data
   const detail = detailQuery.data
-  const availableModels = overview?.available_models ?? []
+  const availableModels = useMemo(() => {
+    const list = overview?.available_models ?? []
+    if (selectedModel && !list.includes(selectedModel)) {
+      return [selectedModel, ...list]
+    }
+    return list
+  }, [overview?.available_models, selectedModel])
   const isRefreshing = overviewQuery.isFetching || detailQuery.isFetching
+  const hasQueryError = overviewQuery.isError || detailQuery.isError
 
   const handleRefresh = () => {
     void overviewQuery.refetch()
@@ -184,6 +246,17 @@ export function HealthMonitor() {
       <SectionPageLayout.Content>
         <div className='space-y-4'>
           <CollectorStatusBanner collector={overview?.collector} />
+
+          {hasQueryError && (
+            <Alert variant='destructive'>
+              <AlertCircle className='size-4' />
+              <AlertDescription className='text-xs'>
+                {t(
+                  'Failed to load health monitor data. Please try refreshing.'
+                )}
+              </AlertDescription>
+            </Alert>
+          )}
 
           {/* Global Filter Toolbar */}
           <div className='bg-card flex flex-wrap items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 shadow-xs'>
@@ -346,6 +419,7 @@ export function HealthMonitor() {
                           model: selectedModel || undefined,
                           startTs: detail?.window.start_ts,
                           endTs: detail?.window.end_ts,
+                          granularity: detail?.window.granularity,
                         })}
                       />
                     }
@@ -433,6 +507,8 @@ export function HealthMonitor() {
                       windowSpec={detail?.window}
                       group={selectedGroup}
                       model={selectedModel}
+                      errorKind={errorKind}
+                      onErrorKindChange={setErrorKind}
                       includeIgnored={includeIgnored}
                       loading={detailQuery.isLoading}
                     />

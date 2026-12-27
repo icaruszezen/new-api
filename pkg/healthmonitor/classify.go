@@ -11,8 +11,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 )
 
-const statusOriginConnectionTimedOut = 522
-
 var (
 	reUUID            = regexp.MustCompile(`(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b`)
 	rePrefixedID      = regexp.MustCompile(`(?i)\b(?:req|chatcmpl|cmpl|resp|msg|run|call|trace|span|batch|file|ftjob|asst|thread|toolu|srvtoolu|gen)[_-][a-z0-9_-]{6,}\b`)
@@ -24,12 +22,11 @@ var (
 	reWhitespace      = regexp.MustCompile(`\s+`)
 )
 
-// ShouldIgnoreErrorLog classifies client/business errors that should be excluded from effective
-// health success rates (aligned with channelmonitor's ignore rules).
+// ShouldIgnoreErrorLog classifies strictly client-side / content-compliance errors that can be excluded
+// from effective health rates in the admin health monitor.
+// Unlike the public channelmonitor status page, upstream channel failures such as 401/404/522,
+// invalid upstream keys, exhausted upstream credit, or unsupported upstream models remain countable.
 func ShouldIgnoreErrorLog(statusCode int, errorType string, errorCode string, content string) bool {
-	if statusCode == http.StatusBadRequest || statusCode == statusOriginConnectionTimedOut {
-		return true
-	}
 	if strings.HasPrefix(errorCode, "channel:") {
 		return false
 	}
@@ -46,7 +43,7 @@ func ShouldIgnoreErrorLog(statusCode int, errorType string, errorCode string, co
 	}
 
 	switch statusCode {
-	case http.StatusUnauthorized, http.StatusNotFound, 499:
+	case http.StatusBadRequest, 499:
 		return true
 	}
 
@@ -64,9 +61,6 @@ func containsIgnoredErrorText(text string) bool {
 		"context cancelled",
 		"client cancelled",
 		"client canceled",
-		"unauthorized",
-		"invalid api key",
-		"invalid_api_key",
 		"content policy",
 		"content_policy",
 		"safety policy",
@@ -77,13 +71,6 @@ func containsIgnoredErrorText(text string) bool {
 		"maximum prompt length",
 		"group not allowed",
 		"group_not_allowed",
-		"does not support the requested model",
-		"model not supported",
-		"unsupported model",
-		"run out of credits",
-		"insufficient balance",
-		"insufficient quota",
-		"quota exceeded",
 	}
 	for _, needle := range needles {
 		if strings.Contains(text, needle) {
@@ -112,14 +99,23 @@ func NormalizeErrorMessage(raw string) string {
 }
 
 // BuildErrorFingerprint returns a deterministic 40-char hex hash for an error bucket row.
-func BuildErrorFingerprint(statusCode int, errorType string, errorCode string, normalizedMsg string, isRetryError bool, isIgnored bool) string {
-	payload := fmt.Sprintf("%d|%s|%s|%s|%t|%t",
+func BuildErrorFingerprint(
+	statusCode int,
+	errorType string,
+	errorCode string,
+	normalizedMsg string,
+	isRetryError bool,
+	isIgnored bool,
+	isRetryExhausted bool,
+) string {
+	payload := fmt.Sprintf("%d|%s|%s|%s|%t|%t|%t",
 		statusCode,
 		strings.ToLower(strings.TrimSpace(errorType)),
 		strings.ToLower(strings.TrimSpace(errorCode)),
 		strings.ToLower(strings.TrimSpace(normalizedMsg)),
 		isRetryError,
 		isIgnored,
+		isRetryExhausted,
 	)
 	sum := sha256.Sum256([]byte(payload))
 	return hex.EncodeToString(sum[:20])

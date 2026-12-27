@@ -43,6 +43,10 @@ import {
 import { useTranslation } from 'react-i18next'
 
 import type { SidebarData } from '@/components/layout/types'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+} from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { parseUiSkin } from '@/skins/registry'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -140,6 +144,10 @@ export function useSidebarData(): SidebarData {
             title: t('Health Monitor'),
             url: '/health-monitor',
             icon: HeartPulse,
+            requiredPermission: {
+              resource: ADMIN_PERMISSION_RESOURCES.CHANNEL,
+              action: ADMIN_PERMISSION_ACTIONS.READ,
+            },
           },
           {
             title: t('Channels'),

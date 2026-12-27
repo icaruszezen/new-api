@@ -188,7 +188,9 @@ type healthMonitorCollectHandler struct{}
 
 func (healthMonitorCollectHandler) Type() string { return model.SystemTaskTypeHealthMonitorCollect }
 
-func (healthMonitorCollectHandler) Enabled() bool { return true }
+func (healthMonitorCollectHandler) Enabled() bool {
+	return common.LogConsumeEnabled || constant.ErrorLogEnabled
+}
 
 func (healthMonitorCollectHandler) Interval() time.Duration { return 60 * time.Second }
 

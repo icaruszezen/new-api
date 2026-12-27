@@ -14,6 +14,13 @@ const (
 	Window7d  = "7d"
 )
 
+// Supported error kind filters.
+const (
+	ErrorKindAll   = model.HealthMonitorErrorKindAll
+	ErrorKindFinal = model.HealthMonitorErrorKindFinal
+	ErrorKindRetry = model.HealthMonitorErrorKindRetry
+)
+
 // Health status grades.
 const (
 	HealthStatusCritical = "critical"
@@ -104,15 +111,16 @@ type MetricSummary struct {
 	HealthStatus string `json:"health_status"`
 
 	// Volume & Success Rate (group/global = request-level; channel = attempt-level)
-	TotalCount       int64    `json:"total_count"`
-	SuccessCount     int64    `json:"success_count"`
-	ErrorCount       int64    `json:"error_count"`
-	IgnoredErrors    int64    `json:"ignored_errors"`
-	SuccessRate      *float64 `json:"success_rate"`
-	RawSuccessRate   *float64 `json:"raw_success_rate"`
-	AvgLatencyMs     int64    `json:"avg_latency_ms"`
-	AvgTtftMs        int64    `json:"avg_ttft_ms"`
-	TtftSampleCount  int64    `json:"ttft_sample_count"`
+	TotalCount         int64    `json:"total_count"`
+	SuccessCount       int64    `json:"success_count"`
+	ErrorCount         int64    `json:"error_count"`
+	IgnoredErrors      int64    `json:"ignored_errors"`
+	SuccessRate        *float64 `json:"success_rate"`
+	RawSuccessRate     *float64 `json:"raw_success_rate"`
+	AvgLatencyMs       int64    `json:"avg_latency_ms"`
+	LatencySampleCount int64    `json:"latency_sample_count"`
+	AvgTtftMs          int64    `json:"avg_ttft_ms"`
+	TtftSampleCount    int64    `json:"ttft_sample_count"`
 
 	// Cache metrics (read hit rate primary; write & total for hover/details)
 	CacheHitRate       *float64 `json:"cache_hit_rate"`
@@ -187,6 +195,7 @@ type ErrorSummaryItem struct {
 	SampleRequestId   string  `json:"sample_request_id"`
 	IsRetryError      bool    `json:"is_retry_error"`
 	IsIgnored         bool    `json:"is_ignored"`
+	IsRetryExhausted  bool    `json:"is_retry_exhausted"`
 	IsGroupLevel      bool    `json:"is_group_level"`
 	GroupName         string  `json:"group_name"`
 	ChannelId         int     `json:"channel_id"`
@@ -204,6 +213,7 @@ type RecentErrorItem struct {
 	LogType           int      `json:"log_type"`
 	IsRetryError      bool     `json:"is_retry_error"`
 	IsIgnored         bool     `json:"is_ignored"`
+	IsRetryExhausted  bool     `json:"is_retry_exhausted"`
 	IsGroupLevel      bool     `json:"is_group_level"`
 	GroupName         string   `json:"group_name"`
 	ChannelId         int      `json:"channel_id"`
@@ -261,6 +271,7 @@ type QueryParams struct {
 	Group           string
 	ChannelId       *int
 	Model           string
+	ErrorKind       string
 	IncludeIgnored  bool
 	ExcludeUncached bool
 	NowTs           int64
@@ -272,6 +283,7 @@ type RecentErrorsParams struct {
 	Group          string
 	ChannelId      *int
 	Model          string
+	ErrorKind      string
 	IncludeIgnored bool
 	Limit          int
 	NowTs          int64

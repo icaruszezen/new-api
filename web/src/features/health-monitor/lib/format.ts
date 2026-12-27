@@ -40,12 +40,35 @@ export function formatMs(ms: number | null | undefined): string {
   return `${Math.round(ms)}ms`
 }
 
+export function formatLatencyMs(
+  ms: number | null | undefined,
+  sampleCount?: number
+): string {
+  if (sampleCount !== undefined && sampleCount <= 0) return '--'
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '--'
+  if (ms === 0) {
+    return sampleCount !== undefined && sampleCount > 0 ? '<1s' : '--'
+  }
+  return formatMs(ms)
+}
+
 export function formatBucketLabel(ts: number, window: HealthWindow): string {
   const d = dayjs.unix(ts)
   if (window === '7d') {
     return d.format('MM-DD HH:00')
   }
   return d.format('HH:mm')
+}
+
+export function formatBucketTooltipTitle(
+  ts: number,
+  window: HealthWindow
+): string {
+  const d = dayjs.unix(ts)
+  if (window === '7d') {
+    return d.format('MM-DD HH:00')
+  }
+  return d.format('MM-DD HH:mm')
 }
 
 export function formatTimestamp(ts: number): string {
@@ -83,6 +106,7 @@ export function buildUsageLogsSearch(options: {
   errorOnly?: boolean
   startTs?: number
   endTs?: number
+  granularity?: number
 }) {
   const search: {
     group?: string
@@ -100,7 +124,7 @@ export function buildUsageLogsSearch(options: {
   if (typeof options.channelId === 'number' && options.channelId > 0) {
     search.channel = String(options.channelId)
   }
-  if (options.model) {
+  if (options.model && options.model !== 'unknown') {
     search.model = options.model
   }
   if (options.requestId) {
@@ -109,11 +133,16 @@ export function buildUsageLogsSearch(options: {
   if (options.errorOnly) {
     search.type = ['5', '8']
   }
+  // Usage logs search params expect Unix timestamps in milliseconds.
+  // endTs is the start of the final bucket, so extend by granularity to include the live bucket.
   if (options.startTs && options.startTs > 0) {
-    search.startTime = options.startTs
+    search.startTime = options.startTs * 1000
   }
   if (options.endTs && options.endTs > 0) {
-    search.endTime = options.endTs
+    const endSec =
+      options.endTs +
+      (options.granularity && options.granularity > 0 ? options.granularity : 0)
+    search.endTime = endSec * 1000
   }
   return search
 }

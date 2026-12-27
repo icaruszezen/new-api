@@ -37,7 +37,7 @@ type aggCounters struct {
 	ttftCount                int64
 }
 
-func (c *aggCounters) addBucket(b model.HealthMonitorBucket) {
+func (c *aggCounters) addAgg(b model.HealthMonitorBucketAgg) {
 	c.successCount += b.SuccessCount
 	c.finalErrorCount += b.FinalErrorCount
 	c.finalIgnoredErrorCount += b.FinalIgnoredErrorCount
@@ -154,6 +154,7 @@ func (c aggCounters) toSummary(channelMode bool, includeIgnored bool, excludeUnc
 		SuccessRate:         activeRate,
 		RawSuccessRate:      rawRate,
 		AvgLatencyMs:        avgLatencyMs,
+		LatencySampleCount:  c.useTimeCount,
 		AvgTtftMs:           avgTtftMs,
 		TtftSampleCount:     c.ttftCount,
 		CacheHitRate:        cacheHitRate,
@@ -211,6 +212,14 @@ func loadChannelCatalog() (*channelCatalog, error) {
 	return cat, nil
 }
 
+func isCollectorSyncingCrossInstance() bool {
+	if IsSyncing() {
+		return true
+	}
+	active, err := model.HasActiveHealthMonitorTask()
+	return err == nil && active
+}
+
 func loadCollectorStatus() (CollectorStatus, error) {
 	state, err := model.GetHealthMonitorState()
 	if err != nil {
@@ -221,7 +230,7 @@ func loadCollectorStatus() (CollectorStatus, error) {
 		ErrorLogEnabled:     constant.ErrorLogEnabled,
 		BackfillCompleted:   state.BackfillCompletedAt > 0,
 		BackfillCompletedAt: state.BackfillCompletedAt,
-		Syncing:             IsSyncing(),
+		Syncing:             isCollectorSyncingCrossInstance(),
 		LastSyncAt:          state.LastSyncAt,
 		LastSyncError:       state.LastSyncError,
 		LastProcessedRows:   state.LastProcessedRows,
@@ -244,7 +253,7 @@ func QueryOverview(params QueryParams) (*OverviewResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	buckets, err := model.QueryHealthMonitorBuckets(window.Granularity, window.StartTs, window.EndTs, "", nil, strings.TrimSpace(params.Model))
+	groupAggs, err := model.QueryHealthMonitorGroupAggs(window.Granularity, window.StartTs, window.EndTs, strings.TrimSpace(params.Model))
 	if err != nil {
 		return nil, err
 	}
@@ -257,24 +266,18 @@ func QueryOverview(params QueryParams) (*OverviewResponse, error) {
 	}
 
 	var globalCounters aggCounters
-	groupCounters := make(map[string]*aggCounters)
-	for _, b := range buckets {
-		globalCounters.addBucket(b)
-		gc, ok := groupCounters[b.GroupName]
-		if !ok {
-			gc = &aggCounters{}
-			groupCounters[b.GroupName] = gc
-		}
-		gc.addBucket(b)
-		catalog.groups[b.GroupName] = struct{}{}
+	groupCounters := make(map[string]aggCounters, len(groupAggs))
+	for _, agg := range groupAggs {
+		globalCounters.addAgg(agg)
+		gc := groupCounters[agg.GroupName]
+		gc.addAgg(agg)
+		groupCounters[agg.GroupName] = gc
+		catalog.groups[agg.GroupName] = struct{}{}
 	}
 
 	groupItems := make([]GroupHealthItem, 0, len(catalog.groups))
 	for groupName := range catalog.groups {
-		var counters aggCounters
-		if gc, ok := groupCounters[groupName]; ok {
-			counters = *gc
-		}
+		counters := groupCounters[groupName]
 		chList := catalog.byGroup[groupName]
 		enabledCount := 0
 		for _, ch := range chList {
@@ -321,6 +324,7 @@ func QueryDetail(params QueryParams) (*DetailResponse, error) {
 	window := ResolveWindow(params.Window, nowTs)
 	groupName := strings.TrimSpace(params.Group)
 	modelName := strings.TrimSpace(params.Model)
+	errorKind := normalizeErrorKind(params.ErrorKind)
 
 	isChannelScope := params.ChannelId != nil && *params.ChannelId > 0
 	scope := "global"
@@ -334,59 +338,51 @@ func QueryDetail(params QueryParams) (*DetailResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	buckets, err := model.QueryHealthMonitorBuckets(window.Granularity, window.StartTs, window.EndTs, groupName, params.ChannelId, modelName)
+
+	trendAggs, err := model.QueryHealthMonitorTrendAggs(window.Granularity, window.StartTs, window.EndTs, groupName, params.ChannelId, modelName)
 	if err != nil {
 		return nil, err
 	}
-	errorRows, err := model.QueryHealthMonitorErrors(window.Granularity, window.StartTs, window.EndTs, groupName, params.ChannelId, modelName, params.IncludeIgnored)
+	modelAggs, err := model.QueryHealthMonitorModelAggs(window.Granularity, window.StartTs, window.EndTs, groupName, params.ChannelId, modelName)
+	if err != nil {
+		return nil, err
+	}
+	var channelAggs []model.HealthMonitorBucketAgg
+	if !isChannelScope {
+		channelAggs, err = model.QueryHealthMonitorChannelAggs(window.Granularity, window.StartTs, window.EndTs, groupName, modelName)
+		if err != nil {
+			return nil, err
+		}
+	}
+	errorAggs, totalErrCount, err := model.QueryHealthMonitorErrorAggs(
+		window.Granularity,
+		window.StartTs,
+		window.EndTs,
+		groupName,
+		params.ChannelId,
+		modelName,
+		params.IncludeIgnored,
+		errorKind,
+		MaxErrorSummaryItems,
+	)
 	if err != nil {
 		return nil, err
 	}
 
 	var targetCounters aggCounters
-	trendByTs := make(map[int64]*aggCounters)
-	channelCounters := make(map[int]*aggCounters)
-	modelCounters := make(map[string]*aggCounters)
-
-	for _, b := range buckets {
-		targetCounters.addBucket(b)
-
-		tc, ok := trendByTs[b.BucketTs]
-		if !ok {
-			tc = &aggCounters{}
-			trendByTs[b.BucketTs] = tc
-		}
-		tc.addBucket(b)
-
-		if b.ChannelId > 0 {
-			cc, ok := channelCounters[b.ChannelId]
-			if !ok {
-				cc = &aggCounters{}
-				channelCounters[b.ChannelId] = cc
-			}
-			cc.addBucket(b)
-		}
-
-		mKey := b.ModelName
-		if mKey == "" {
-			mKey = "unknown"
-		}
-		mc, ok := modelCounters[mKey]
-		if !ok {
-			mc = &aggCounters{}
-			modelCounters[mKey] = mc
-		}
-		mc.addBucket(b)
+	trendByTs := make(map[int64]aggCounters, len(trendAggs))
+	for _, agg := range trendAggs {
+		targetCounters.addAgg(agg)
+		tc := trendByTs[agg.BucketTs]
+		tc.addAgg(agg)
+		trendByTs[agg.BucketTs] = tc
 	}
 
 	// Build aligned trend points across [StartTs, EndTs].
 	trend := make([]TrendPoint, 0, window.BucketCount)
 	step := int64(window.Granularity)
 	for ts := window.StartTs; ts <= window.EndTs; ts += step {
-		var counters aggCounters
-		if tc, ok := trendByTs[ts]; ok {
-			counters = *tc
-		}
+		counters := trendByTs[ts]
 		summary := counters.toSummary(isChannelScope, params.IncludeIgnored, params.ExcludeUncached)
 		retryCount := summary.RetriedRequestCount
 		if isChannelScope {
@@ -406,9 +402,28 @@ func QueryDetail(params QueryParams) (*DetailResponse, error) {
 	}
 
 	// Build channels list (populated for global and group scopes).
+	channelCounters := make(map[int]*aggCounters, len(channelAggs))
+	for _, agg := range channelAggs {
+		cc := &aggCounters{}
+		cc.addAgg(agg)
+		channelCounters[agg.ChannelId] = cc
+	}
 	channels := buildChannelHealthItems(catalog, groupName, channelCounters, params.IncludeIgnored, params.ExcludeUncached, isChannelScope)
 
 	// Build model breakdown list.
+	modelCounters := make(map[string]*aggCounters, len(modelAggs))
+	for _, agg := range modelAggs {
+		mKey := agg.ModelName
+		if mKey == "" {
+			mKey = "unknown"
+		}
+		mc, ok := modelCounters[mKey]
+		if !ok {
+			mc = &aggCounters{}
+			modelCounters[mKey] = mc
+		}
+		mc.addAgg(agg)
+	}
 	modelItems := make([]ModelHealthItem, 0, len(modelCounters))
 	for mName, mc := range modelCounters {
 		modelItems = append(modelItems, ModelHealthItem{
@@ -428,8 +443,42 @@ func QueryDetail(params QueryParams) (*DetailResponse, error) {
 		return modelItems[i].ModelName < modelItems[j].ModelName
 	})
 
-	// Aggregate error fingerprints across buckets within the window.
-	errItems, totalErrCount := aggregateErrorSummaries(errorRows, catalog)
+	// Map SQL-aggregated error summaries into response DTOs.
+	errItems := make([]ErrorSummaryItem, 0, len(errorAggs))
+	for _, agg := range errorAggs {
+		chName := ""
+		if agg.ChannelId > 0 {
+			if ch, exists := catalog.byId[agg.ChannelId]; exists {
+				chName = ch.Name
+			} else {
+				chName = fmt.Sprintf("#%d", agg.ChannelId)
+			}
+		}
+		var share float64
+		if totalErrCount > 0 {
+			share = roundTwoDecimals(float64(agg.TotalCount) / float64(totalErrCount) * 100)
+		}
+		errItems = append(errItems, ErrorSummaryItem{
+			FingerprintHash:   agg.FingerprintHash,
+			StatusCode:        agg.StatusCode,
+			ErrorType:         agg.ErrorType,
+			ErrorCode:         agg.ErrorCode,
+			NormalizedMessage: agg.NormalizedMessage,
+			SampleMessage:     agg.SampleMessage,
+			SampleRequestId:   agg.SampleRequestId,
+			IsRetryError:      agg.IsRetryError,
+			IsIgnored:         agg.IsIgnored,
+			IsRetryExhausted:  agg.IsRetryExhausted,
+			IsGroupLevel:      agg.ChannelId == 0,
+			GroupName:         agg.GroupName,
+			ChannelId:         agg.ChannelId,
+			ChannelName:       chName,
+			ModelName:         agg.ModelName,
+			Count:             agg.TotalCount,
+			Share:             share,
+			LastSeenAt:        agg.MaxLastSeenAt,
+		})
+	}
 
 	resp := &DetailResponse{
 		Window:          window,
@@ -563,85 +612,20 @@ func buildChannelHealthItems(
 	return items
 }
 
-func aggregateErrorSummaries(rows []model.HealthMonitorError, catalog *channelCatalog) ([]ErrorSummaryItem, int64) {
-	type errGroupKey struct {
-		groupName       string
-		channelId       int
-		modelName       string
-		fingerprintHash string
+func normalizeErrorKind(kind string) string {
+	switch strings.TrimSpace(kind) {
+	case ErrorKindFinal:
+		return ErrorKindFinal
+	case ErrorKindRetry:
+		return ErrorKindRetry
+	default:
+		return ErrorKindAll
 	}
-	merged := make(map[errGroupKey]*ErrorSummaryItem)
-	var totalCount int64
-
-	for _, row := range rows {
-		totalCount += row.Count
-		key := errGroupKey{
-			groupName:       row.GroupName,
-			channelId:       row.ChannelId,
-			modelName:       row.ModelName,
-			fingerprintHash: row.FingerprintHash,
-		}
-		item, ok := merged[key]
-		if !ok {
-			chName := ""
-			if row.ChannelId > 0 {
-				if ch, exists := catalog.byId[row.ChannelId]; exists {
-					chName = ch.Name
-				} else {
-					chName = fmt.Sprintf("#%d", row.ChannelId)
-				}
-			}
-			item = &ErrorSummaryItem{
-				FingerprintHash:   row.FingerprintHash,
-				StatusCode:        row.StatusCode,
-				ErrorType:         row.ErrorType,
-				ErrorCode:         row.ErrorCode,
-				NormalizedMessage: row.NormalizedMessage,
-				SampleMessage:     row.SampleMessage,
-				SampleRequestId:   row.SampleRequestId,
-				IsRetryError:      row.IsRetryError,
-				IsIgnored:         row.IsIgnored,
-				IsGroupLevel:      row.ChannelId == 0,
-				GroupName:         row.GroupName,
-				ChannelId:         row.ChannelId,
-				ChannelName:       chName,
-				ModelName:         row.ModelName,
-				Count:             0,
-				LastSeenAt:        row.LastSeenAt,
-			}
-			merged[key] = item
-		}
-		item.Count += row.Count
-		if row.LastSeenAt >= item.LastSeenAt {
-			item.LastSeenAt = row.LastSeenAt
-			item.SampleMessage = row.SampleMessage
-			item.SampleRequestId = row.SampleRequestId
-		}
-	}
-
-	items := make([]ErrorSummaryItem, 0, len(merged))
-	for _, item := range merged {
-		if totalCount > 0 {
-			item.Share = roundTwoDecimals(float64(item.Count) / float64(totalCount) * 100)
-		}
-		items = append(items, *item)
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Count != items[j].Count {
-			return items[i].Count > items[j].Count
-		}
-		if items[i].LastSeenAt != items[j].LastSeenAt {
-			return items[i].LastSeenAt > items[j].LastSeenAt
-		}
-		return items[i].FingerprintHash < items[j].FingerprintHash
-	})
-	if len(items) > MaxErrorSummaryItems {
-		items = items[:MaxErrorSummaryItems]
-	}
-	return items, totalCount
 }
 
 // QueryRecentErrors fetches raw recent error/retry logs directly from LOG_DB for drawer inspection.
+// When client-ignored errors are excluded, it scans up to 5 bounded pages so bursts of ignored 400s
+// do not hide recent effective upstream failures.
 func QueryRecentErrors(params RecentErrorsParams) (*RecentErrorsResponse, error) {
 	nowTs := params.NowTs
 	if nowTs <= 0 {
@@ -655,88 +639,103 @@ func QueryRecentErrors(params RecentErrorsParams) (*RecentErrorsResponse, error)
 	if limit > MaxRecentErrors {
 		limit = MaxRecentErrors
 	}
+	errorKind := normalizeErrorKind(params.ErrorKind)
 
 	catalog, err := loadChannelCatalog()
 	if err != nil {
 		return nil, err
 	}
 
-	fetchLimit := limit
+	pageSize := limit
+	maxPages := 1
 	if !params.IncludeIgnored {
-		fetchLimit = min(limit*4, 200)
+		pageSize = max(limit*2, 100)
+		maxPages = 5
 	}
 
-	rawRows, err := model.QueryHealthMonitorRecentErrorLogs(
-		window.StartTs,
-		nowTs,
-		strings.TrimSpace(params.Group),
-		params.ChannelId,
-		strings.TrimSpace(params.Model),
-		fetchLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	items := make([]RecentErrorItem, 0, min(len(rawRows), limit))
-	for _, row := range rawRows {
-		var other parsedLogOther
-		if strings.TrimSpace(row.Other) != "" {
-			_ = common.UnmarshalJsonStr(row.Other, &other)
+	items := make([]RecentErrorItem, 0, limit)
+	for page := 0; page < maxPages && len(items) < limit; page++ {
+		rawRows, err := model.QueryHealthMonitorRecentErrorLogs(
+			window.StartTs,
+			nowTs,
+			strings.TrimSpace(params.Group),
+			params.ChannelId,
+			strings.TrimSpace(params.Model),
+			errorKind,
+			pageSize,
+			page*pageSize,
+		)
+		if err != nil {
+			return nil, err
 		}
-		isRetry := row.Type == model.LogTypeRetry
-		statusCode, errType, errCode, effectiveMsg := extractErrorDetails(model.HealthMonitorLogRow{
-			Content: row.Content,
-			Other:   row.Other,
-		}, other)
-		isMaskedRetryExhausted := !isRetry && other.AdminInfo != nil && other.AdminInfo.RetryExhaustedReason != ""
-		ignored := !isMaskedRetryExhausted && ShouldIgnoreErrorLog(statusCode, errType, errCode, effectiveMsg)
-		if !params.IncludeIgnored && ignored {
-			continue
+		if len(rawRows) == 0 {
+			break
 		}
 
-		chName := ""
-		if row.ChannelId > 0 {
-			if ch, ok := catalog.byId[row.ChannelId]; ok {
-				chName = ch.Name
-			} else {
-				chName = fmt.Sprintf("#%d", row.ChannelId)
+		for _, row := range rawRows {
+			var other parsedLogOther
+			if strings.TrimSpace(row.Other) != "" {
+				_ = common.UnmarshalJsonStr(row.Other, &other)
+			}
+			isRetry := row.Type == model.LogTypeRetry
+			statusCode, errType, errCode, effectiveMsg := extractErrorDetails(model.HealthMonitorLogRow{
+				Content: row.Content,
+				Other:   row.Other,
+			}, other)
+			isRetryExhausted := !isRetry && row.ChannelId == 0 && other.AdminInfo != nil && strings.TrimSpace(other.AdminInfo.RetryExhaustedReason) != ""
+			ignored := ShouldIgnoreErrorLog(statusCode, errType, errCode, effectiveMsg)
+			if !params.IncludeIgnored && ignored {
+				continue
+			}
+
+			chName := ""
+			if row.ChannelId > 0 {
+				if ch, ok := catalog.byId[row.ChannelId]; ok {
+					chName = ch.Name
+				} else {
+					chName = fmt.Sprintf("#%d", row.ChannelId)
+				}
+			}
+
+			realErr := ""
+			retryReason := ""
+			if other.AdminInfo != nil {
+				realErr = strings.TrimSpace(other.AdminInfo.RealError)
+				retryReason = strings.TrimSpace(other.AdminInfo.RetryExhaustedReason)
+			}
+
+			items = append(items, RecentErrorItem{
+				Id:                row.Id,
+				CreatedAt:         row.CreatedAt,
+				LogType:           row.Type,
+				IsRetryError:      isRetry,
+				IsIgnored:         ignored,
+				IsRetryExhausted:  isRetryExhausted,
+				IsGroupLevel:      row.ChannelId == 0,
+				GroupName:         normalizeGroupName(row.Group),
+				ChannelId:         row.ChannelId,
+				ChannelName:       chName,
+				ModelName:         row.ModelName,
+				Username:          row.Username,
+				TokenName:         row.TokenName,
+				UseTime:           row.UseTime,
+				IsStream:          row.IsStream,
+				RequestId:         row.RequestId,
+				UpstreamRequestId: row.UpstreamRequestId,
+				StatusCode:        statusCode,
+				ErrorType:         errType,
+				ErrorCode:         errCode,
+				Message:           strings.TrimSpace(row.Content),
+				RealError:         realErr,
+				RetryReason:       retryReason,
+				UseChannel:        parseUseChannelStrings(other),
+			})
+			if len(items) >= limit {
+				break
 			}
 		}
 
-		realErr := ""
-		retryReason := ""
-		if other.AdminInfo != nil {
-			realErr = strings.TrimSpace(other.AdminInfo.RealError)
-			retryReason = strings.TrimSpace(other.AdminInfo.RetryExhaustedReason)
-		}
-
-		items = append(items, RecentErrorItem{
-			Id:                row.Id,
-			CreatedAt:         row.CreatedAt,
-			LogType:           row.Type,
-			IsRetryError:      isRetry,
-			IsIgnored:         ignored,
-			IsGroupLevel:      row.ChannelId == 0,
-			GroupName:         normalizeGroupName(row.Group),
-			ChannelId:         row.ChannelId,
-			ChannelName:       chName,
-			ModelName:         row.ModelName,
-			Username:          row.Username,
-			TokenName:         row.TokenName,
-			UseTime:           row.UseTime,
-			IsStream:          row.IsStream,
-			RequestId:         row.RequestId,
-			UpstreamRequestId: row.UpstreamRequestId,
-			StatusCode:        statusCode,
-			ErrorType:         errType,
-			ErrorCode:         errCode,
-			Message:           strings.TrimSpace(row.Content),
-			RealError:         realErr,
-			RetryReason:       retryReason,
-			UseChannel:        parseUseChannelStrings(other),
-		})
-		if len(items) >= limit {
+		if len(rawRows) < pageSize {
 			break
 		}
 	}

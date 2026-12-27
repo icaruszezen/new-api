@@ -23,10 +23,18 @@ func parseHealthMonitorQueryParams(c *gin.Context) (healthmonitor.QueryParams, s
 	var channelId *int
 	if rawChannelId := strings.TrimSpace(c.Query("channel_id")); rawChannelId != "" {
 		parsed, err := strconv.Atoi(rawChannelId)
-		if err != nil || parsed < 0 {
+		if err != nil || parsed <= 0 {
 			return healthmonitor.QueryParams{}, "invalid channel_id parameter"
 		}
 		channelId = &parsed
+	}
+
+	errorKind := strings.TrimSpace(c.Query("error_kind"))
+	if errorKind != "" &&
+		errorKind != healthmonitor.ErrorKindAll &&
+		errorKind != healthmonitor.ErrorKindFinal &&
+		errorKind != healthmonitor.ErrorKindRetry {
+		return healthmonitor.QueryParams{}, "invalid error_kind parameter"
 	}
 
 	includeIgnored, _ := strconv.ParseBool(c.Query("include_ignored"))
@@ -37,6 +45,7 @@ func parseHealthMonitorQueryParams(c *gin.Context) (healthmonitor.QueryParams, s
 		Group:           strings.TrimSpace(c.Query("group")),
 		ChannelId:       channelId,
 		Model:           strings.TrimSpace(c.Query("model")),
+		ErrorKind:       errorKind,
 		IncludeIgnored:  includeIgnored,
 		ExcludeUncached: excludeUncached,
 	}, ""
@@ -106,6 +115,7 @@ func GetHealthMonitorRecentErrors(c *gin.Context) {
 		Group:          params.Group,
 		ChannelId:      params.ChannelId,
 		Model:          params.Model,
+		ErrorKind:      params.ErrorKind,
 		IncludeIgnored: params.IncludeIgnored,
 		Limit:          limit,
 	})

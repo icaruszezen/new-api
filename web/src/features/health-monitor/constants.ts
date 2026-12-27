@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type {
   GroupFilterMode,
+  HealthErrorKind,
   HealthStatus,
   HealthWindow,
   TrendMetricKey,
@@ -40,6 +41,15 @@ export const GROUP_FILTER_OPTIONS: readonly {
   { value: 'all', labelKey: 'All' },
   { value: 'active', labelKey: 'With traffic' },
   { value: 'abnormal', labelKey: 'Abnormal only' },
+] as const
+
+export const ERROR_KIND_OPTIONS: readonly {
+  value: HealthErrorKind
+  labelKey: string
+}[] = [
+  { value: 'all', labelKey: 'All errors' },
+  { value: 'final', labelKey: 'Final failures' },
+  { value: 'retry', labelKey: 'Retry failures' },
 ] as const
 
 export const TREND_METRIC_OPTIONS: readonly {

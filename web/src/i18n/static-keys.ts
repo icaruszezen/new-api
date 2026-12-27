@@ -618,6 +618,10 @@ export const STATIC_I18N_KEYS = [
   'Zhipu GLM',
 
   // Admin health monitor dynamic option and status labels
+  'Health monitor collection',
+  'All errors',
+  'Final failures',
+  'Retry failures',
   'Last 1 hour',
   'Last 6 hours',
   'Last 24 hours',

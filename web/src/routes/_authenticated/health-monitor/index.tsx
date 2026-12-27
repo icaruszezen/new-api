@@ -17,20 +17,64 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { createFileRoute, redirect } from '@tanstack/react-router'
+import z from 'zod'
 
-import { HealthMonitor } from '@/features/health-monitor'
+import {
+  HealthMonitor,
+  type HealthMonitorSearchState,
+} from '@/features/health-monitor'
+import {
+  ADMIN_PERMISSION_ACTIONS,
+  ADMIN_PERMISSION_RESOURCES,
+  hasPermission,
+} from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
+const healthMonitorSearchSchema = z.object({
+  window: z.enum(['1h', '6h', '24h', '7d']).optional().catch(undefined),
+  group: z.string().optional().catch(undefined),
+  model: z.string().optional().catch(undefined),
+  tab: z.enum(['channels', 'models', 'errors']).optional().catch(undefined),
+})
+
+function HealthMonitorRouteComponent() {
+  const search = Route.useSearch()
+  const navigate = Route.useNavigate()
+
+  const handleSearchChange = (patch: HealthMonitorSearchState) => {
+    void navigate({
+      search: (prev) => ({
+        ...prev,
+        ...patch,
+      }),
+      replace: true,
+    })
+  }
+
+  return (
+    <HealthMonitor search={search} onSearchChange={handleSearchChange} />
+  )
+}
+
 export const Route = createFileRoute('/_authenticated/health-monitor/')({
+  validateSearch: healthMonitorSearchSchema,
   beforeLoad: () => {
     const { auth } = useAuthStore.getState()
 
-    if (!auth.user || auth.user.role < ROLE.ADMIN) {
+    if (
+      !auth.user ||
+      auth.user.role < ROLE.ADMIN ||
+      !hasPermission(
+        auth.user,
+        ADMIN_PERMISSION_RESOURCES.CHANNEL,
+        ADMIN_PERMISSION_ACTIONS.READ
+      )
+    ) {
       throw redirect({
         to: '/403',
       })
     }
   },
-  component: HealthMonitor,
+  component: HealthMonitorRouteComponent,
 })

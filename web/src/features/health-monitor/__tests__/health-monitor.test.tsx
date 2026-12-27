@@ -44,9 +44,21 @@ vi.mock('../api', () => ({
 }))
 
 vi.mock('@tanstack/react-router', () => ({
-  Link: (props: { children?: ReactNode; to?: string }) => (
-    <a href={props.to ?? '#'}>{props.children}</a>
-  ),
+  Link: (
+    props: {
+      children?: ReactNode
+      to?: string
+      search?: unknown
+      params?: unknown
+    } & Record<string, unknown>
+  ) => {
+    const { children, to, search: _search, params: _params, ...rest } = props
+    return (
+      <a href={to ?? '#'} {...rest}>
+        {children}
+      </a>
+    )
+  },
 }))
 
 vi.mock('@visactor/react-vchart', () => ({
@@ -69,6 +81,7 @@ function makeSummary(overrides: Partial<MetricSummary> = {}): MetricSummary {
     success_rate: 99,
     raw_success_rate: 97.06,
     avg_latency_ms: 1200,
+    latency_sample_count: 99,
     avg_ttft_ms: 350,
     ttft_sample_count: 80,
     cache_hit_rate: 45,
@@ -208,6 +221,7 @@ function makeDetail(
         sample_request_id: 'req-err-1',
         is_retry_error: true,
         is_ignored: false,
+        is_retry_exhausted: false,
         is_group_level: false,
         group_name: 'vip',
         channel_id: 101,
@@ -216,6 +230,26 @@ function makeDetail(
         count: 8,
         share: 80,
         last_seen_at: 1766800150,
+      },
+      {
+        fingerprint_hash: 'def456',
+        status_code: 429,
+        error_type: 'service_unavailable',
+        error_code: 'service_unavailable',
+        normalized_message: 'upstream 429 rate limit exceeded',
+        sample_message: 'upstream 429 rate limit exceeded',
+        sample_request_id: 'req-err-2',
+        is_retry_error: false,
+        is_ignored: false,
+        is_retry_exhausted: true,
+        is_group_level: true,
+        group_name: 'vip',
+        channel_id: 0,
+        channel_name: '',
+        model_name: 'gpt-4o',
+        count: 2,
+        share: 20,
+        last_seen_at: 1766800160,
       },
     ],
     total_error_count: 10,
@@ -239,6 +273,7 @@ function makeRecentErrors(): HealthRecentErrorsResponse {
         log_type: 8,
         is_retry_error: true,
         is_ignored: false,
+        is_retry_exhausted: false,
         is_group_level: false,
         group_name: 'vip',
         channel_id: 101,
@@ -360,7 +395,7 @@ describe('HealthMonitor page interactions', () => {
       await screen.findByText('upstream 502 bad gateway <id>')
     ).toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: /^Sample$/i }))
+    await user.click(screen.getAllByRole('button', { name: /^Sample$/i })[0])
     expect(
       screen.getByText('upstream 502 bad gateway req_abc123456')
     ).toBeInTheDocument()
@@ -392,5 +427,61 @@ describe('HealthMonitor page interactions', () => {
     expect(
       await screen.findByRole('heading', { name: /#101 OpenAI Primary/i })
     ).toBeInTheDocument()
+  })
+
+  test('error stage filter switches detail query between all, final, and retry failures and badges retry exhausted items', async () => {
+    const user = userEvent.setup()
+    renderHealthMonitor()
+
+    await screen.findByText('OpenAI Primary')
+    await user.click(screen.getByRole('tab', { name: /Error summary/i }))
+
+    expect(await screen.findByText(/Retry exhausted/i)).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: /Final failures/i }))
+
+    await waitFor(() => {
+      expect(apiMocks.getHealthMonitorDetail).toHaveBeenCalledWith(
+        expect.objectContaining({ errorKind: 'final' })
+      )
+    })
+  })
+
+  test('pressing Enter on a link button inside a channel row does not open the channel drawer', async () => {
+    const user = userEvent.setup()
+    renderHealthMonitor()
+
+    await screen.findByText('OpenAI Primary')
+    const usageLogsLink = screen.getByLabelText(/View usage logs/i)
+    usageLogsLink.focus()
+    await user.keyboard('{Enter}')
+
+    expect(
+      screen.queryByRole('heading', { name: /#101 OpenAI Primary/i })
+    ).not.toBeInTheDocument()
+  })
+
+  test('preserves a selected model option in the select even when absent from the active window available_models', async () => {
+    const onSearchChange = vi.fn()
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <HealthMonitor
+            search={{ window: '1h', group: 'vip', model: 'legacy-model-x' }}
+            onSearchChange={onSearchChange}
+          />
+        </TooltipProvider>
+      </QueryClientProvider>
+    )
+
+    const modelSelect = await screen.findByLabelText(/Filter by model/i)
+    expect((modelSelect as HTMLSelectElement).value).toBe('legacy-model-x')
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /Last 7 days/i }))
+    expect(onSearchChange).toHaveBeenCalledWith({ window: '7d' })
   })
 })

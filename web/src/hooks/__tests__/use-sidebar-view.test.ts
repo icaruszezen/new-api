@@ -51,6 +51,14 @@ function generalUrls() {
     .filter((url): url is string => typeof url === 'string')
 }
 
+function adminUrls() {
+  const { result } = renderHook(() => useSidebarView())
+  const admin = result.current.navGroups.find((group) => group.id === 'admin')
+  return (admin?.items ?? [])
+    .map((item) => ('url' in item ? item.url : undefined))
+    .filter((url): url is string => typeof url === 'string')
+}
+
 describe('useSidebarView first-token errors', () => {
   afterEach(() => {
     useAuthStore.getState().auth.reset()
@@ -64,5 +72,34 @@ describe('useSidebarView first-token errors', () => {
   test('shows first-token errors to admins', () => {
     setUser(ROLE.ADMIN)
     expect(generalUrls()).toContain('/first-token-errors')
+  })
+
+  test('hides health monitor when admin lacks channel:read permission and shows it when granted or super admin', () => {
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'subadmin',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { read: false },
+        },
+      },
+    })
+    expect(adminUrls()).not.toContain('/health-monitor')
+
+    useAuthStore.getState().auth.setUser({
+      id: 2,
+      username: 'subadmin',
+      role: ROLE.ADMIN,
+      permissions: {
+        admin_permissions: {
+          channel: { read: true },
+        },
+      },
+    })
+    expect(adminUrls()).toContain('/health-monitor')
+
+    setUser(ROLE.SUPER_ADMIN)
+    expect(adminUrls()).toContain('/health-monitor')
   })
 })

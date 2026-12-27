@@ -36,6 +36,7 @@ import { cn } from '@/lib/utils'
 
 import {
   formatCompactNumber,
+  formatLatencyMs,
   formatMs,
   formatPercent,
   getRateToneClass,
@@ -78,23 +79,39 @@ export function KpiOverview(props: {
       className='grid grid-cols-2 gap-3 lg:grid-cols-5'
     >
       {/* Total Requests & Latency */}
-      <Card className='py-3 shadow-xs'>
-        <CardContent className='space-y-1 px-4'>
-          <div className='text-muted-foreground flex items-center justify-between text-xs'>
-            <span>{t('Total requests')}</span>
-            <Activity className='size-3.5 shrink-0' aria-hidden='true' />
+      <Tooltip>
+        <TooltipTrigger
+          render={
+            <Card className='cursor-default py-3 shadow-xs'>
+              <CardContent className='space-y-1 px-4'>
+                <div className='text-muted-foreground flex items-center justify-between text-xs'>
+                  <span>{t('Total requests')}</span>
+                  <Activity className='size-3.5 shrink-0' aria-hidden='true' />
+                </div>
+                <div className='text-xl font-semibold tracking-tight tabular-nums sm:text-2xl'>
+                  {formatCompactNumber(totalCount)}
+                </div>
+                <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 text-[11px] tabular-nums'>
+                  <span>
+                    {t('Avg latency')}:{' '}
+                    {formatLatencyMs(s?.avg_latency_ms, s?.latency_sample_count)}
+                  </span>
+                  <span>TTFT: {formatMs(s?.avg_ttft_ms)}</span>
+                </div>
+              </CardContent>
+            </Card>
+          }
+        />
+        <TooltipContent side='bottom' className='max-w-xs'>
+          <div className='space-y-1 text-xs'>
+            <div>
+              {t(
+                'Avg latency is estimated from second-precision consumption logs (with streaming TTFT as a lower bound for sub-second requests).'
+              )}
+            </div>
           </div>
-          <div className='text-xl font-semibold tracking-tight tabular-nums sm:text-2xl'>
-            {formatCompactNumber(totalCount)}
-          </div>
-          <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 text-[11px] tabular-nums'>
-            <span>
-              {t('Avg latency')}: {formatMs(s?.avg_latency_ms)}
-            </span>
-            <span>TTFT: {formatMs(s?.avg_ttft_ms)}</span>
-          </div>
-        </CardContent>
-      </Card>
+        </TooltipContent>
+      </Tooltip>
 
       {/* Success Rate */}
       <Card className='py-3 shadow-xs'>

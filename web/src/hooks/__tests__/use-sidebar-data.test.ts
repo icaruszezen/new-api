@@ -94,6 +94,15 @@ describe('useSidebarData ticket management', () => {
 
       expect(adminItemUrls()).toContain('/ticket-management')
       expect(adminItemUrls()).toContain('/health-monitor')
+
+      const { result } = renderHook(() => useSidebarData())
+      const admin = result.current.navGroups.find((group) => group.id === 'admin')
+      const healthItem = admin?.items.find(
+        (item) => 'url' in item && item.url === '/health-monitor'
+      )
+      expect(healthItem).toMatchObject({
+        requiredPermission: { resource: 'channel', action: 'read' },
+      })
     }
   )
 })

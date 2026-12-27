@@ -22,18 +22,25 @@ import { ChevronDown, ChevronUp, ExternalLink, RefreshCw } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 
 import { getHealthMonitorRecentErrors } from '../api'
+import { ERROR_KIND_OPTIONS } from '../constants'
 import {
   buildUsageLogsSearch,
   formatCompactNumber,
   formatTimestamp,
 } from '../lib/format'
-import type { ErrorSummaryItem, HealthWindow, WindowSpec } from '../types'
+import type {
+  ErrorSummaryItem,
+  HealthErrorKind,
+  HealthWindow,
+  WindowSpec,
+} from '../types'
 
 function statusBadgeClass(statusCode: number): string {
   if (statusCode >= 500) {
@@ -56,6 +63,8 @@ export function ErrorsTab(props: {
   group: string
   channelId?: number
   model: string
+  errorKind: HealthErrorKind
+  onErrorKindChange: (kind: HealthErrorKind) => void
   includeIgnored: boolean
   loading: boolean
 }) {
@@ -70,6 +79,7 @@ export function ErrorsTab(props: {
       props.group,
       props.channelId ?? 0,
       props.model,
+      props.errorKind,
       props.includeIgnored,
     ],
     queryFn: () =>
@@ -78,6 +88,7 @@ export function ErrorsTab(props: {
         group: props.group || undefined,
         channelId: props.channelId,
         model: props.model || undefined,
+        errorKind: props.errorKind,
         includeIgnored: props.includeIgnored,
         limit: 20,
       }),
@@ -136,6 +147,14 @@ export function ErrorsTab(props: {
                           ? t('Retry failure')
                           : t('Final failure')}
                       </Badge>
+                      {item.is_retry_exhausted && (
+                        <Badge
+                          variant='outline'
+                          className='border-rose-500/30 bg-rose-500/10 text-[10px] text-rose-700 dark:text-rose-400'
+                        >
+                          {t('Retry exhausted')}
+                        </Badge>
+                      )}
                       {item.is_group_level && (
                         <Badge variant='secondary' className='text-[10px]'>
                           {t('Group-level / No channel')}
@@ -257,6 +276,14 @@ export function ErrorsTab(props: {
         ))}
       </div>
     )
+  } else if (recentQuery.isError) {
+    content = (
+      <Alert variant='destructive'>
+        <AlertDescription className='text-xs'>
+          {t('Failed to load recent error logs')}
+        </AlertDescription>
+      </Alert>
+    )
   } else if (!recentQuery.data || recentQuery.data.items.length === 0) {
     content = (
       <div className='text-muted-foreground rounded-lg border border-dashed py-10 text-center text-xs'>
@@ -290,6 +317,14 @@ export function ErrorsTab(props: {
                 >
                   {log.is_retry_error ? t('Retry failure') : t('Final failure')}
                 </Badge>
+                {log.is_retry_exhausted && (
+                  <Badge
+                    variant='outline'
+                    className='border-rose-500/30 bg-rose-500/10 text-[10px] text-rose-700 dark:text-rose-400'
+                  >
+                    {t('Retry exhausted')}
+                  </Badge>
+                )}
                 {log.is_group_level && (
                   <Badge variant='secondary' className='text-[10px]'>
                     {t('Group-level / No channel')}
@@ -364,37 +399,65 @@ export function ErrorsTab(props: {
   return (
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div
-          role='group'
-          aria-label={t('Error view mode')}
-          className='bg-muted inline-flex rounded-lg p-0.5'
-        >
-          <button
-            type='button'
-            aria-pressed={subView === 'summary'}
-            onClick={() => setSubView('summary')}
-            className={cn(
-              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-              subView === 'summary'
-                ? 'bg-background text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
+        <div className='flex flex-wrap items-center gap-2'>
+          <div
+            role='group'
+            aria-label={t('Error view mode')}
+            className='bg-muted inline-flex rounded-lg p-0.5'
           >
-            {t('Top error patterns')} ({props.errors.length})
-          </button>
-          <button
-            type='button'
-            aria-pressed={subView === 'recent'}
-            onClick={() => setSubView('recent')}
-            className={cn(
-              'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
-              subView === 'recent'
-                ? 'bg-background text-foreground shadow-xs'
-                : 'text-muted-foreground hover:text-foreground'
-            )}
+            <button
+              type='button'
+              aria-pressed={subView === 'summary'}
+              onClick={() => setSubView('summary')}
+              className={cn(
+                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                subView === 'summary'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {t('Top error patterns')} ({props.errors.length})
+            </button>
+            <button
+              type='button'
+              aria-pressed={subView === 'recent'}
+              onClick={() => setSubView('recent')}
+              className={cn(
+                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                subView === 'recent'
+                  ? 'bg-background text-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {t('Recent raw error logs')}
+            </button>
+          </div>
+
+          <div
+            role='group'
+            aria-label={t('Error failure stage')}
+            className='bg-muted inline-flex rounded-lg p-0.5'
           >
-            {t('Recent raw error logs')}
-          </button>
+            {ERROR_KIND_OPTIONS.map((opt) => {
+              const active = props.errorKind === opt.value
+              return (
+                <button
+                  key={opt.value}
+                  type='button'
+                  aria-pressed={active}
+                  onClick={() => props.onErrorKindChange(opt.value)}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                    active
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {t(opt.labelKey)}
+                </button>
+              )
+            })}
+          </div>
         </div>
 
         <div className='flex items-center gap-2'>
@@ -431,6 +494,7 @@ export function ErrorsTab(props: {
                   errorOnly: true,
                   startTs: props.windowSpec?.start_ts,
                   endTs: props.windowSpec?.end_ts,
+                  granularity: props.windowSpec?.granularity,
                 })}
               />
             }
@@ -440,6 +504,14 @@ export function ErrorsTab(props: {
           </Button>
         </div>
       </div>
+
+      {props.totalErrorCount > 0 && subView === 'summary' && (
+        <div className='text-muted-foreground text-[11px]'>
+          {t(
+            'Error events include both final failures and intermediate retry attempts unless filtered above.'
+          )}
+        </div>
+      )}
 
       {content}
     </div>

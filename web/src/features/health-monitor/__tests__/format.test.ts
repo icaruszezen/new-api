@@ -22,10 +22,12 @@ import {
   buildChannelsPageSearch,
   buildUsageLogsSearch,
   formatCompactNumber,
+  formatLatencyMs,
   formatMs,
   formatPercent,
   getRateToneClass,
 } from '../lib/format'
+import { buildTrendChartSpec } from '../lib/trend-chart-spec'
 
 describe('health-monitor format helpers', () => {
   test('formatPercent renders null/undefined as -- and clamps precision cleanly', () => {
@@ -51,6 +53,13 @@ describe('health-monitor format helpers', () => {
     expect(formatMs(1850)).toBe('1.85s')
   })
 
+  test('formatLatencyMs distinguishes sub-second samples from missing samples', () => {
+    expect(formatLatencyMs(0, 0)).toBe('--')
+    expect(formatLatencyMs(0, 12)).toBe('<1s')
+    expect(formatLatencyMs(350, 5)).toBe('350ms')
+    expect(formatLatencyMs(2400, 5)).toBe('2.40s')
+  })
+
   test('getRateToneClass classifies success, retry, and cache thresholds', () => {
     expect(getRateToneClass(99, 'success')).toContain('emerald')
     expect(getRateToneClass(94, 'success')).toContain('amber')
@@ -60,27 +69,29 @@ describe('health-monitor format helpers', () => {
     expect(getRateToneClass(null, 'success')).toContain('muted')
   })
 
-  test('buildUsageLogsSearch omits unknown group and includes error types when errorOnly is set', () => {
+  test('buildUsageLogsSearch converts bucket seconds to milliseconds, extends endTs by granularity, and omits unknown labels', () => {
     expect(
       buildUsageLogsSearch({
         group: 'unknown',
         channelId: 42,
         model: 'gpt-4o',
         errorOnly: true,
-        startTs: 1000,
-        endTs: 2000,
+        startTs: 1_766_800_000,
+        endTs: 1_766_803_600,
+        granularity: 300,
       })
     ).toEqual({
       channel: '42',
       model: 'gpt-4o',
       type: ['5', '8'],
-      startTime: 1000,
-      endTime: 2000,
+      startTime: 1_766_800_000_000,
+      endTime: 1_766_803_900_000,
     })
 
     expect(
       buildUsageLogsSearch({
         group: 'vip',
+        model: 'unknown',
         requestId: 'req-123',
       })
     ).toEqual({
@@ -97,5 +108,57 @@ describe('health-monitor format helpers', () => {
       filter: 'Primary',
     })
     expect(buildChannelsPageSearch({ group: 'unknown' })).toEqual({})
+  })
+
+  test('buildTrendChartSpec volume mode stacks only mutually exclusive outcomes and plots retries as a separate line', () => {
+    const spec = buildTrendChartSpec({
+      trend: [
+        {
+          ts: 1_766_800_200,
+          total_count: 10,
+          success_count: 8,
+          error_count: 2,
+          retry_count: 4,
+          success_rate: 80,
+          cache_hit_rate: 50,
+          retry_rate: 40,
+          avg_ttft_ms: 400,
+        },
+      ],
+      window: '24h',
+      metric: 'volume',
+      resolvedTheme: 'light',
+      labels: {
+        successRate: 'Success rate',
+        cacheHitRate: 'Cache hit rate',
+        retryRate: 'Retry rate',
+        successCount: 'Success',
+        errorCount: 'Failed',
+        retryCount: 'Retries',
+      },
+    })
+
+    expect(spec.type).toBe('common')
+    if (spec.type === 'common') {
+      expect(spec.series).toHaveLength(2)
+      expect(spec.series[0]).toMatchObject({
+        type: 'bar',
+        stack: true,
+        xField: 'bucketKey',
+      })
+      expect(spec.series[1]).toMatchObject({
+        type: 'line',
+        xField: 'bucketKey',
+      })
+      // Bar dataset contains only Success + Failed (no Retries stacked on top).
+      expect(spec.data[0].values).toHaveLength(2)
+      expect(spec.data[0].values.map((v) => v.series)).toEqual([
+        'Success',
+        'Failed',
+      ])
+      expect(spec.data[1].values).toEqual([
+        { bucketKey: '1766800200', series: 'Retries', value: 4 },
+      ])
+    }
   })
 })

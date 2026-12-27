@@ -46,6 +46,7 @@ import {
   buildChannelsPageSearch,
   buildUsageLogsSearch,
   formatCompactNumber,
+  formatLatencyMs,
   formatMs,
   formatPercent,
   getRateToneClass,
@@ -189,6 +190,7 @@ export function ChannelsTab(props: {
                     role='button'
                     onClick={() => props.onSelectChannel(ch)}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault()
                         props.onSelectChannel(ch)
@@ -335,7 +337,12 @@ export function ChannelsTab(props: {
                     </TableCell>
 
                     <TableCell className='text-muted-foreground text-right font-mono text-[11px] tabular-nums'>
-                      <div>{formatMs(ch.avg_latency_ms)}</div>
+                      <div>
+                        {formatLatencyMs(
+                          ch.avg_latency_ms,
+                          ch.latency_sample_count
+                        )}
+                      </div>
                       <div className='text-[10px]'>
                         TTFT {formatMs(ch.avg_ttft_ms)}
                       </div>
@@ -344,6 +351,7 @@ export function ChannelsTab(props: {
                     <TableCell
                       className='text-right'
                       onClick={(e) => e.stopPropagation()}
+                      onKeyDown={(e) => e.stopPropagation()}
                     >
                       <div className='inline-flex items-center justify-end gap-1'>
                         <Tooltip>
@@ -364,6 +372,7 @@ export function ChannelsTab(props: {
                                       model: props.model || undefined,
                                       startTs: props.window?.start_ts,
                                       endTs: props.window?.end_ts,
+                                      granularity: props.window?.granularity,
                                     })}
                                   />
                                 }

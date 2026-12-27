@@ -20,6 +20,7 @@ import { api } from '@/lib/api'
 
 import type {
   HealthDetailResponse,
+  HealthErrorKind,
   HealthOverviewResponse,
   HealthQueryParams,
   HealthRecentErrorsResponse,
@@ -30,6 +31,13 @@ type ApiResponse<T> = {
   success: boolean
   message: string
   data: T
+}
+
+function unwrapApiData<T>(payload: ApiResponse<T> | undefined): T {
+  if (!payload || payload.success !== true) {
+    throw new Error(payload?.message || 'Request failed')
+  }
+  return payload.data
 }
 
 function buildQueryParams(params: HealthQueryParams): Record<string, string> {
@@ -47,6 +55,9 @@ function buildQueryParams(params: HealthQueryParams): Record<string, string> {
   if (params.model) {
     query.model = params.model
   }
+  if (params.errorKind && params.errorKind !== 'all') {
+    query.error_kind = params.errorKind
+  }
   return query
 }
 
@@ -57,7 +68,7 @@ export async function getHealthMonitorOverview(
     '/api/health-monitor/overview',
     { params: buildQueryParams(params) }
   )
-  return res.data.data
+  return unwrapApiData(res.data)
 }
 
 export async function getHealthMonitorDetail(
@@ -67,7 +78,7 @@ export async function getHealthMonitorDetail(
     '/api/health-monitor/detail',
     { params: buildQueryParams(params) }
   )
-  return res.data.data
+  return unwrapApiData(res.data)
 }
 
 export async function getHealthMonitorRecentErrors(params: {
@@ -75,6 +86,7 @@ export async function getHealthMonitorRecentErrors(params: {
   group?: string
   channelId?: number
   model?: string
+  errorKind?: HealthErrorKind
   includeIgnored: boolean
   limit?: number
 }): Promise<HealthRecentErrorsResponse> {
@@ -92,9 +104,12 @@ export async function getHealthMonitorRecentErrors(params: {
   if (params.model) {
     query.model = params.model
   }
+  if (params.errorKind && params.errorKind !== 'all') {
+    query.error_kind = params.errorKind
+  }
   const res = await api.get<ApiResponse<HealthRecentErrorsResponse>>(
     '/api/health-monitor/recent-errors',
     { params: query }
   )
-  return res.data.data
+  return unwrapApiData(res.data)
 }

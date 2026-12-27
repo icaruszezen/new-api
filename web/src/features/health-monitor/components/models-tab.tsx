@@ -40,6 +40,7 @@ import { cn } from '@/lib/utils'
 
 import {
   formatCompactNumber,
+  formatLatencyMs,
   formatMs,
   formatPercent,
   getRateToneClass,
@@ -206,7 +207,12 @@ export function ModelsTab(props: {
                       {formatCompactNumber(item.error_count)}
                     </TableCell>
                     <TableCell className='text-muted-foreground text-right font-mono text-[11px] tabular-nums'>
-                      <div>{formatMs(item.avg_latency_ms)}</div>
+                      <div>
+                        {formatLatencyMs(
+                          item.avg_latency_ms,
+                          item.latency_sample_count
+                        )}
+                      </div>
                       <div className='text-[10px]'>
                         TTFT {formatMs(item.avg_ttft_ms)}
                       </div>

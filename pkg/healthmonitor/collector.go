@@ -14,9 +14,9 @@ import (
 )
 
 const (
-	collectorBatchSize      = 2000
-	collectorMaxRowsPerRun  = 50000
-	clickHouseLagSeconds    = 5
+	collectorBatchSize      = 5000
+	collectorMaxRunDuration = 45 * time.Second
+	collectorLagSeconds     = 5
 	clickHouseSliceSeconds  = 300
 	clickHouseMaxSlicesRun  = 288 // up to 24h per run
 	unassignedGroupLabel    = "unknown"
@@ -28,7 +28,7 @@ const (
 
 var syncRunning atomic.Bool
 
-// IsSyncing reports whether a background backfill or incremental sync is actively running.
+// IsSyncing reports whether a background backfill or incremental sync is actively running in this process.
 func IsSyncing() bool {
 	return syncRunning.Load()
 }
@@ -61,11 +61,12 @@ func syncOnceAt(ctx context.Context, nowTs int64, report func(processed, total i
 		summary.Mode = "incremental"
 	}
 
+	deadline := time.Now().Add(collectorMaxRunDuration)
 	var syncErr error
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-		syncErr = syncClickHouse(ctx, state, nowTs, isBackfill, &summary, report)
+		syncErr = syncClickHouse(ctx, state, nowTs, deadline, isBackfill, &summary, report)
 	} else {
-		syncErr = syncRelational(ctx, state, nowTs, isBackfill, &summary, report)
+		syncErr = syncRelational(ctx, state, nowTs, deadline, isBackfill, &summary, report)
 	}
 	if syncErr != nil {
 		_ = model.SaveHealthMonitorSyncError(nowTs, syncErr.Error())
@@ -85,31 +86,37 @@ func syncRelational(
 	ctx context.Context,
 	state model.HealthMonitorState,
 	nowTs int64,
+	deadline time.Time,
 	isBackfill bool,
 	summary *SyncSummary,
 	report func(processed, total int),
 ) error {
+	upperTs := nowTs - collectorLagSeconds
+	if upperTs <= 0 {
+		return nil
+	}
 	cutoff5m := nowTs - int64(Retention5mHours)*3600
 	cutoff1h := nowTs - int64(Retention1hDays)*86400
+
+	maxSafeId, err := model.GetMaxLogIdUpTo(ctx, upperTs)
+	if err != nil {
+		return err
+	}
 
 	afterId := state.LastLogId
 	lastCreatedAt := state.LastLogCreatedAt
 
 	if isBackfill && afterId == 0 {
-		backfillSince := nowTs - int64(InitialBackfillHours)*3600
-		minId, err := model.GetMinLogIdSince(ctx, backfillSince, nowTs)
+		backfillSince := upperTs - int64(InitialBackfillHours)*3600
+		minId, err := model.GetMinLogIdSince(ctx, backfillSince, upperTs)
 		if err != nil {
 			return err
 		}
-		if minId == 0 {
-			maxId, err := model.GetMaxLogIdUpTo(ctx, nowTs)
-			if err != nil {
-				return err
-			}
+		if minId == 0 || minId > maxSafeId {
 			nextState := model.HealthMonitorState{
 				StateKey:            model.HealthMonitorStateKeyDefault,
-				LastLogCreatedAt:    nowTs,
-				LastLogId:           maxId,
+				LastLogCreatedAt:    upperTs,
+				LastLogId:           maxSafeId,
 				BackfillCompletedAt: nowTs,
 				LastSyncAt:          nowTs,
 				LastSyncError:       "",
@@ -120,18 +127,39 @@ func syncRelational(
 		afterId = minId - 1
 	}
 
+	if afterId >= maxSafeId {
+		backfillCompletedAt := state.BackfillCompletedAt
+		if isBackfill {
+			backfillCompletedAt = nowTs
+		}
+		nextState := model.HealthMonitorState{
+			StateKey:            model.HealthMonitorStateKeyDefault,
+			LastLogCreatedAt:    max(lastCreatedAt, state.LastLogCreatedAt),
+			LastLogId:           afterId,
+			BackfillCompletedAt: backfillCompletedAt,
+			LastSyncAt:          nowTs,
+			LastSyncError:       "",
+			LastProcessedRows:   0,
+		}
+		return model.ApplyHealthMonitorBatch(nil, nil, nextState)
+	}
+
 	var totalProcessed int64
 	reachedEnd := false
 
-	for totalProcessed < collectorMaxRowsPerRun {
+	for afterId < maxSafeId {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		rows, err := model.FetchHealthMonitorLogsRelational(ctx, afterId, nowTs, collectorBatchSize)
+		if totalProcessed > 0 && time.Now().After(deadline) {
+			break
+		}
+		rows, err := model.FetchHealthMonitorLogsRelational(ctx, afterId, maxSafeId, collectorBatchSize)
 		if err != nil {
 			return err
 		}
 		if len(rows) == 0 {
+			afterId = maxSafeId
 			reachedEnd = true
 			break
 		}
@@ -153,7 +181,8 @@ func syncRelational(
 		summary.BucketUpserts += len(buckets)
 		summary.ErrorUpserts += len(errRows)
 
-		if len(rows) < collectorBatchSize {
+		if len(rows) < collectorBatchSize || afterId >= maxSafeId {
+			afterId = maxSafeId
 			reachedEnd = true
 		}
 
@@ -186,7 +215,7 @@ func syncRelational(
 
 	if totalProcessed == 0 {
 		backfillCompletedAt := state.BackfillCompletedAt
-		if isBackfill {
+		if isBackfill && reachedEnd {
 			backfillCompletedAt = nowTs
 		}
 		nextState := model.HealthMonitorState{
@@ -207,11 +236,12 @@ func syncClickHouse(
 	ctx context.Context,
 	state model.HealthMonitorState,
 	nowTs int64,
+	deadline time.Time,
 	isBackfill bool,
 	summary *SyncSummary,
 	report func(processed, total int),
 ) error {
-	upperTs := nowTs - clickHouseLagSeconds
+	upperTs := nowTs - collectorLagSeconds
 	if upperTs <= 0 {
 		return nil
 	}
@@ -246,6 +276,9 @@ func syncClickHouse(
 	for afterTs < upperTs && slicesDone < clickHouseMaxSlicesRun {
 		if ctx.Err() != nil {
 			return ctx.Err()
+		}
+		if slicesDone > 0 && time.Now().After(deadline) {
+			break
 		}
 		sliceEnd := afterTs + clickHouseSliceSeconds
 		if sliceEnd > upperTs {
@@ -347,6 +380,7 @@ type parsedLogOther struct {
 	InputTokensTotal      int64   `json:"input_tokens_total"`
 	Claude                bool    `json:"claude"`
 	UsageSemantic         string  `json:"usage_semantic"`
+	ViolationFee          bool    `json:"violation_fee"`
 	StatusCode            int     `json:"status_code"`
 	ErrorType             string  `json:"error_type"`
 	ErrorCode             string  `json:"error_code"`
@@ -407,6 +441,9 @@ func (a *batchAccumulator) ingest(row model.HealthMonitorLogRow) {
 	if strings.TrimSpace(row.Other) != "" {
 		_ = common.UnmarshalJsonStr(row.Other, &other)
 	}
+	if row.Type == model.LogTypeConsume && other.ViolationFee {
+		return
+	}
 
 	groupName := normalizeGroupName(row.Group)
 	modelName := normalizeModelName(row.ModelName)
@@ -438,10 +475,12 @@ func (a *batchAccumulator) ingestConsume(
 		cacheStats = extractLogCacheStats(row.PromptTokens, other)
 	}
 
-	useTimeMs := int64(row.UseTime) * 1000
-	hasUseTime := row.UseTime > 0
 	ttftMs := int64(other.Frt)
 	hasTtft := row.IsStream && ttftMs > 0
+	useTimeMs := int64(max(row.UseTime, 0)) * 1000
+	if ttftMs > useTimeMs {
+		useTimeMs = ttftMs
+	}
 
 	a.forEachGranularity(row.CreatedAt, func(granularity int, bucketTs int64) {
 		b := a.getBucket(granularity, bucketTs, groupName, channelId, modelName)
@@ -464,10 +503,8 @@ func (a *batchAccumulator) ingestConsume(
 				b.CachedOnlyWriteTokens += cacheStats.WriteTokens
 			}
 		}
-		if hasUseTime {
-			b.UseTimeSumMs += useTimeMs
-			b.UseTimeCount++
-		}
+		b.UseTimeSumMs += useTimeMs
+		b.UseTimeCount++
 		if hasTtft {
 			b.TtftSumMs += ttftMs
 			b.TtftCount++
@@ -488,14 +525,14 @@ func (a *batchAccumulator) ingestError(
 	isRetry bool,
 ) {
 	statusCode, errType, errCode, rawMsg := extractErrorDetails(row, other)
-	isMaskedRetryExhausted := !isRetry && other.AdminInfo != nil && other.AdminInfo.RetryExhaustedReason != ""
-	ignored := !isMaskedRetryExhausted && ShouldIgnoreErrorLog(statusCode, errType, errCode, rawMsg)
+	isRetryExhausted := !isRetry && channelId == 0 && other.AdminInfo != nil && strings.TrimSpace(other.AdminInfo.RetryExhaustedReason) != ""
+	ignored := ShouldIgnoreErrorLog(statusCode, errType, errCode, rawMsg)
 
 	normalizedMsg := NormalizeErrorMessage(rawMsg)
 	if normalizedMsg == "" {
 		normalizedMsg = fallbackErrorLabel(statusCode, errType, errCode)
 	}
-	fpHash := BuildErrorFingerprint(statusCode, errType, errCode, normalizedMsg, isRetry, ignored)
+	fpHash := BuildErrorFingerprint(statusCode, errType, errCode, normalizedMsg, isRetry, ignored, isRetryExhausted)
 	sampleMsg := truncateRunes(strings.TrimSpace(rawMsg), maxSampleMessageRunes)
 
 	var (
@@ -563,6 +600,7 @@ func (a *batchAccumulator) ingestError(
 				SampleRequestId:   truncateRunes(row.RequestId, 64),
 				IsRetryError:      isRetry,
 				IsIgnored:         ignored,
+				IsRetryExhausted:  isRetryExhausted,
 				Count:             0,
 				LastSeenAt:        row.CreatedAt,
 			}
@@ -634,13 +672,17 @@ func isChannelTestLog(row model.HealthMonitorLogRow) bool {
 	return row.TokenId == 0 && (row.TokenName == "模型测试" || row.Content == "模型测试")
 }
 
+// isEstimatedUsageLog aligns with service.billedOnLocalEstimate: when usage_billing_path is
+// present it is authoritative (Claude streams interrupted after message_start may carry
+// local_count_tokens=true for estimated completion while still having real upstream input/cache
+// tokens). Older logs without usage_billing_path fall back to local_count_tokens.
 func isEstimatedUsageLog(content string, other parsedLogOther) bool {
 	if other.AdminInfo != nil {
-		if other.AdminInfo.LocalCountTokens {
-			return true
-		}
 		path := strings.ToLower(strings.TrimSpace(other.AdminInfo.UsageBillingPath))
-		if path == "local" || strings.HasSuffix(path, "-estimated") {
+		if path != "" {
+			return path == "local" || strings.HasSuffix(path, "-estimated")
+		}
+		if other.AdminInfo.LocalCountTokens {
 			return true
 		}
 	}

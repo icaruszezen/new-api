@@ -27,6 +27,7 @@ func setupHealthMonitorTestDB(t *testing.T) *gorm.DB {
 		&model.HealthMonitorBucket{},
 		&model.HealthMonitorError{},
 		&model.HealthMonitorState{},
+		&model.SystemTask{},
 	))
 
 	prevDB := model.DB
@@ -81,13 +82,18 @@ func TestShouldIgnoreErrorLog(t *testing.T) {
 		want       bool
 	}{
 		{name: "400 bad request ignored", statusCode: 400, content: "bad request", want: true},
-		{name: "522 origin timeout ignored", statusCode: 522, content: "origin timed out", want: true},
 		{name: "499 client disconnect ignored", statusCode: 499, content: "client closed", want: true},
-		{name: "channel prefixed code not ignored", statusCode: 500, errorCode: "channel:upstream_500", content: "unauthorized upstream key", want: false},
-		{name: "429 upstream rate limit countable", statusCode: 429, errorType: "rate_limit_error", content: "rate limit reached", want: false},
+		{name: "channel prefixed 400 not ignored", statusCode: 400, errorCode: "channel:param_override_invalid", content: "bad override", want: false},
+		{name: "channel prefixed 500 not ignored", statusCode: 500, errorCode: "channel:upstream_500", content: "unauthorized upstream key", want: false},
+		{name: "401 upstream invalid api key countable", statusCode: 401, errorType: "openai_error", errorCode: "invalid_api_key", content: "Incorrect API key provided", want: false},
+		{name: "404 upstream model missing countable", statusCode: 404, errorType: "openai_error", content: "The model does not exist", want: false},
+		{name: "522 origin timeout countable", statusCode: 522, content: "origin timed out", want: false},
+		{name: "402 upstream balance exhausted countable", statusCode: 402, content: "run out of credits / insufficient balance", want: false},
+		{name: "429 upstream quota exceeded countable", statusCode: 429, errorType: "rate_limit_error", content: "You exceeded your current quota", want: false},
 		{name: "503 upstream overloaded countable", statusCode: 503, errorType: "server_error", content: "service unavailable", want: false},
 		{name: "context canceled ignored", statusCode: 500, content: "context canceled by caller", want: true},
-		{name: "insufficient quota ignored", statusCode: 403, errorCode: "insufficient_user_quota", content: "quota not enough", want: true},
+		{name: "local insufficient user quota ignored", statusCode: 403, errorCode: "insufficient_user_quota", content: "quota not enough", want: true},
+		{name: "content policy ignored", statusCode: 403, content: "blocked by content policy", want: true},
 	}
 
 	for _, tc := range tests {
@@ -394,11 +400,37 @@ func TestCollectorAndQueryEndToEndMetrics(t *testing.T) {
 		if e.IsGroupLevel && e.ChannelId == 0 {
 			foundGroupLevel = true
 			assert.Equal(t, 429, e.StatusCode)
+			assert.True(t, e.IsRetryExhausted)
 			assert.Contains(t, e.SampleMessage, "rate limit")
 		}
 	}
 	assert.True(t, foundCollapsed502)
 	assert.True(t, foundGroupLevel)
+
+	// ErrorKind filtering separates final failures from retry failures cleanly.
+	finalErrorsOnly, err := QueryDetail(QueryParams{
+		Window:    Window1h,
+		Group:     "default",
+		ErrorKind: ErrorKindFinal,
+		NowTs:     nowTs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), finalErrorsOnly.TotalErrorCount)
+	require.Len(t, finalErrorsOnly.Errors, 1)
+	assert.False(t, finalErrorsOnly.Errors[0].IsRetryError)
+	assert.True(t, finalErrorsOnly.Errors[0].IsRetryExhausted)
+
+	retryErrorsOnly, err := QueryDetail(QueryParams{
+		Window:    Window1h,
+		Group:     "default",
+		ErrorKind: ErrorKindRetry,
+		NowTs:     nowTs,
+	})
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), retryErrorsOnly.TotalErrorCount)
+	for _, e := range retryErrorsOnly.Errors {
+		assert.True(t, e.IsRetryError)
+	}
 
 	// Model filtering: filter default group by claude-sonnet-4 => 100% success, 1 request.
 	claudeDetail, err := QueryDetail(QueryParams{
@@ -527,4 +559,154 @@ func TestCollectorIncrementalSyncAndRetentionPrune(t *testing.T) {
 		Count(&expired1h).Error)
 	assert.Equal(t, int64(0), expired5m)
 	assert.Equal(t, int64(0), expired1h)
+}
+
+func TestCollectorRegressionSafeguards(t *testing.T) {
+	db := setupHealthMonitorTestDB(t)
+	nowTs := int64(1767000000)
+
+	// 1. Out-of-order created_at across adjacent IDs must never drop the earlier ID.
+	// Row A gets lower ID (id=1) with created_at = nowTs - 10 (after upperTs = nowTs - 11);
+	// Row B gets higher ID (id=2) with created_at = nowTs - 12 (within upperTs).
+	// Anchor Row 0 exists earlier so backfill starts cleanly from id=1.
+	require.NoError(t, db.Create(&model.Log{
+		CreatedAt:    nowTs - 10,
+		Type:         model.LogTypeConsume,
+		ChannelId:    201,
+		Group:        "default",
+		ModelName:    "claude-sonnet-4",
+		TokenId:      1,
+		PromptTokens: 200,
+		UseTime:      0, // <1s fast request with frt=350ms
+		IsStream:     true,
+		RequestId:    "req-fast-claude",
+		// Claude stream interrupted after message_start: local_count_tokens=true for output estimation,
+		// but usage_billing_path proves upstream input/cache tokens are real.
+		Other: `{"frt":350,"cache_tokens":800,"claude":true,"admin_info":{"local_count_tokens":true,"usage_billing_path":"billing-usage-anthropic"}}`,
+	}).Error)
+	require.NoError(t, db.Create(&model.Log{
+		CreatedAt:    nowTs - 12,
+		Type:         model.LogTypeConsume,
+		ChannelId:    201,
+		Group:        "default",
+		ModelName:    "claude-sonnet-4",
+		TokenId:      1,
+		PromptTokens: 0,
+		UseTime:      0, // <1s non-stream request without frt
+		IsStream:     false,
+		RequestId:    "req-fast-nonstream",
+		Other:        `{}`,
+	}).Error)
+	// 2. Violation fee consume log must NOT be counted as a successful request.
+	require.NoError(t, db.Create(&model.Log{
+		CreatedAt: nowTs - 12,
+		Type:      model.LogTypeConsume,
+		ChannelId: 201,
+		Group:     "default",
+		ModelName: "claude-sonnet-4",
+		TokenId:   1,
+		Content:   "Violation fee charged",
+		RequestId: "req-violation",
+		Other:     `{"violation_fee":true,"violation_fee_code":"violation_fee.grok_csam"}`,
+	}).Error)
+	// 3. Empty model name error row must be filterable via model="unknown".
+	require.NoError(t, db.Create(&model.Log{
+		CreatedAt: nowTs - 12,
+		Type:      model.LogTypeError,
+		ChannelId: 201,
+		Group:     "default",
+		ModelName: "",
+		TokenId:   1,
+		Content:   "upstream 401 unauthorized key",
+		RequestId: "req-empty-model",
+		Other:     `{"status_code":401,"error_type":"openai_error","error_code":"invalid_api_key"}`,
+	}).Error)
+
+	// Sync at nowTs - 6 so upperTs = nowTs - 11: maxSafeId = 4, and minId in [nowTs-12, nowTs-11] is 2.
+	// Wait: test incremental sync with afterId = 0 (already backfilled) to directly verify
+	// that Row A (id=1, created_at=nowTs-10 > upperTs) is NOT skipped when maxSafeId=4!
+	require.NoError(t, model.ApplyHealthMonitorBatch(nil, nil, model.HealthMonitorState{
+		StateKey:            model.HealthMonitorStateKeyDefault,
+		LastLogId:           0,
+		BackfillCompletedAt: nowTs - 100,
+	}))
+	summary, err := syncOnceAt(context.Background(), nowTs-6, nil)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), summary.ProcessedRows)
+
+	detail, err := QueryDetail(QueryParams{Window: Window1h, Group: "default", NowTs: nowTs})
+	require.NoError(t, err)
+	// 2 valid consumes + 1 countable 401 error (violation_fee excluded!)
+	assert.Equal(t, int64(3), detail.Target.TotalCount)
+	assert.Equal(t, int64(2), detail.Target.SuccessCount)
+	assert.Equal(t, int64(1), detail.Target.ErrorCount)
+	// Both fast requests are in LatencySampleCount: (350 + 0) / 2 = 175ms
+	assert.Equal(t, int64(2), detail.Target.LatencySampleCount)
+	assert.Equal(t, int64(175), detail.Target.AvgLatencyMs)
+	// Claude upstream cache sample was preserved despite local_count_tokens=true: 800 / (200+800) = 80%
+	require.NotNil(t, detail.Target.CacheHitRate)
+	assert.InDelta(t, 80.0, *detail.Target.CacheHitRate, 0.01)
+
+	// Filtering by model="unknown" matches rows stored with empty model_name.
+	unknownModelDetail, err := QueryDetail(QueryParams{Window: Window1h, Group: "default", Model: "unknown", NowTs: nowTs})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), unknownModelDetail.Target.TotalCount)
+	assert.Equal(t, int64(1), unknownModelDetail.Target.ErrorCount)
+
+	// Pagination safeguard in QueryRecentErrors: 120 ignored 400s after a real 502 must not hide the 502.
+	require.NoError(t, db.Create(&model.Log{
+		CreatedAt: nowTs - 300,
+		Type:      model.LogTypeError,
+		ChannelId: 201,
+		Group:     "default",
+		ModelName: "gpt-4o",
+		TokenId:   1,
+		Content:   "upstream 502 behind burst",
+		RequestId: "req-502-behind-burst",
+		Other:     `{"status_code":502,"error_type":"server_error"}`,
+	}).Error)
+	burst := make([]model.Log, 120)
+	for i := range burst {
+		burst[i] = model.Log{
+			CreatedAt: nowTs - 200 + int64(i),
+			Type:      model.LogTypeError,
+			ChannelId: 201,
+			Group:     "default",
+			ModelName: "gpt-4o",
+			TokenId:   1,
+			Content:   "invalid parameter",
+			RequestId: fmt.Sprintf("req-400-%d", i),
+			Other:     `{"status_code":400,"error_type":"invalid_request_error"}`,
+		}
+	}
+	require.NoError(t, db.Create(&burst).Error)
+
+	recent, err := QueryRecentErrors(RecentErrorsParams{
+		Window:         Window1h,
+		Group:          "default",
+		Model:          "gpt-4o",
+		IncludeIgnored: false,
+		Limit:          10,
+		NowTs:          nowTs,
+	})
+	require.NoError(t, err)
+	require.Len(t, recent.Items, 1)
+	assert.Equal(t, "req-502-behind-burst", recent.Items[0].RequestId)
+
+	// Cross-instance Syncing detection via active SystemTask row in DB.
+	ovBefore, err := QueryOverview(QueryParams{Window: Window1h, NowTs: nowTs})
+	require.NoError(t, err)
+	assert.False(t, ovBefore.Collector.Syncing)
+
+	activeKey := model.SystemTaskTypeHealthMonitorCollect
+	require.NoError(t, db.Create(&model.SystemTask{
+		TaskID:    "task-hm-syncing-1",
+		Type:      model.SystemTaskTypeHealthMonitorCollect,
+		Status:    model.SystemTaskStatusRunning,
+		ActiveKey: &activeKey,
+	}).Error)
+
+	ovDuring, err := QueryOverview(QueryParams{Window: Window1h, NowTs: nowTs})
+	require.NoError(t, err)
+	assert.True(t, ovDuring.Collector.Syncing)
 }

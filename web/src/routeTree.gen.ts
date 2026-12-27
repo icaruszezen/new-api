@@ -44,6 +44,7 @@ import { Route as AuthenticatedDashboardSectionRouteImport } from './routes/_aut
 import { Route as AuthenticatedErrorMessageOverridesIndexRouteImport } from './routes/_authenticated/error-message-overrides/index'
 import { Route as AuthenticatedErrorsErrorRouteImport } from './routes/_authenticated/errors/$error'
 import { Route as AuthenticatedFirstTokenErrorsIndexRouteImport } from './routes/_authenticated/first-token-errors/index'
+import { Route as AuthenticatedHealthMonitorIndexRouteImport } from './routes/_authenticated/health-monitor/index'
 import { Route as AuthenticatedInviteIndexRouteImport } from './routes/_authenticated/invite/index'
 import { Route as AuthenticatedIqCheckSettingsIndexRouteImport } from './routes/_authenticated/iq-check-settings/index'
 import { Route as AuthenticatedKeysIndexRouteImport } from './routes/_authenticated/keys/index'
@@ -258,6 +259,12 @@ const AuthenticatedFirstTokenErrorsIndexRoute =
   AuthenticatedFirstTokenErrorsIndexRouteImport.update({
     id: '/first-token-errors/',
     path: '/first-token-errors/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedHealthMonitorIndexRoute =
+  AuthenticatedHealthMonitorIndexRouteImport.update({
+    id: '/health-monitor/',
+    path: '/health-monitor/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedInviteIndexRoute =
@@ -493,6 +500,7 @@ export interface FileRoutesByFullPath {
   '/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/error-message-overrides/': typeof AuthenticatedErrorMessageOverridesIndexRoute
   '/first-token-errors/': typeof AuthenticatedFirstTokenErrorsIndexRoute
+  '/health-monitor/': typeof AuthenticatedHealthMonitorIndexRoute
   '/invite/': typeof AuthenticatedInviteIndexRoute
   '/iq-check-settings/': typeof AuthenticatedIqCheckSettingsIndexRoute
   '/keys/': typeof AuthenticatedKeysIndexRoute
@@ -560,6 +568,7 @@ export interface FileRoutesByTo {
   '/dashboard': typeof AuthenticatedDashboardIndexRoute
   '/error-message-overrides': typeof AuthenticatedErrorMessageOverridesIndexRoute
   '/first-token-errors': typeof AuthenticatedFirstTokenErrorsIndexRoute
+  '/health-monitor': typeof AuthenticatedHealthMonitorIndexRoute
   '/invite': typeof AuthenticatedInviteIndexRoute
   '/iq-check-settings': typeof AuthenticatedIqCheckSettingsIndexRoute
   '/keys': typeof AuthenticatedKeysIndexRoute
@@ -631,6 +640,7 @@ export interface FileRoutesById {
   '/_authenticated/dashboard/': typeof AuthenticatedDashboardIndexRoute
   '/_authenticated/error-message-overrides/': typeof AuthenticatedErrorMessageOverridesIndexRoute
   '/_authenticated/first-token-errors/': typeof AuthenticatedFirstTokenErrorsIndexRoute
+  '/_authenticated/health-monitor/': typeof AuthenticatedHealthMonitorIndexRoute
   '/_authenticated/invite/': typeof AuthenticatedInviteIndexRoute
   '/_authenticated/iq-check-settings/': typeof AuthenticatedIqCheckSettingsIndexRoute
   '/_authenticated/keys/': typeof AuthenticatedKeysIndexRoute
@@ -701,6 +711,7 @@ export interface FileRouteTypes {
     | '/dashboard/'
     | '/error-message-overrides/'
     | '/first-token-errors/'
+    | '/health-monitor/'
     | '/invite/'
     | '/iq-check-settings/'
     | '/keys/'
@@ -768,6 +779,7 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/error-message-overrides'
     | '/first-token-errors'
+    | '/health-monitor'
     | '/invite'
     | '/iq-check-settings'
     | '/keys'
@@ -838,6 +850,7 @@ export interface FileRouteTypes {
     | '/_authenticated/dashboard/'
     | '/_authenticated/error-message-overrides/'
     | '/_authenticated/first-token-errors/'
+    | '/_authenticated/health-monitor/'
     | '/_authenticated/invite/'
     | '/_authenticated/iq-check-settings/'
     | '/_authenticated/keys/'
@@ -1135,6 +1148,13 @@ declare module '@tanstack/react-router' {
       path: '/first-token-errors'
       fullPath: '/first-token-errors/'
       preLoaderRoute: typeof AuthenticatedFirstTokenErrorsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/health-monitor/': {
+      id: '/_authenticated/health-monitor/'
+      path: '/health-monitor'
+      fullPath: '/health-monitor/'
+      preLoaderRoute: typeof AuthenticatedHealthMonitorIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/invite/': {
@@ -1469,6 +1489,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedDashboardIndexRoute: typeof AuthenticatedDashboardIndexRoute
   AuthenticatedErrorMessageOverridesIndexRoute: typeof AuthenticatedErrorMessageOverridesIndexRoute
   AuthenticatedFirstTokenErrorsIndexRoute: typeof AuthenticatedFirstTokenErrorsIndexRoute
+  AuthenticatedHealthMonitorIndexRoute: typeof AuthenticatedHealthMonitorIndexRoute
   AuthenticatedInviteIndexRoute: typeof AuthenticatedInviteIndexRoute
   AuthenticatedIqCheckSettingsIndexRoute: typeof AuthenticatedIqCheckSettingsIndexRoute
   AuthenticatedKeysIndexRoute: typeof AuthenticatedKeysIndexRoute
@@ -1505,6 +1526,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
     AuthenticatedErrorMessageOverridesIndexRoute,
   AuthenticatedFirstTokenErrorsIndexRoute:
     AuthenticatedFirstTokenErrorsIndexRoute,
+  AuthenticatedHealthMonitorIndexRoute: AuthenticatedHealthMonitorIndexRoute,
   AuthenticatedInviteIndexRoute: AuthenticatedInviteIndexRoute,
   AuthenticatedIqCheckSettingsIndexRoute:
     AuthenticatedIqCheckSettingsIndexRoute,

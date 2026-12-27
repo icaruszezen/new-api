@@ -22,6 +22,8 @@ const (
 	SystemTaskTypeMidjourneyPoll      = "midjourney_poll"
 	SystemTaskTypeAsyncTaskPoll       = "async_task_poll"
 	SystemTaskTypeChannelMonitorProbe = "channel_monitor_probe"
+	// SystemTaskTypeHealthMonitorCollect 定时增量采集日志并汇总管理员健康监控指标。
+	SystemTaskTypeHealthMonitorCollect = "health_monitor_collect"
 	// SystemTaskTypeBillingCorrectionCheck 到上游 new-api 核对 0 输出请求是否扣费，按规则自动返还。
 	SystemTaskTypeBillingCorrectionCheck = "billing_correction_check"
 )

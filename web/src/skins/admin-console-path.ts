@@ -18,6 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 const ADMIN_CONSOLE_PATHS = [
   '/first-token-errors',
+  '/health-monitor',
   '/channels',
   '/channel-monitoring-settings',
   '/iq-check-settings',

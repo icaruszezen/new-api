@@ -1,0 +1,40 @@
+package router
+
+import (
+	"github.com/QuantumNous/new-api/controller"
+	"github.com/QuantumNous/new-api/middleware"
+
+	"github.com/gin-gonic/gin"
+)
+
+func registerActivityRoutes(apiRouter *gin.RouterGroup) {
+	userRoute := apiRouter.Group("/activity")
+	userRoute.Use(middleware.UserAuth(), middleware.DisableCache())
+	{
+		userRoute.GET("/overview", controller.GetActivityOverview)
+		userRoute.GET("/records/self", controller.GetSelfActivityRecords)
+		userRoute.POST("/draw", middleware.CriticalRateLimit(), controller.DrawActivityWheel)
+		userRoute.GET("/images/:id", controller.GetActivityPrizeImage)
+	}
+
+	adminRoute := apiRouter.Group("/activity/admin")
+	adminRoute.Use(middleware.AdminAuth(), middleware.DisableCache())
+	{
+		adminRoute.GET("/config", controller.AdminGetActivityConfig)
+		adminRoute.GET("/records", controller.AdminGetActivityRecords)
+		adminRoute.GET("/records/verify", controller.AdminVerifyActivityRedeemCode)
+		adminRoute.POST("/records/:id/claim", controller.AdminClaimActivityRecord)
+		adminRoute.POST("/records/:id/revoke", controller.AdminRevokeActivityRecordClaim)
+	}
+
+	rootRoute := apiRouter.Group("/activity/admin")
+	rootRoute.Use(middleware.RootAuth(), middleware.DisableCache())
+	{
+		rootRoute.PUT("/config", controller.RootUpdateActivityConfig)
+		rootRoute.PUT("/prizes", controller.RootUpdateActivityPrizes)
+		rootRoute.POST("/images", controller.RootUploadActivityPrizeImage)
+		rootRoute.POST("/rounds/reset", controller.RootResetActivityRound)
+		rootRoute.POST("/chances/adjust", controller.RootAdjustActivityUserDraws)
+		rootRoute.GET("/chances/logs", controller.RootGetActivityChanceLogs)
+	}
+}

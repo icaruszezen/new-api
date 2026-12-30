@@ -29,12 +29,14 @@ import { Route as errors503RouteImport } from './routes/(errors)/503'
 import { Route as AuthenticatedChat2linkRouteImport } from './routes/_authenticated/chat2link'
 import { Route as AuthenticatedSystemSettingsRouteRouteImport } from './routes/_authenticated/system-settings/route'
 import { Route as AboutIndexRouteImport } from './routes/about/index'
+import { Route as ActivityIndexRouteImport } from './routes/activity/index'
 import { Route as ChannelMonitoringIndexRouteImport } from './routes/channel-monitoring/index'
 import { Route as OauthProviderRouteImport } from './routes/oauth/$provider'
 import { Route as PricingIndexRouteImport } from './routes/pricing/index'
 import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
 import { Route as SetupIndexRouteImport } from './routes/setup/index'
 import { Route as authUserResetRouteImport } from './routes/(auth)/user/reset'
+import { Route as AuthenticatedActivityManagementIndexRouteImport } from './routes/_authenticated/activity-management/index'
 import { Route as AuthenticatedBillingCorrectionsIndexRouteImport } from './routes/_authenticated/billing-corrections/index'
 import { Route as AuthenticatedChannelMonitoringSettingsIndexRouteImport } from './routes/_authenticated/channel-monitoring-settings/index'
 import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authenticated/channels/index'
@@ -178,6 +180,11 @@ const AboutIndexRoute = AboutIndexRouteImport.update({
   path: '/about/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ActivityIndexRoute = ActivityIndexRouteImport.update({
+  id: '/activity/',
+  path: '/activity/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChannelMonitoringIndexRoute = ChannelMonitoringIndexRouteImport.update({
   id: '/channel-monitoring/',
   path: '/channel-monitoring/',
@@ -208,6 +215,12 @@ const authUserResetRoute = authUserResetRouteImport.update({
   path: '/user/reset',
   getParentRoute: () => authRouteRoute,
 } as any)
+const AuthenticatedActivityManagementIndexRoute =
+  AuthenticatedActivityManagementIndexRouteImport.update({
+    id: '/activity-management/',
+    path: '/activity-management/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedBillingCorrectionsIndexRoute =
   AuthenticatedBillingCorrectionsIndexRouteImport.update({
     id: '/billing-corrections/',
@@ -483,6 +496,7 @@ export interface FileRoutesByFullPath {
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/activity/': typeof ActivityIndexRoute
   '/channel-monitoring/': typeof ChannelMonitoringIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
@@ -494,6 +508,7 @@ export interface FileRoutesByFullPath {
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/tickets/$ticketId': typeof AuthenticatedTicketsTicketIdRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
+  '/activity-management/': typeof AuthenticatedActivityManagementIndexRoute
   '/billing-corrections/': typeof AuthenticatedBillingCorrectionsIndexRoute
   '/channel-monitoring-settings/': typeof AuthenticatedChannelMonitoringSettingsIndexRoute
   '/channels/': typeof AuthenticatedChannelsIndexRoute
@@ -551,6 +566,7 @@ export interface FileRoutesByTo {
   '/chat2link': typeof AuthenticatedChat2linkRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about': typeof AboutIndexRoute
+  '/activity': typeof ActivityIndexRoute
   '/channel-monitoring': typeof ChannelMonitoringIndexRoute
   '/pricing': typeof PricingIndexRoute
   '/rankings': typeof RankingsIndexRoute
@@ -562,6 +578,7 @@ export interface FileRoutesByTo {
   '/models/$section': typeof AuthenticatedModelsSectionRoute
   '/tickets/$ticketId': typeof AuthenticatedTicketsTicketIdRoute
   '/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
+  '/activity-management': typeof AuthenticatedActivityManagementIndexRoute
   '/billing-corrections': typeof AuthenticatedBillingCorrectionsIndexRoute
   '/channel-monitoring-settings': typeof AuthenticatedChannelMonitoringSettingsIndexRoute
   '/channels': typeof AuthenticatedChannelsIndexRoute
@@ -623,6 +640,7 @@ export interface FileRoutesById {
   '/_authenticated/chat2link': typeof AuthenticatedChat2linkRoute
   '/oauth/$provider': typeof OauthProviderRoute
   '/about/': typeof AboutIndexRoute
+  '/activity/': typeof ActivityIndexRoute
   '/channel-monitoring/': typeof ChannelMonitoringIndexRoute
   '/pricing/': typeof PricingIndexRoute
   '/rankings/': typeof RankingsIndexRoute
@@ -634,6 +652,7 @@ export interface FileRoutesById {
   '/_authenticated/models/$section': typeof AuthenticatedModelsSectionRoute
   '/_authenticated/tickets/$ticketId': typeof AuthenticatedTicketsTicketIdRoute
   '/_authenticated/usage-logs/$section': typeof AuthenticatedUsageLogsSectionRoute
+  '/_authenticated/activity-management/': typeof AuthenticatedActivityManagementIndexRoute
   '/_authenticated/billing-corrections/': typeof AuthenticatedBillingCorrectionsIndexRoute
   '/_authenticated/channel-monitoring-settings/': typeof AuthenticatedChannelMonitoringSettingsIndexRoute
   '/_authenticated/channels/': typeof AuthenticatedChannelsIndexRoute
@@ -694,6 +713,7 @@ export interface FileRouteTypes {
     | '/chat2link'
     | '/oauth/$provider'
     | '/about/'
+    | '/activity/'
     | '/channel-monitoring/'
     | '/pricing/'
     | '/rankings/'
@@ -705,6 +725,7 @@ export interface FileRouteTypes {
     | '/models/$section'
     | '/tickets/$ticketId'
     | '/usage-logs/$section'
+    | '/activity-management/'
     | '/billing-corrections/'
     | '/channel-monitoring-settings/'
     | '/channels/'
@@ -762,6 +783,7 @@ export interface FileRouteTypes {
     | '/chat2link'
     | '/oauth/$provider'
     | '/about'
+    | '/activity'
     | '/channel-monitoring'
     | '/pricing'
     | '/rankings'
@@ -773,6 +795,7 @@ export interface FileRouteTypes {
     | '/models/$section'
     | '/tickets/$ticketId'
     | '/usage-logs/$section'
+    | '/activity-management'
     | '/billing-corrections'
     | '/channel-monitoring-settings'
     | '/channels'
@@ -833,6 +856,7 @@ export interface FileRouteTypes {
     | '/_authenticated/chat2link'
     | '/oauth/$provider'
     | '/about/'
+    | '/activity/'
     | '/channel-monitoring/'
     | '/pricing/'
     | '/rankings/'
@@ -844,6 +868,7 @@ export interface FileRouteTypes {
     | '/_authenticated/models/$section'
     | '/_authenticated/tickets/$ticketId'
     | '/_authenticated/usage-logs/$section'
+    | '/_authenticated/activity-management/'
     | '/_authenticated/billing-corrections/'
     | '/_authenticated/channel-monitoring-settings/'
     | '/_authenticated/channels/'
@@ -896,6 +921,7 @@ export interface RootRouteChildren {
   errors503Route: typeof errors503Route
   OauthProviderRoute: typeof OauthProviderRoute
   AboutIndexRoute: typeof AboutIndexRoute
+  ActivityIndexRoute: typeof ActivityIndexRoute
   ChannelMonitoringIndexRoute: typeof ChannelMonitoringIndexRoute
   PricingIndexRoute: typeof PricingIndexRoute
   RankingsIndexRoute: typeof RankingsIndexRoute
@@ -1045,6 +1071,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AboutIndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/activity/': {
+      id: '/activity/'
+      path: '/activity'
+      fullPath: '/activity/'
+      preLoaderRoute: typeof ActivityIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/channel-monitoring/': {
       id: '/channel-monitoring/'
       path: '/channel-monitoring'
@@ -1086,6 +1119,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/user/reset'
       preLoaderRoute: typeof authUserResetRouteImport
       parentRoute: typeof authRouteRoute
+    }
+    '/_authenticated/activity-management/': {
+      id: '/_authenticated/activity-management/'
+      path: '/activity-management'
+      fullPath: '/activity-management/'
+      preLoaderRoute: typeof AuthenticatedActivityManagementIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/billing-corrections/': {
       id: '/_authenticated/billing-corrections/'
@@ -1483,6 +1523,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedModelsSectionRoute: typeof AuthenticatedModelsSectionRoute
   AuthenticatedTicketsTicketIdRoute: typeof AuthenticatedTicketsTicketIdRoute
   AuthenticatedUsageLogsSectionRoute: typeof AuthenticatedUsageLogsSectionRoute
+  AuthenticatedActivityManagementIndexRoute: typeof AuthenticatedActivityManagementIndexRoute
   AuthenticatedBillingCorrectionsIndexRoute: typeof AuthenticatedBillingCorrectionsIndexRoute
   AuthenticatedChannelMonitoringSettingsIndexRoute: typeof AuthenticatedChannelMonitoringSettingsIndexRoute
   AuthenticatedChannelsIndexRoute: typeof AuthenticatedChannelsIndexRoute
@@ -1516,6 +1557,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedModelsSectionRoute: AuthenticatedModelsSectionRoute,
   AuthenticatedTicketsTicketIdRoute: AuthenticatedTicketsTicketIdRoute,
   AuthenticatedUsageLogsSectionRoute: AuthenticatedUsageLogsSectionRoute,
+  AuthenticatedActivityManagementIndexRoute:
+    AuthenticatedActivityManagementIndexRoute,
   AuthenticatedBillingCorrectionsIndexRoute:
     AuthenticatedBillingCorrectionsIndexRoute,
   AuthenticatedChannelMonitoringSettingsIndexRoute:
@@ -1562,6 +1605,7 @@ const rootRouteChildren: RootRouteChildren = {
   errors503Route: errors503Route,
   OauthProviderRoute: OauthProviderRoute,
   AboutIndexRoute: AboutIndexRoute,
+  ActivityIndexRoute: ActivityIndexRoute,
   ChannelMonitoringIndexRoute: ChannelMonitoringIndexRoute,
   PricingIndexRoute: PricingIndexRoute,
   RankingsIndexRoute: RankingsIndexRoute,

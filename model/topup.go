@@ -243,6 +243,7 @@ func RechargeEpay(tradeNo string, actualPaymentMethod string, expectedGatewayId 
 	common.SysLog(fmt.Sprintf("易支付充值成功 trade_no=%s user_id=%d quota_to_add=%d money=%.2f", topUp.TradeNo, topUp.UserId, quotaToAdd, topUp.Money))
 	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%f", logger.LogQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentProviderEpay)
 	IssueInviteTopupRebate(topUp.UserId)
+	HandleActivityRecharge(topUp.UserId, int64(quotaToAdd), ActivityRechargeSourceTopup, topUp.TradeNo)
 	return false, nil
 }
 
@@ -300,6 +301,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 
 	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%d", logger.FormatQuota(quota), topUp.Amount), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
 	IssueInviteTopupRebate(topUp.UserId)
+	HandleActivityRecharge(topUp.UserId, int64(quota), ActivityRechargeSourceTopup, topUp.TradeNo)
 
 	return nil
 }
@@ -541,6 +543,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	syncCreditUserQuotaCache(userId, quotaToAdd, "manual topup")
 	RecordTopupLog(userId, fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney), callerIp, paymentMethod, "admin")
 	IssueInviteTopupRebate(userId)
+	HandleActivityRecharge(userId, int64(quotaToAdd), ActivityRechargeSourceTopup, tradeNo)
 	return nil
 }
 func RechargeCreem(referenceId string, customerEmail string, customerName string, callerIp string) (err error) {
@@ -612,6 +615,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 
 	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用Creem充值成功，充值额度: %v，支付金额：%.2f", quota, topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
 	IssueInviteTopupRebate(topUp.UserId)
+	HandleActivityRecharge(topUp.UserId, int64(quota), ActivityRechargeSourceTopup, topUp.TradeNo)
 
 	return nil
 }
@@ -673,6 +677,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	if quotaToAdd > 0 {
 		RecordTopupLog(topUp.UserId, fmt.Sprintf("Waffo充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
 		IssueInviteTopupRebate(topUp.UserId)
+		HandleActivityRecharge(topUp.UserId, int64(quotaToAdd), ActivityRechargeSourceTopup, topUp.TradeNo)
 	}
 
 	return nil
@@ -735,6 +740,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	if quotaToAdd > 0 {
 		RecordLog(topUp.UserId, LogTypeTopup, fmt.Sprintf("Waffo Pancake充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money))
 		IssueInviteTopupRebate(topUp.UserId)
+		HandleActivityRecharge(topUp.UserId, int64(quotaToAdd), ActivityRechargeSourceTopup, topUp.TradeNo)
 	}
 
 	return nil

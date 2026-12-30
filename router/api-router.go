@@ -264,6 +264,7 @@ func SetApiRouter(router *gin.Engine) {
 		registerModelIQCheckRoutes(apiRouter)
 		registerAuthzRoutes(apiRouter)
 		registerTicketRoutes(apiRouter)
+		registerActivityRoutes(apiRouter)
 		tokenRoute := apiRouter.Group("/token")
 		tokenRoute.Use(middleware.UserAuth())
 		{

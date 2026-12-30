@@ -47,6 +47,7 @@ func TestStatus(c *gin.Context) {
 func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
+	activityStatus := model.GetActivityStatusSummary()
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
@@ -115,6 +116,9 @@ func GetStatus(c *gin.Context) {
 		"channel_monitoring_enabled": channel_monitoring_setting.IsEnabled(),
 		// 智商检查入口跳转的外部网站，为空时前端不展示导航入口
 		"model_iq_check_url": model_iq_check_setting.EntryURL(),
+		// 幸运大转盘活动入口配置
+		"activity_visible":    activityStatus.Visible,
+		"activity_menu_title": activityStatus.MenuTitle,
 
 		// 模块管理配置
 		"HeaderNavModules":    common.OptionMap["HeaderNavModules"],

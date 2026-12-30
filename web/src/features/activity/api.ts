@@ -28,6 +28,7 @@ import type {
   ActivityConfigPayload,
   ActivityDrawRecord,
   ActivityDrawResult,
+  ActivityFallbackPrizePayload,
   ActivityOverviewResponse,
   ActivityPaginatedResponse,
   ActivityPrize,
@@ -139,11 +140,19 @@ export async function updateAdminActivityConfig(
 }
 
 export async function updateAdminActivityPrizes(
-  prizes: ActivityPrizePayload[]
+  prizes: ActivityPrizePayload[],
+  fallbackPrize?: ActivityFallbackPrizePayload
 ): Promise<ActivityPrize[]> {
+  const body: {
+    prizes: ActivityPrizePayload[]
+    fallback_prize?: ActivityFallbackPrizePayload
+  } = { prizes }
+  if (fallbackPrize !== undefined) {
+    body.fallback_prize = fallbackPrize
+  }
   const res = await api.put<ApiEnvelope<ActivityPrize[]>>(
     '/api/activity/admin/prizes',
-    { prizes },
+    body,
     { skipErrorHandler: true }
   )
   return unwrapEnvelope(res.data)

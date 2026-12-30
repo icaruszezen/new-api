@@ -45,6 +45,11 @@ export type ActivityConfig = {
   topup_reward_draws: number
   topup_max_draws: number
   count_redemption_as_topup?: boolean
+  fallback_prize_enabled?: boolean
+  fallback_prize_name?: string
+  fallback_prize_description?: string
+  fallback_prize_min_quota?: number
+  fallback_prize_max_quota?: number
   updated_time?: number
   updated_by?: number
 }
@@ -93,6 +98,7 @@ export type ActivityDrawRecord = {
   prize_type: ActivityPrizeType
   prize_quota: number
   prize_image_id: number
+  is_fallback?: boolean
   redeem_code: string | null
   claim_status: ActivityClaimStatus
   claimed_by: number
@@ -193,6 +199,14 @@ export type ActivityPrizePayload = {
   expected_version?: number
   stock_delta?: number
   stock_edited?: boolean
+}
+
+export type ActivityFallbackPrizePayload = {
+  enabled: boolean
+  name: string
+  description: string
+  min_quota: number
+  max_quota: number
 }
 
 export type ActivityAdminRecordsQuery = {

@@ -105,7 +105,17 @@ function PhaseStatusPill(props: { phase: ActivityPhase }) {
   )
 }
 
-function PrizeTypePill(props: { prize: ActivityPrize }) {
+function formatFallbackQuotaText(minQuota: number, maxQuota: number): string {
+  if (maxQuota > minQuota) {
+    return `${formatQuotaWithCurrency(minQuota)} ~ ${formatQuotaWithCurrency(maxQuota)}`
+  }
+  return formatQuotaWithCurrency(minQuota)
+}
+
+function PrizeTypePill(props: {
+  prize: ActivityPrize
+  fallbackQuotaText?: string
+}) {
   const { t } = useTranslation()
   if (props.prize.type === 'manual') {
     return (
@@ -119,6 +129,18 @@ function PrizeTypePill(props: { prize: ActivityPrize }) {
       <span className='inline-flex items-center rounded-full bg-teal-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-teal-700 tabular-nums dark:bg-teal-400/15 dark:text-teal-300'>
         {formatQuotaWithCurrency(props.prize.quota)}
       </span>
+    )
+  }
+  if (props.fallbackQuotaText) {
+    return (
+      <div className='flex flex-wrap items-center gap-1.5'>
+        <span className='inline-flex items-center rounded-full bg-teal-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-teal-700 tabular-nums dark:bg-teal-400/15 dark:text-teal-300'>
+          {props.fallbackQuotaText}
+        </span>
+        <span className='inline-flex items-center rounded-full bg-emerald-500/12 px-2 py-0.5 text-[11px] font-medium text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'>
+          {t('Guaranteed')}
+        </span>
+      </div>
     )
   }
   return (
@@ -214,7 +236,10 @@ function ActivityPageContent() {
     void queryClient.invalidateQueries({
       queryKey: ACTIVITY_QUERY_KEYS.selfRecords,
     })
-    if (result.record.prize_type === 'quota' && result.record.prize_quota > 0) {
+    if (
+      (result.record.prize_type === 'quota' || result.record.is_fallback) &&
+      result.record.prize_quota > 0
+    ) {
       void getSelf()
         .then((res) => {
           if (res?.success && res?.data) {
@@ -316,6 +341,19 @@ function ActivityPageContent() {
   }
 
   const { config, prizes, draw_summary: summary } = overviewQuery.data
+
+  const fallbackMinQuota = config.fallback_prize_min_quota ?? 0
+  const fallbackMaxQuota = config.fallback_prize_max_quota ?? 0
+  const fallbackEnabled =
+    Boolean(config.fallback_prize_enabled) &&
+    fallbackMinQuota > 0 &&
+    fallbackMaxQuota >= fallbackMinQuota
+  const fallbackDisplayName =
+    config.fallback_prize_name?.trim() || t('Guaranteed Prize')
+  const fallbackDescription = config.fallback_prize_description?.trim() || ''
+  const fallbackQuotaText = fallbackEnabled
+    ? formatFallbackQuotaText(fallbackMinQuota, fallbackMaxQuota)
+    : ''
 
   let livePhase: ActivityPhase = config.phase
   if (config.visible) {
@@ -586,6 +624,8 @@ function ActivityPageContent() {
             spinning={spinning}
             disabled={!canSpin}
             disabledLabel={spinDisabledLabel}
+            fallbackPrizeEnabled={fallbackEnabled}
+            fallbackPrizeName={fallbackDisplayName}
             onSpin={() => {
               if (!canSpin || spinning) return
               drawMutation.mutate()
@@ -815,6 +855,12 @@ function ActivityPageContent() {
               )}
             </p>
           </div>
+          {fallbackEnabled && (
+            <span className='inline-flex items-center gap-1.5 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-1 text-xs font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/15 dark:text-emerald-300'>
+              <Sparkles aria-hidden='true' className='size-3.5' />
+              {t('100% Guaranteed Win')}
+            </span>
+          )}
         </div>
 
         {prizes.length === 0 ? (
@@ -828,61 +874,78 @@ function ActivityPageContent() {
           </div>
         ) : (
           <div className='grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3'>
-            {prizes.map((prize) => (
-              <article
-                key={prize.id}
-                className={cn(
-                  CONSOLE_GLASS_CARD_CLASS,
-                  'flex flex-col justify-between gap-3.5 p-4 transition-all duration-200',
-                  'hover:-translate-y-0.5 hover:border-teal-400/55 hover:shadow-[0_14px_30px_-10px_rgb(15_23_42/0.14)]',
-                  'dark:hover:border-teal-400/40 dark:hover:bg-[#182336]/94'
-                )}
-              >
-                <div className='flex items-start gap-3'>
-                  <PrizeImage
-                    imageId={prize.image_id}
-                    name={prize.name}
-                    type={prize.type}
-                    className='size-12 rounded-[10px]'
-                  />
-                  <div className='min-w-0 flex-1'>
-                    <div className='flex items-start justify-between gap-2'>
-                      <h3 className='text-foreground truncate text-[14.5px] font-semibold tracking-[-0.01em]'>
-                        {prize.name}
-                      </h3>
-                    </div>
-                    <div className='mt-1'>
-                      <PrizeTypePill prize={prize} />
-                    </div>
-                    {prize.description && (
-                      <p className='text-muted-foreground mt-1.5 line-clamp-2 text-xs leading-relaxed'>
-                        {prize.description}
-                      </p>
-                    )}
-                  </div>
-                </div>
+            {prizes.map((prize) => {
+              const isGuaranteedSector =
+                fallbackEnabled && prize.type === 'thanks'
+              const cardTitle = isGuaranteedSector
+                ? fallbackDisplayName
+                : prize.name
+              const cardDescription = isGuaranteedSector
+                ? fallbackDescription || prize.description
+                : prize.description
 
-                {/* Recessed 2-column metric tiles matching Next UI ModelCard */}
-                <div className='grid grid-cols-2 gap-2'>
-                  <div className={cn(RECESSED_TILE_CLASS, 'px-2.5 py-2')}>
-                    <div className='text-muted-foreground text-[10.5px]'>
-                      {t('Drop Rate (%)')}
-                    </div>
-                    <div className='text-foreground mt-0.5 font-mono text-[13px] font-semibold tabular-nums'>
-                      {prize.probability.toFixed(2)}%
+              return (
+                <article
+                  key={prize.id}
+                  className={cn(
+                    CONSOLE_GLASS_CARD_CLASS,
+                    'flex flex-col justify-between gap-3.5 p-4 transition-all duration-200',
+                    'hover:-translate-y-0.5 hover:border-teal-400/55 hover:shadow-[0_14px_30px_-10px_rgb(15_23_42/0.14)]',
+                    'dark:hover:border-teal-400/40 dark:hover:bg-[#182336]/94'
+                  )}
+                >
+                  <div className='flex items-start gap-3'>
+                    <PrizeImage
+                      imageId={prize.image_id}
+                      name={cardTitle}
+                      type={prize.type}
+                      isFallback={isGuaranteedSector}
+                      className='size-12 rounded-[10px]'
+                    />
+                    <div className='min-w-0 flex-1'>
+                      <div className='flex items-start justify-between gap-2'>
+                        <h3 className='text-foreground truncate text-[14.5px] font-semibold tracking-[-0.01em]'>
+                          {cardTitle}
+                        </h3>
+                      </div>
+                      <div className='mt-1'>
+                        <PrizeTypePill
+                          prize={prize}
+                          fallbackQuotaText={
+                            isGuaranteedSector ? fallbackQuotaText : undefined
+                          }
+                        />
+                      </div>
+                      {cardDescription && (
+                        <p className='text-muted-foreground mt-1.5 line-clamp-2 text-xs leading-relaxed'>
+                          {cardDescription}
+                        </p>
+                      )}
                     </div>
                   </div>
-                  <div className={cn(RECESSED_TILE_CLASS, 'px-2.5 py-2')}>
-                    <div className='text-muted-foreground text-[10.5px]'>
-                      {t('Remaining Stock')}
+
+                  {/* Recessed 2-column metric tiles matching Next UI ModelCard */}
+                  <div className='grid grid-cols-2 gap-2'>
+                    <div className={cn(RECESSED_TILE_CLASS, 'px-2.5 py-2')}>
+                      <div className='text-muted-foreground text-[10.5px]'>
+                        {t('Drop Rate (%)')}
+                      </div>
+                      <div className='text-foreground mt-0.5 font-mono text-[13px] font-semibold tabular-nums'>
+                        {prize.probability.toFixed(2)}%
+                      </div>
                     </div>
-                    <div className='mt-0.5'>
-                      <PrizeStockValue prize={prize} />
+                    <div className={cn(RECESSED_TILE_CLASS, 'px-2.5 py-2')}>
+                      <div className='text-muted-foreground text-[10.5px]'>
+                        {t('Remaining Stock')}
+                      </div>
+                      <div className='mt-0.5'>
+                        <PrizeStockValue prize={prize} />
+                      </div>
                     </div>
                   </div>
-                </div>
-              </article>
-            ))}
+                </article>
+              )
+            })}
           </div>
         )}
       </section>

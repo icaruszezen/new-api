@@ -151,6 +151,11 @@ func GetActivityOverview(c *gin.Context) {
 			"topup_reward_draws":         cfg.TopupRewardDraws,
 			"topup_max_draws":            cfg.TopupMaxDraws,
 			"count_redemption_as_topup":  cfg.CountRedemptionAsTopup,
+			"fallback_prize_enabled":     cfg.FallbackPrizeEnabled,
+			"fallback_prize_name":        cfg.FallbackPrizeName,
+			"fallback_prize_description": cfg.FallbackPrizeDescription,
+			"fallback_prize_min_quota":   cfg.FallbackPrizeMinQuota,
+			"fallback_prize_max_quota":   cfg.FallbackPrizeMaxQuota,
 		},
 		"prizes":       prizes,
 		"draw_summary": drawSummary,
@@ -419,7 +424,8 @@ func RootUpdateActivityConfig(c *gin.Context) {
 }
 
 type rootUpdatePrizesRequest struct {
-	Prizes []service.ActivityPrizeInput `json:"prizes"`
+	Prizes        []service.ActivityPrizeInput        `json:"prizes"`
+	FallbackPrize *service.ActivityFallbackPrizeInput `json:"fallback_prize,omitempty"`
 }
 
 // RootUpdateActivityPrizes PUT /api/activity/admin/prizes (Root only)
@@ -430,14 +436,18 @@ func RootUpdateActivityPrizes(c *gin.Context) {
 		common.ApiErrorMsg(c, "奖品列表参数格式错误")
 		return
 	}
-	prizes, err := service.SaveActivityPrizes(req.Prizes)
+	prizes, cfg, err := service.SaveActivityPrizesWithFallback(req.Prizes, req.FallbackPrize, c.GetInt("id"))
 	if err != nil {
 		respondActivityError(c, err)
 		return
 	}
-	recordManageAudit(c, "activity.prizes_update", map[string]interface{}{
+	auditDetail := map[string]interface{}{
 		"count": len(prizes),
-	})
+	}
+	if cfg != nil {
+		auditDetail["fallback_enabled"] = cfg.FallbackPrizeEnabled
+	}
+	recordManageAudit(c, "activity.prizes_update", auditDetail)
 	common.ApiSuccess(c, prizes)
 }
 

@@ -98,7 +98,10 @@ export function ActivityManagement() {
                   />
                 </TabsContent>
                 <TabsContent value='prizes'>
-                  <PrizePoolTab prizes={configQuery.data.prizes} />
+                  <PrizePoolTab
+                    prizes={configQuery.data.prizes}
+                    config={configQuery.data.config}
+                  />
                 </TabsContent>
                 <TabsContent value='chances'>
                   <ChancesAdjustTab

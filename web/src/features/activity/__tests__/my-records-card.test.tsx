@@ -80,4 +80,43 @@ describe('MyRecordsCard segmented filter', () => {
       })
     })
   })
+
+  test('displays Guaranteed badge and Auto Issued status for fallback prize records', async () => {
+    const mockGet = vi.mocked(activityApi.getSelfActivityRecords)
+    mockGet.mockResolvedValue({
+      page: 1,
+      page_size: 10,
+      total: 1,
+      items: [
+        {
+          id: 99,
+          round_id: 1,
+          user_id: 7,
+          prize_id: 11,
+          original_prize_id: 0,
+          prize_name: 'Sunshine Bonus',
+          prize_type: 'thanks',
+          prize_quota: 50000,
+          prize_image_id: 0,
+          is_fallback: true,
+          redeem_code: null,
+          claim_status: 3,
+          claimed_by: 0,
+          claimed_time: 1735555200,
+          claim_remark: '',
+          revoked_by: 0,
+          revoked_time: 0,
+          revoke_remark: '',
+          chance_source: 'daily_free',
+          created_time: 1735555200,
+        },
+      ],
+    })
+
+    renderCard()
+
+    expect(await screen.findByText('Sunshine Bonus')).toBeInTheDocument()
+    expect(screen.getByText('Guaranteed')).toBeInTheDocument()
+    expect(screen.getByText('Auto Issued')).toBeInTheDocument()
+  })
 })

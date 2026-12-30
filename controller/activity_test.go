@@ -291,3 +291,133 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 	require.NoError(t, common.Unmarshal(revokeResp.Data, &revokedRecord))
 	assert.Equal(t, model.ActivityClaimStatusPending, revokedRecord.ClaimStatus)
 }
+
+func TestActivityControllerFallbackPrizeFlow(t *testing.T) {
+	db := setupActivityControllerTestDB(t)
+	rootUser := createTicketControllerUser(t, db, "rootfallback", common.RoleRootUser)
+	normalUser := createTicketControllerUser(t, db, "playerfallback", common.RoleCommonUser)
+
+	// 1. Enabling fallback without a thanks sector must fail.
+	badPayload, err := common.Marshal(map[string]any{
+		"prizes": []map[string]any{
+			{
+				"name":            "VIP Gift",
+				"type":            model.ActivityPrizeTypeManual,
+				"probability":     100,
+				"unlimited_stock": true,
+			},
+		},
+		"fallback_prize": map[string]any{
+			"enabled":   true,
+			"name":      "Consolation",
+			"min_quota": 5000,
+			"max_quota": 5000,
+		},
+	})
+	require.NoError(t, err)
+	rec := serveTicketRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
+		method:      http.MethodPut,
+		target:      "/api/activity/admin/prizes",
+		body:        bytes.NewReader(badPayload),
+		contentType: "application/json",
+	})
+	assert.False(t, decodeTicketResponse(t, rec).Success)
+
+	// 2. Save 100% thanks pool with fallback prize enabled.
+	goodPayload, err := common.Marshal(map[string]any{
+		"prizes": []map[string]any{
+			{
+				"name":            "Thanks",
+				"type":            model.ActivityPrizeTypeThanks,
+				"probability":     100,
+				"unlimited_stock": true,
+			},
+		},
+		"fallback_prize": map[string]any{
+			"enabled":     true,
+			"name":        "Participation Bonus",
+			"description": "Every spin wins quota",
+			"min_quota":   2500,
+			"max_quota":   2500,
+		},
+	})
+	require.NoError(t, err)
+	rec = serveTicketRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
+		method:      http.MethodPut,
+		target:      "/api/activity/admin/prizes",
+		body:        bytes.NewReader(goodPayload),
+		contentType: "application/json",
+	})
+	require.True(t, decodeTicketResponse(t, rec).Success)
+
+	// 3. Enable activity via RootUpdateActivityConfig and confirm fallback settings survive.
+	now := time.Now().Unix()
+	cfgPayload, err := common.Marshal(map[string]any{
+		"visible":          true,
+		"title":            "Fallback Festival",
+		"start_time":       now - 60,
+		"end_time":         now + 3600,
+		"daily_free_draws": 1,
+	})
+	require.NoError(t, err)
+	rec = serveTicketRequest(t, RootUpdateActivityConfig, rootUser, ticketTestRequest{
+		method:      http.MethodPut,
+		target:      "/api/activity/admin/config",
+		body:        bytes.NewReader(cfgPayload),
+		contentType: "application/json",
+	})
+	require.True(t, decodeTicketResponse(t, rec).Success)
+
+	// 4. Overview exposes fallback configuration to frontend.
+	rec = serveTicketRequest(t, GetActivityOverview, normalUser, ticketTestRequest{
+		method: http.MethodGet,
+		target: "/api/activity/overview",
+	})
+	overviewResp := decodeTicketResponse(t, rec)
+	require.True(t, overviewResp.Success)
+	var overviewData struct {
+		Config struct {
+			FallbackPrizeEnabled     bool   `json:"fallback_prize_enabled"`
+			FallbackPrizeName        string `json:"fallback_prize_name"`
+			FallbackPrizeDescription string `json:"fallback_prize_description"`
+			FallbackPrizeMinQuota    int    `json:"fallback_prize_min_quota"`
+			FallbackPrizeMaxQuota    int    `json:"fallback_prize_max_quota"`
+		} `json:"config"`
+	}
+	require.NoError(t, common.Unmarshal(overviewResp.Data, &overviewData))
+	assert.True(t, overviewData.Config.FallbackPrizeEnabled)
+	assert.Equal(t, "Participation Bonus", overviewData.Config.FallbackPrizeName)
+	assert.Equal(t, "Every spin wins quota", overviewData.Config.FallbackPrizeDescription)
+	assert.Equal(t, 2500, overviewData.Config.FallbackPrizeMinQuota)
+	assert.Equal(t, 2500, overviewData.Config.FallbackPrizeMaxQuota)
+
+	// 5. User draws and directly receives fallback quota.
+	rec = serveActivitySessionRequest(t, DrawActivityWheel, normalUser, ticketTestRequest{
+		method: http.MethodPost,
+		target: "/api/activity/draw",
+	}, nil, true)
+	drawResp := decodeTicketResponse(t, rec)
+	require.True(t, drawResp.Success, drawResp.Message)
+	var drawResult model.ActivityDrawResult
+	require.NoError(t, common.Unmarshal(drawResp.Data, &drawResult))
+	assert.True(t, drawResult.Record.IsFallback)
+	assert.Equal(t, "Participation Bonus", drawResult.Record.PrizeName)
+	assert.Equal(t, 2500, drawResult.Record.PrizeQuota)
+	assert.Equal(t, model.ActivityClaimStatusAutoIssued, drawResult.Record.ClaimStatus)
+
+	// 6. Self records with only_winners=true includes fallback record.
+	rec = serveTicketRequest(t, GetSelfActivityRecords, normalUser, ticketTestRequest{
+		method: http.MethodGet,
+		target: "/api/activity/records/self?only_winners=true",
+	})
+	selfResp := decodeTicketResponse(t, rec)
+	require.True(t, selfResp.Success)
+	var selfPage struct {
+		Total int                        `json:"total"`
+		Items []model.ActivityDrawRecord `json:"items"`
+	}
+	require.NoError(t, common.Unmarshal(selfResp.Data, &selfPage))
+	assert.Equal(t, 1, selfPage.Total)
+	require.Len(t, selfPage.Items, 1)
+	assert.True(t, selfPage.Items[0].IsFallback)
+}

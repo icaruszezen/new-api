@@ -36,6 +36,8 @@ type LuckyWheelProps = {
   spinning: boolean
   disabled: boolean
   disabledLabel?: string
+  fallbackPrizeEnabled?: boolean
+  fallbackPrizeName?: string
   onSpin: () => void
 }
 
@@ -85,6 +87,17 @@ export function LuckyWheel(props: LuckyWheelProps) {
     centerLabel = props.disabledLabel
   }
 
+  const getSectorDisplayName = (prize: ActivityPrize): string => {
+    if (props.fallbackPrizeEnabled && prize.type === 'thanks') {
+      const customName = props.fallbackPrizeName?.trim()
+      if (customName) {
+        return customName
+      }
+      return t('Guaranteed Prize')
+    }
+    return prize.name
+  }
+
   const renderWheelSectors = () => {
     if (count === 0) {
       return <circle cx={CENTER} cy={CENTER} r={WHEEL_RADIUS} fill='#1E293B' />
@@ -107,7 +120,7 @@ export function LuckyWheel(props: LuckyWheelProps) {
             fontSize='16'
             fontWeight='600'
           >
-            {truncateSectorLabel(singlePrize.name, 16)}
+            {truncateSectorLabel(getSectorDisplayName(singlePrize), 16)}
           </text>
         </g>
       )
@@ -121,6 +134,7 @@ export function LuckyWheel(props: LuckyWheelProps) {
       const imageUrl =
         prize.image_id > 0 ? imageUrls[prize.image_id] : undefined
       const isSoldOut = !prize.unlimited_stock && prize.remaining_stock <= 0
+      const displayName = getSectorDisplayName(prize)
 
       const textRadius = imageUrl ? WHEEL_RADIUS * 0.78 : WHEEL_RADIUS * 0.65
       const thumbDist = WHEEL_RADIUS * 0.52
@@ -158,7 +172,7 @@ export function LuckyWheel(props: LuckyWheelProps) {
                 textShadow: '0 1px 4px rgba(15,23,42,0.45)',
               }}
             >
-              {truncateSectorLabel(prize.name, maxLabelChars)}
+              {truncateSectorLabel(displayName, maxLabelChars)}
             </text>
           </g>
           {imageUrl && (

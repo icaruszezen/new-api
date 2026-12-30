@@ -21,12 +21,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 import * as activityApi from '@/features/activity/api'
-import type { ActivityPrize } from '@/features/activity/types'
+import type { ActivityConfig, ActivityPrize } from '@/features/activity/types'
 
 import { PrizePoolTab } from '../components/prize-pool-tab'
 
 vi.mock('@/features/activity/api', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/features/activity/api')>()
+  const actual =
+    await importOriginal<typeof import('@/features/activity/api')>()
   return {
     ...actual,
     updateAdminActivityPrizes: vi.fn(),
@@ -70,13 +71,32 @@ function buildPrizes(): ActivityPrize[] {
   ]
 }
 
-function renderTab(prizes = buildPrizes()) {
+function renderTab(prizes = buildPrizes(), config?: Partial<ActivityConfig>) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   })
+  const fullConfig: ActivityConfig | undefined = config
+    ? {
+        round_id: 1,
+        visible: true,
+        menu_title: '',
+        title: 'Test Wheel',
+        rules_markdown: '',
+        start_time: 0,
+        end_time: 0,
+        daily_free_draws: 1,
+        invite_reward_draws: 0,
+        invite_require_topup: false,
+        invite_max_draws: 0,
+        topup_threshold_quota: 0,
+        topup_reward_draws: 0,
+        topup_max_draws: 0,
+        ...config,
+      }
+    : undefined
   return render(
     <QueryClientProvider client={client}>
-      <PrizePoolTab prizes={prizes} />
+      <PrizePoolTab prizes={prizes} config={fullConfig} />
     </QueryClientProvider>
   )
 }
@@ -93,7 +113,9 @@ describe('PrizePoolTab optimistic version and stock delta behavior', () => {
     renderTab()
 
     const nameInputs = screen.getAllByLabelText('Prize Name')
-    fireEvent.change(nameInputs[0], { target: { value: 'Mechanical Keyboard' } })
+    fireEvent.change(nameInputs[0], {
+      target: { value: 'Mechanical Keyboard' },
+    })
     fireEvent.click(screen.getByRole('button', { name: 'Save Prize Pool' }))
 
     await waitFor(() => {
@@ -137,5 +159,101 @@ describe('PrizePoolTab optimistic version and stock delta behavior', () => {
       total_stock: 15,
       remaining_stock: 9,
     })
+  })
+
+  test('enabling guaranteed prize sends fallback payload with prizes on save', async () => {
+    const mockSave = vi.mocked(activityApi.updateAdminActivityPrizes)
+    mockSave.mockResolvedValue(buildPrizes())
+
+    renderTab()
+
+    fireEvent.click(
+      screen.getByRole('switch', {
+        name: 'Enable Guaranteed Prize (Direct Payout on Miss)',
+      })
+    )
+    fireEvent.change(screen.getByLabelText('Guaranteed Prize Name'), {
+      target: { value: 'Sunshine Bonus' },
+    })
+    fireEvent.change(screen.getByLabelText('Min Guaranteed Quota'), {
+      target: { value: '50000' },
+    })
+    fireEvent.change(screen.getByLabelText('Max Guaranteed Quota'), {
+      target: { value: '100000' },
+    })
+    fireEvent.change(
+      screen.getByLabelText('Guaranteed Prize Description (Optional)'),
+      {
+        target: { value: 'Auto credited every spin' },
+      }
+    )
+
+    expect(screen.getByText('Guaranteed Active')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save Prize Pool' }))
+
+    await waitFor(() => {
+      expect(mockSave).toHaveBeenCalledTimes(1)
+    })
+    const [, fallbackPayload] = mockSave.mock.calls[0]
+    expect(fallbackPayload).toEqual({
+      enabled: true,
+      name: 'Sunshine Bonus',
+      description: 'Auto credited every spin',
+      min_quota: 50000,
+      max_quota: 100000,
+    })
+  })
+
+  test('enabling guaranteed prize without a thanks sector disables saving', () => {
+    const unlimitedOnly: ActivityPrize[] = [
+      {
+        id: 20,
+        name: 'Unlimited Gift',
+        description: '',
+        type: 'manual',
+        quota: 0,
+        probability_bps: 10000,
+        probability: 100,
+        total_stock: -1,
+        remaining_stock: -1,
+        unlimited_stock: true,
+        image_id: 0,
+        color: '#15B597',
+        sort_order: 0,
+        version: 1,
+      },
+    ]
+    renderTab(unlimitedOnly, {
+      fallback_prize_enabled: true,
+      fallback_prize_min_quota: 50000,
+      fallback_prize_max_quota: 50000,
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'Save Prize Pool' })
+    ).toBeDisabled()
+    expect(
+      screen.getByText(
+        'Guaranteed prize is enabled. Please include at least one "Thanks" sector so non-winning spins can trigger it.'
+      )
+    ).toBeInTheDocument()
+  })
+
+  test('invalid guaranteed quota range disables saving', () => {
+    renderTab(buildPrizes(), {
+      fallback_prize_enabled: true,
+      fallback_prize_min_quota: 100000,
+      fallback_prize_max_quota: 50000,
+    })
+
+    expect(
+      screen.getByRole('button', { name: 'Save Prize Pool' })
+    ).toBeDisabled()
+    expect(
+      screen.getByText(
+        'Guaranteed quota must be positive and max quota must be greater than or equal to min quota.'
+      )
+    ).toBeInTheDocument()
   })
 })

@@ -24,11 +24,12 @@ import {
   CheckCircle2,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   Upload,
   X,
 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -63,6 +64,8 @@ import {
   ACTIVITY_WHEEL_PALETTE,
 } from '@/features/activity/constants'
 import type {
+  ActivityConfig,
+  ActivityFallbackPrizePayload,
   ActivityPrize,
   ActivityPrizePayload,
   ActivityPrizeType,
@@ -91,6 +94,7 @@ type EditablePrize = {
 
 type PrizePoolTabProps = {
   prizes: ActivityPrize[]
+  config?: ActivityConfig
 }
 
 function toEditableList(prizes: ActivityPrize[]): EditablePrize[] {
@@ -122,14 +126,41 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
   const [items, setItems] = useState<EditablePrize[]>(() =>
     toEditableList(props.prizes)
   )
+  const [fallbackEnabled, setFallbackEnabled] = useState(
+    Boolean(props.config?.fallback_prize_enabled)
+  )
+  const [fallbackName, setFallbackName] = useState(
+    props.config?.fallback_prize_name ?? ''
+  )
+  const [fallbackDescription, setFallbackDescription] = useState(
+    props.config?.fallback_prize_description ?? ''
+  )
+  const [fallbackMinQuota, setFallbackMinQuota] = useState(
+    String(props.config?.fallback_prize_min_quota ?? 0)
+  )
+  const [fallbackMaxQuota, setFallbackMaxQuota] = useState(
+    String(props.config?.fallback_prize_max_quota ?? 0)
+  )
   const [uploadingKey, setUploadingKey] = useState<string | null>(null)
+  const nextKeySeqRef = useRef(0)
 
   useEffect(() => {
     setItems(toEditableList(props.prizes))
   }, [props.prizes])
 
+  useEffect(() => {
+    setFallbackEnabled(Boolean(props.config?.fallback_prize_enabled))
+    setFallbackName(props.config?.fallback_prize_name ?? '')
+    setFallbackDescription(props.config?.fallback_prize_description ?? '')
+    setFallbackMinQuota(String(props.config?.fallback_prize_min_quota ?? 0))
+    setFallbackMaxQuota(String(props.config?.fallback_prize_max_quota ?? 0))
+  }, [props.config])
+
   const saveMutation = useMutation({
-    mutationFn: updateAdminActivityPrizes,
+    mutationFn: (vars: {
+      prizes: ActivityPrizePayload[]
+      fallbackPrize: ActivityFallbackPrizePayload
+    }) => updateAdminActivityPrizes(vars.prizes, vars.fallbackPrize),
     onSuccess: () => {
       toast.success(t('Prize pool saved'))
       void queryClient.invalidateQueries({
@@ -165,7 +196,51 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
     (item) => item.type !== 'thanks' && !item.unlimited_stock
   )
   const hasThanksFallback = items.some((item) => item.type === 'thanks')
-  const missingThanksFallback = hasFiniteStock && !hasThanksFallback
+  const missingThanksFallback =
+    (hasFiniteStock || fallbackEnabled) && !hasThanksFallback
+
+  const parsedFallbackMin = Math.max(
+    0,
+    Math.floor(Number(fallbackMinQuota) || 0)
+  )
+  const parsedFallbackMax = Math.max(
+    0,
+    Math.floor(Number(fallbackMaxQuota) || 0)
+  )
+  const invalidFallbackQuota =
+    fallbackEnabled &&
+    (parsedFallbackMin <= 0 ||
+      parsedFallbackMax <= 0 ||
+      parsedFallbackMax < parsedFallbackMin)
+
+  const fallbackDisplayName = fallbackName.trim() || t('Guaranteed Prize')
+
+  let fallbackMaxHelper = t('Enter a positive quota value')
+  if (parsedFallbackMin > 0 && parsedFallbackMax > 0) {
+    if (parsedFallbackMax < parsedFallbackMin) {
+      fallbackMaxHelper = t(
+        'Max quota must be greater than or equal to min quota'
+      )
+    } else if (parsedFallbackMax === parsedFallbackMin) {
+      fallbackMaxHelper = t('Fixed payout: {{amount}}', {
+        amount: formatQuotaWithCurrency(parsedFallbackMin),
+      })
+    } else {
+      fallbackMaxHelper = t('Random range: {{min}} ~ {{max}}', {
+        min: formatQuotaWithCurrency(parsedFallbackMin),
+        max: formatQuotaWithCurrency(parsedFallbackMax),
+      })
+    }
+  }
+
+  let missingThanksAlertMessage = t(
+    'You have limited-stock prizes configured. Please include at least one "Thanks" sector so depleted prizes can safely degrade.'
+  )
+  if (fallbackEnabled && !hasFiniteStock) {
+    missingThanksAlertMessage = t(
+      'Guaranteed prize is enabled. Please include at least one "Thanks" sector so non-winning spins can trigger it.'
+    )
+  }
 
   const updateItem = (localKey: string, patch: Partial<EditablePrize>) => {
     setItems((prev) =>
@@ -187,32 +262,36 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
   }
 
   const addPrize = (type: ActivityPrizeType) => {
-    const idx = items.length
     const isThanks = type === 'thanks'
-    setItems((prev) => [
-      ...prev,
-      {
-        localKey: `new-${Date.now()}-${idx}`,
-        id: 0,
-        version: 1,
-        name: isThanks ? t('Thanks for playing') : '',
-        description: '',
-        type,
-        quota: type === 'quota' ? '500000' : '0',
-        probability: '0',
-        unlimited_stock: isThanks,
-        total_stock: '10',
-        remaining_stock: '10',
-        original_total_stock: -1,
-        original_remaining_stock: -1,
-        original_unlimited_stock: isThanks,
-        remaining_manually_edited: false,
-        image_id: 0,
-        color: isThanks
-          ? '#64748B'
-          : ACTIVITY_WHEEL_PALETTE[idx % ACTIVITY_WHEEL_PALETTE.length],
-      },
-    ])
+    nextKeySeqRef.current += 1
+    const seq = nextKeySeqRef.current
+    setItems((prev) => {
+      const idx = prev.length
+      return [
+        ...prev,
+        {
+          localKey: `new-${Date.now()}-${seq}`,
+          id: 0,
+          version: 1,
+          name: isThanks ? t('Thanks for playing') : '',
+          description: '',
+          type,
+          quota: type === 'quota' ? '500000' : '0',
+          probability: '0',
+          unlimited_stock: isThanks,
+          total_stock: '10',
+          remaining_stock: '10',
+          original_total_stock: -1,
+          original_remaining_stock: -1,
+          original_unlimited_stock: isThanks,
+          remaining_manually_edited: false,
+          image_id: 0,
+          color: isThanks
+            ? '#64748B'
+            : ACTIVITY_WHEEL_PALETTE[idx % ACTIVITY_WHEEL_PALETTE.length],
+        },
+      ]
+    })
   }
 
   const handleImageFile = async (localKey: string, file: File | undefined) => {
@@ -239,10 +318,24 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
       return
     }
     if (missingThanksFallback) {
-      toast.error(
-        t(
-          'At least one "Thanks" sector is required when any prize has limited stock'
+      if (fallbackEnabled && !hasFiniteStock) {
+        toast.error(
+          t(
+            'At least one "Thanks" sector is required when a guaranteed prize is enabled'
+          )
         )
+      } else {
+        toast.error(
+          t(
+            'At least one "Thanks" sector is required when any prize has limited stock'
+          )
+        )
+      }
+      return
+    }
+    if (invalidFallbackQuota) {
+      toast.error(
+        t('Please enter a valid guaranteed quota range (positive, max >= min)')
       )
       return
     }
@@ -311,7 +404,16 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
       })
     }
 
-    saveMutation.mutate(payloads)
+    saveMutation.mutate({
+      prizes: payloads,
+      fallbackPrize: {
+        enabled: fallbackEnabled,
+        name: fallbackName.trim(),
+        description: fallbackDescription.trim(),
+        min_quota: parsedFallbackMin,
+        max_quota: parsedFallbackMax,
+      },
+    })
   }
 
   const prizeTypeLabels: Record<ActivityPrizeType, string> = {
@@ -322,6 +424,118 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
 
   return (
     <div className='space-y-4'>
+      {/* Guaranteed consolation prize settings */}
+      <Card>
+        <CardHeader>
+          <CardTitle className='flex items-center gap-2 text-base'>
+            <Sparkles aria-hidden='true' className='size-4 text-teal-500' />
+            {t('Guaranteed Consolation Prize')}
+          </CardTitle>
+          <CardDescription>
+            {t(
+              'Optionally auto-credit account quota whenever a spin lands on a "Thanks" sector (including out-of-stock limited prizes).'
+            )}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className='space-y-4'>
+          <div className='flex items-center justify-between gap-4 rounded-xl border p-4'>
+            <div className='space-y-0.5'>
+              <Label htmlFor='activity-fallback-enabled' className='text-sm'>
+                {t('Enable Guaranteed Prize (Direct Payout on Miss)')}
+              </Label>
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'When enabled, "Thanks" sectors display as the guaranteed prize on the wheel and prize pool, creating a 100% winning experience.'
+                )}
+              </p>
+            </div>
+            <Switch
+              id='activity-fallback-enabled'
+              checked={fallbackEnabled}
+              onCheckedChange={setFallbackEnabled}
+            />
+          </div>
+
+          {fallbackEnabled && (
+            <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
+              <div className='space-y-1.5'>
+                <Label htmlFor='activity-fallback-name'>
+                  {t('Guaranteed Prize Name')}
+                </Label>
+                <Input
+                  id='activity-fallback-name'
+                  value={fallbackName}
+                  onChange={(e) => setFallbackName(e.target.value)}
+                  placeholder={t(
+                    'Leave empty to use default "Guaranteed Prize"'
+                  )}
+                  maxLength={128}
+                />
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='activity-fallback-min-quota'>
+                  {t('Min Guaranteed Quota')}
+                </Label>
+                <Input
+                  id='activity-fallback-min-quota'
+                  type='number'
+                  min={1}
+                  value={fallbackMinQuota}
+                  onChange={(e) => setFallbackMinQuota(e.target.value)}
+                />
+                <p className='text-muted-foreground text-xs'>
+                  {parsedFallbackMin > 0
+                    ? t('Equivalent: {{amount}}', {
+                        amount: formatQuotaWithCurrency(parsedFallbackMin),
+                      })
+                    : t('Enter a positive quota value')}
+                </p>
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='activity-fallback-max-quota'>
+                  {t('Max Guaranteed Quota')}
+                </Label>
+                <Input
+                  id='activity-fallback-max-quota'
+                  type='number'
+                  min={1}
+                  value={fallbackMaxQuota}
+                  onChange={(e) => setFallbackMaxQuota(e.target.value)}
+                />
+                <p
+                  className={
+                    parsedFallbackMin > 0 &&
+                    parsedFallbackMax > 0 &&
+                    parsedFallbackMax < parsedFallbackMin
+                      ? 'text-destructive text-xs'
+                      : 'text-muted-foreground text-xs'
+                  }
+                >
+                  {fallbackMaxHelper}
+                </p>
+              </div>
+
+              <div className='space-y-1.5 sm:col-span-2 lg:col-span-3'>
+                <Label htmlFor='activity-fallback-description'>
+                  {t('Guaranteed Prize Description (Optional)')}
+                </Label>
+                <Input
+                  id='activity-fallback-description'
+                  value={fallbackDescription}
+                  onChange={(e) => setFallbackDescription(e.target.value)}
+                  placeholder={t(
+                    'Displayed on the prize card and result dialog (falls back to sector description)'
+                  )}
+                  maxLength={512}
+                />
+              </div>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
       {/* Probability validation header */}
       <Card>
         <CardHeader className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
@@ -387,9 +601,15 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
 
       {missingThanksFallback && (
         <Alert variant='destructive'>
+          <AlertDescription>{missingThanksAlertMessage}</AlertDescription>
+        </Alert>
+      )}
+
+      {invalidFallbackQuota && (
+        <Alert variant='destructive'>
           <AlertDescription>
             {t(
-              'You have limited-stock prizes configured. Please include at least one "Thanks" sector so depleted prizes can safely degrade.'
+              'Guaranteed quota must be positive and max quota must be greater than or equal to min quota.'
             )}
           </AlertDescription>
         </Alert>
@@ -422,6 +642,14 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
                       <span className='text-sm font-medium'>
                         {item.name.trim() || t('Untitled Prize')}
                       </span>
+                      {isThanks && fallbackEnabled && (
+                        <Badge
+                          variant='secondary'
+                          className='bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                        >
+                          {t('Guaranteed Active')}
+                        </Badge>
+                      )}
                     </div>
                     <div className='flex items-center gap-1'>
                       <Button
@@ -460,6 +688,15 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
                       </Button>
                     </div>
                   </div>
+
+                  {isThanks && fallbackEnabled && (
+                    <p className='rounded-lg border border-teal-500/25 bg-teal-500/8 px-3 py-2 text-xs text-teal-700 dark:border-teal-400/25 dark:bg-teal-400/10 dark:text-teal-300'>
+                      {t(
+                        'Displays as "{{name}}" on the activity page and directly credits quota when hit.',
+                        { name: fallbackDisplayName }
+                      )}
+                    </p>
+                  )}
 
                   <div className='grid gap-4 md:grid-cols-12'>
                     {/* Image uploader */}
@@ -758,7 +995,8 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
           disabled={
             saveMutation.isPending ||
             !isProbabilityExact ||
-            missingThanksFallback
+            missingThanksFallback ||
+            invalidFallbackQuota
           }
           onClick={handleSave}
           className='gap-1.5'

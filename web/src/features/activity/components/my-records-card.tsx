@@ -199,14 +199,23 @@ export function MyRecordsCard() {
                             imageId={record.prize_image_id}
                             name={record.prize_name}
                             type={record.prize_type}
+                            isFallback={Boolean(record.is_fallback)}
                             className='size-9 rounded-[8px]'
                             iconClassName='size-4'
                           />
                           <div className='min-w-0'>
-                            <p className='text-foreground truncate font-medium'>
-                              {record.prize_name}
-                            </p>
-                            {record.prize_type === 'quota' &&
+                            <div className='flex flex-wrap items-center gap-1.5'>
+                              <p className='text-foreground truncate font-medium'>
+                                {record.prize_name || t('Guaranteed Prize')}
+                              </p>
+                              {record.is_fallback && (
+                                <span className='inline-flex items-center rounded-full bg-teal-500/12 px-2 py-0.5 text-[10.5px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300'>
+                                  {t('Guaranteed')}
+                                </span>
+                              )}
+                            </div>
+                            {(record.prize_type === 'quota' ||
+                              record.is_fallback) &&
                               record.prize_quota > 0 && (
                                 <p className='text-muted-foreground font-mono text-xs tabular-nums'>
                                   {formatQuotaWithCurrency(record.prize_quota)}

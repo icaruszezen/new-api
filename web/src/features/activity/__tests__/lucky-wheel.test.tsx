@@ -116,4 +116,22 @@ describe('LuckyWheel', () => {
     const spinBtn = screen.getByRole('button', { name: 'Spinning' })
     expect(spinBtn).toBeDisabled()
   })
+
+  test('displays guaranteed prize name on thanks sectors when fallback is enabled', () => {
+    renderWheel(
+      <LuckyWheel
+        prizes={SAMPLE_PRIZES}
+        rotation={0}
+        spinning={false}
+        disabled={false}
+        fallbackPrizeEnabled
+        fallbackPrizeName='Bonus'
+        onSpin={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText('Bonus')).toBeInTheDocument()
+    expect(screen.queryByText('Thanks')).not.toBeInTheDocument()
+    expect(screen.getByText('Keyboard')).toBeInTheDocument()
+  })
 })

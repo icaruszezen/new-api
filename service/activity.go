@@ -105,6 +105,14 @@ type ActivityPrizeInput struct {
 	StockEdited     bool    `json:"stock_edited,omitempty"`
 }
 
+type ActivityFallbackPrizeInput struct {
+	Enabled     bool   `json:"enabled"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MinQuota    int    `json:"min_quota"`
+	MaxQuota    int    `json:"max_quota"`
+}
+
 func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.ActivityConfig, error) {
 	if len([]rune(strings.TrimSpace(input.MenuTitle))) > 64 {
 		return nil, fmt.Errorf("%w：菜单标题不能超过 64 个字符", ErrActivityInvalidConfig)
@@ -174,10 +182,15 @@ func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.Activ
 }
 
 func SaveActivityPrizes(inputs []ActivityPrizeInput) ([]model.ActivityPrize, error) {
+	prizes, _, err := SaveActivityPrizesWithFallback(inputs, nil, 0)
+	return prizes, err
+}
+
+func SaveActivityPrizesWithFallback(inputs []ActivityPrizeInput, fallback *ActivityFallbackPrizeInput, operatorId int) ([]model.ActivityPrize, *model.ActivityConfig, error) {
 	prizes := make([]model.ActivityPrize, 0, len(inputs))
 	for _, in := range inputs {
 		if math.IsNaN(in.Probability) || math.IsInf(in.Probability, 0) || in.Probability < 0 || in.Probability > 100 {
-			return nil, model.ErrActivityInvalidPrizePool
+			return nil, nil, model.ErrActivityInvalidPrizePool
 		}
 		bps := int(math.Round(in.Probability * 100))
 		totalStock := in.TotalStock
@@ -203,7 +216,17 @@ func SaveActivityPrizes(inputs []ActivityPrizeInput) ([]model.ActivityPrize, err
 			StockEdited:     in.StockEdited,
 		})
 	}
-	return model.ReplaceActivityPrizes(prizes)
+	var fallbackCfg *model.ActivityFallbackPrizeConfig
+	if fallback != nil {
+		fallbackCfg = &model.ActivityFallbackPrizeConfig{
+			Enabled:     fallback.Enabled,
+			Name:        strings.TrimSpace(fallback.Name),
+			Description: strings.TrimSpace(fallback.Description),
+			MinQuota:    fallback.MinQuota,
+			MaxQuota:    fallback.MaxQuota,
+		}
+	}
+	return model.ReplaceActivityPrizesWithFallback(prizes, fallbackCfg, operatorId)
 }
 
 func UploadActivityPrizeImage(ctx context.Context, operatorId int, raw []byte) (*model.ActivityPrizeImage, error) {

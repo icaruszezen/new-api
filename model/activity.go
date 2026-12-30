@@ -57,8 +57,9 @@ const (
 	ActivityMaxAdjustDelta        = 10000
 	ActivityMaxDailyFreeDraws     = 1000
 	ActivityMaxRewardDraws        = 1000
-	ActivityMaxCapDraws           = 100000
-	ActivityMaxFreeMinAccountDays = 3650
+	ActivityMaxCapDraws              = 100000
+	ActivityMaxFreeMinAccountDays    = 3650
+	ActivityDefaultFallbackPrizeName = "保底奖励"
 
 	activityStatusCacheTTL       = 5 * time.Second
 	activityImageCacheMaxEntries = 32
@@ -104,10 +105,36 @@ type ActivityConfig struct {
 	InviteMaxDraws         int    `json:"invite_max_draws" gorm:"type:int;default:0"`
 	TopupThresholdQuota    int    `json:"topup_threshold_quota" gorm:"type:int;default:0"`
 	TopupRewardDraws       int    `json:"topup_reward_draws" gorm:"type:int;default:0"`
-	TopupMaxDraws          int    `json:"topup_max_draws" gorm:"type:int;default:0"`
-	CountRedemptionAsTopup bool   `json:"count_redemption_as_topup"`
-	UpdatedTime            int64  `json:"updated_time" gorm:"bigint;default:0"`
-	UpdatedBy              int    `json:"updated_by" gorm:"type:int;default:0"`
+	TopupMaxDraws            int    `json:"topup_max_draws" gorm:"type:int;default:0"`
+	CountRedemptionAsTopup   bool   `json:"count_redemption_as_topup"`
+	FallbackPrizeEnabled     bool   `json:"fallback_prize_enabled"`
+	FallbackPrizeName        string `json:"fallback_prize_name" gorm:"type:varchar(128)"`
+	FallbackPrizeDescription string `json:"fallback_prize_description" gorm:"type:varchar(512)"`
+	FallbackPrizeMinQuota    int    `json:"fallback_prize_min_quota" gorm:"type:int;default:0"`
+	FallbackPrizeMaxQuota    int    `json:"fallback_prize_max_quota" gorm:"type:int;default:0"`
+	UpdatedTime              int64  `json:"updated_time" gorm:"bigint;default:0"`
+	UpdatedBy                int    `json:"updated_by" gorm:"type:int;default:0"`
+}
+
+type ActivityFallbackPrizeConfig struct {
+	Enabled     bool   `json:"enabled"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MinQuota    int    `json:"min_quota"`
+	MaxQuota    int    `json:"max_quota"`
+}
+
+func (c *ActivityConfig) FallbackPrizeConfig() ActivityFallbackPrizeConfig {
+	if c == nil {
+		return ActivityFallbackPrizeConfig{}
+	}
+	return ActivityFallbackPrizeConfig{
+		Enabled:     c.FallbackPrizeEnabled,
+		Name:        c.FallbackPrizeName,
+		Description: c.FallbackPrizeDescription,
+		MinQuota:    c.FallbackPrizeMinQuota,
+		MaxQuota:    c.FallbackPrizeMaxQuota,
+	}
 }
 
 func (ActivityConfig) TableName() string {
@@ -269,6 +296,7 @@ type ActivityDrawRecord struct {
 	PrizeType       string  `json:"prize_type" gorm:"type:varchar(32);not null;index"`
 	PrizeQuota      int     `json:"prize_quota" gorm:"type:int;default:0"`
 	PrizeImageId    int     `json:"prize_image_id" gorm:"type:int;default:0"`
+	IsFallback      bool    `json:"is_fallback"`
 	RedeemCode      *string `json:"redeem_code" gorm:"type:varchar(32);uniqueIndex"`
 	ClaimStatus     int     `json:"claim_status" gorm:"type:int;default:0;index"`
 	ClaimedBy       int     `json:"claimed_by" gorm:"type:int;default:0"`
@@ -547,6 +575,9 @@ func SaveActivityConfig(cfg *ActivityConfig) (*ActivityConfig, error) {
 			if err := ValidateActivityPrizePool(prizes); err != nil {
 				return err
 			}
+			if err := ValidateActivityFallbackPrize(existing.FallbackPrizeConfig(), prizes); err != nil {
+				return err
+			}
 		}
 
 		if err := tx.Save(&existing).Error; err != nil {
@@ -660,6 +691,38 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 	return nil
 }
 
+func ValidateActivityFallbackPrize(fallback ActivityFallbackPrizeConfig, prizes []ActivityPrize) error {
+	name := strings.TrimSpace(fallback.Name)
+	if len([]rune(name)) > 128 {
+		return fmt.Errorf("%w：保底奖品名称不能超过 128 字", ErrActivityInvalidPrizePool)
+	}
+	desc := strings.TrimSpace(fallback.Description)
+	if len([]rune(desc)) > 512 {
+		return fmt.Errorf("%w：保底奖品说明不能超过 512 字", ErrActivityInvalidPrizePool)
+	}
+	if fallback.MinQuota < 0 || fallback.MaxQuota < 0 ||
+		fallback.MinQuota >= common.MaxWalletQuota || fallback.MaxQuota >= common.MaxWalletQuota {
+		return fmt.Errorf("%w：保底奖品额度超出允许范围", ErrActivityInvalidPrizePool)
+	}
+	if !fallback.Enabled {
+		return nil
+	}
+	if fallback.MinQuota <= 0 || fallback.MaxQuota <= 0 || fallback.MaxQuota < fallback.MinQuota {
+		return fmt.Errorf("%w：开启保底奖品时，保底额度须大于 0 且最大额度不能小于最小额度", ErrActivityInvalidPrizePool)
+	}
+	hasThanks := false
+	for i := range prizes {
+		if prizes[i].Type == ActivityPrizeTypeThanks {
+			hasThanks = true
+			break
+		}
+	}
+	if !hasThanks {
+		return fmt.Errorf("%w：开启保底奖品时至少需包含 1 个「谢谢参与」扇区", ErrActivityInvalidPrizePool)
+	}
+	return nil
+}
+
 func getActivityPrizesTx(tx *gorm.DB) ([]ActivityPrize, error) {
 	var prizes []ActivityPrize
 	if err := tx.Order("sort_order ASC, id ASC").Find(&prizes).Error; err != nil {
@@ -742,12 +805,50 @@ func resolveUpdatedPrizeStock(prev ActivityPrize, item ActivityPrize) (int, int,
 }
 
 func ReplaceActivityPrizes(prizes []ActivityPrize) ([]ActivityPrize, error) {
+	result, _, err := ReplaceActivityPrizesWithFallback(prizes, nil, 0)
+	return result, err
+}
+
+func ReplaceActivityPrizesWithFallback(prizes []ActivityPrize, fallback *ActivityFallbackPrizeConfig, operatorId int) ([]ActivityPrize, *ActivityConfig, error) {
 	if err := ValidateActivityPrizePool(prizes); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if fallback != nil {
+		if err := ValidateActivityFallbackPrize(*fallback, prizes); err != nil {
+			return nil, nil, err
+		}
 	}
 	now := activityNow().Unix()
 	var result []ActivityPrize
+	var savedConfig ActivityConfig
 	err := runActivityWriteTx(func(tx *gorm.DB) error {
+		var cfg ActivityConfig
+		cfgErr := lockForUpdate(tx).Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error
+		if errors.Is(cfgErr, gorm.ErrRecordNotFound) {
+			cfg = *defaultActivityConfig()
+		} else if cfgErr != nil {
+			return cfgErr
+		}
+		if cfg.RoundId <= 0 {
+			cfg.RoundId = 1
+		}
+
+		if fallback != nil {
+			cfg.FallbackPrizeEnabled = fallback.Enabled
+			cfg.FallbackPrizeName = strings.TrimSpace(fallback.Name)
+			cfg.FallbackPrizeDescription = strings.TrimSpace(fallback.Description)
+			cfg.FallbackPrizeMinQuota = fallback.MinQuota
+			cfg.FallbackPrizeMaxQuota = fallback.MaxQuota
+			cfg.UpdatedTime = now
+			cfg.UpdatedBy = operatorId
+			if err := tx.Save(&cfg).Error; err != nil {
+				return err
+			}
+		} else if err := ValidateActivityFallbackPrize(cfg.FallbackPrizeConfig(), prizes); err != nil {
+			return err
+		}
+		savedConfig = cfg
+
 		imageIds := make(map[int]struct{})
 		for _, p := range prizes {
 			if p.ImageId > 0 {
@@ -858,9 +959,9 @@ func ReplaceActivityPrizes(prizes []ActivityPrize) ([]ActivityPrize, error) {
 		return err
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return result, nil
+	return result, &savedConfig, nil
 }
 
 func CreateActivityPrizeImage(img *ActivityPrizeImage) (*ActivityPrizeImage, error) {
@@ -1201,24 +1302,41 @@ func rollActivityBps() (int, error) {
 	return int(n.Int64()), nil
 }
 
+func rollActivityFallbackQuota(minQuota int, maxQuota int) (int, error) {
+	if maxQuota <= minQuota {
+		return minQuota, nil
+	}
+	span := int64(maxQuota) - int64(minQuota) + 1
+	n, err := rand.Int(rand.Reader, big.NewInt(span))
+	if err != nil {
+		return 0, err
+	}
+	return minQuota + int(n.Int64()), nil
+}
+
 // ExecuteActivityDraw performs one atomic lottery spin for userId.
 // Priority: eligible daily free draws first, then round bonus draws.
 // Stock deduction and quota crediting happen atomically inside the transaction.
 func ExecuteActivityDraw(userId int) (*ActivityDrawResult, error) {
-	return executeActivityDrawWithRoll(userId, rollActivityBps)
+	return executeActivityDrawWithFuncs(userId, rollActivityBps, rollActivityFallbackQuota)
 }
 
 func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*ActivityDrawResult, error) {
+	return executeActivityDrawWithFuncs(userId, rollFn, rollActivityFallbackQuota)
+}
+
+func executeActivityDrawWithFuncs(userId int, rollFn func() (int, error), fallbackQuotaFn func(int, int) (int, error)) (*ActivityDrawResult, error) {
 	nowTime := activityNow()
 	now := nowTime.Unix()
 	today := nowTime.Format("2006-01-02")
 
 	var (
-		createdRecord *ActivityDrawRecord
-		awardedPrize  ActivityPrize
-		degraded      bool
-		drawSummary   ActivityUserDrawSummary
-		creditedQuota int
+		createdRecord     *ActivityDrawRecord
+		awardedPrize      ActivityPrize
+		awardedIsFallback bool
+		degraded          bool
+		drawSummary       ActivityUserDrawSummary
+		creditedQuota     int
 	)
 
 	err := runActivityWriteTx(func(tx *gorm.DB) error {
@@ -1259,6 +1377,9 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 			return err
 		}
 		if err := ValidateActivityPrizePool(prizes); err != nil {
+			return err
+		}
+		if err := ValidateActivityFallbackPrize(cfg.FallbackPrizeConfig(), prizes); err != nil {
 			return err
 		}
 
@@ -1402,32 +1523,71 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 			}
 		}
 		selected.hydrateDerived()
+
+		isFallback := selected.Type == ActivityPrizeTypeThanks && cfg.FallbackPrizeEnabled
+		recordName := selected.Name
+		recordQuota := selected.Quota
+		if isFallback {
+			rolledQuota, err := fallbackQuotaFn(cfg.FallbackPrizeMinQuota, cfg.FallbackPrizeMaxQuota)
+			if err != nil {
+				return err
+			}
+			if rolledQuota < cfg.FallbackPrizeMinQuota {
+				rolledQuota = cfg.FallbackPrizeMinQuota
+			}
+			if rolledQuota > cfg.FallbackPrizeMaxQuota {
+				rolledQuota = cfg.FallbackPrizeMaxQuota
+			}
+			if rolledQuota <= 0 || rolledQuota >= common.MaxWalletQuota {
+				return ErrActivityInvalidPrizePool
+			}
+			recordQuota = rolledQuota
+			if customName := strings.TrimSpace(cfg.FallbackPrizeName); customName != "" {
+				recordName = customName
+			} else {
+				recordName = ActivityDefaultFallbackPrizeName
+			}
+			selected.Name = recordName
+			selected.Quota = recordQuota
+			if customDesc := strings.TrimSpace(cfg.FallbackPrizeDescription); customDesc != "" {
+				selected.Description = customDesc
+			}
+		}
 		awardedPrize = selected
+		awardedIsFallback = isFallback
 
 		record := &ActivityDrawRecord{
 			RoundId:         cfg.RoundId,
 			UserId:          userId,
 			PrizeId:         selected.Id,
 			OriginalPrizeId: originalPrizeId,
-			PrizeName:       selected.Name,
+			PrizeName:       recordName,
 			PrizeType:       selected.Type,
-			PrizeQuota:      selected.Quota,
+			PrizeQuota:      recordQuota,
 			PrizeImageId:    selected.ImageId,
+			IsFallback:      isFallback,
 			ChanceSource:    chanceSource,
 			CreatedTime:     now,
 		}
 
-		switch selected.Type {
-		case ActivityPrizeTypeThanks:
+		switch {
+		case isFallback:
+			if err := creditTopUpQuota(tx, userId, recordQuota, nil); err != nil {
+				return err
+			}
+			creditedQuota = recordQuota
+			record.ClaimStatus = ActivityClaimStatusAutoIssued
+			record.ClaimedTime = now
+		case selected.Type == ActivityPrizeTypeThanks:
 			record.ClaimStatus = ActivityClaimStatusNone
-		case ActivityPrizeTypeQuota:
+		case selected.Type == ActivityPrizeTypeQuota:
 			if err := creditTopUpQuota(tx, userId, selected.Quota, nil); err != nil {
 				return err
 			}
 			creditedQuota = selected.Quota
 			record.ClaimStatus = ActivityClaimStatusAutoIssued
 			record.ClaimedTime = now
-		case ActivityPrizeTypeManual:
+		case selected.Type == ActivityPrizeTypeManual:
 			record.ClaimStatus = ActivityClaimStatusPending
 		}
 
@@ -1482,8 +1642,13 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 	}
 
 	if creditedQuota > 0 {
-		syncCreditUserQuotaCache(userId, creditedQuota, "activity prize")
-		RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得额度奖励 %s（奖品：%s）", logger.LogQuota(creditedQuota), awardedPrize.Name))
+		if awardedIsFallback {
+			syncCreditUserQuotaCache(userId, creditedQuota, "activity fallback prize")
+			RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得保底额度奖励 %s（奖品：%s）", logger.LogQuota(creditedQuota), awardedPrize.Name))
+		} else {
+			syncCreditUserQuotaCache(userId, creditedQuota, "activity prize")
+			RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得额度奖励 %s（奖品：%s）", logger.LogQuota(creditedQuota), awardedPrize.Name))
+		}
 	}
 
 	return &ActivityDrawResult{
@@ -2010,7 +2175,7 @@ func hydrateActivityRecordUsers(records []ActivityDrawRecord) error {
 func GetUserActivityRecords(userId int, onlyWinners bool, pageInfo *common.PageInfo) ([]ActivityDrawRecord, int64, error) {
 	query := DB.Model(&ActivityDrawRecord{}).Where("user_id = ?", userId)
 	if onlyWinners {
-		query = query.Where("prize_type <> ?", ActivityPrizeTypeThanks)
+		query = query.Where("(prize_type <> ? OR claim_status <> ?)", ActivityPrizeTypeThanks, ActivityClaimStatusNone)
 	}
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
@@ -2030,7 +2195,7 @@ func GetAdminActivityRecords(filter ActivityAdminRecordFilter, pageInfo *common.
 	query := DB.Model(&ActivityDrawRecord{})
 
 	if filter.OnlyWinners {
-		query = query.Where("prize_type <> ?", ActivityPrizeTypeThanks)
+		query = query.Where("(prize_type <> ? OR claim_status <> ?)", ActivityPrizeTypeThanks, ActivityClaimStatusNone)
 	}
 	if filter.RoundId > 0 {
 		query = query.Where("round_id = ?", filter.RoundId)

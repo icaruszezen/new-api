@@ -54,13 +54,22 @@ export function DrawResultDialog(props: DrawResultDialogProps) {
     return null
   }
 
-  const isThanks = record.prize_type === 'thanks'
+  const isFallback = Boolean(record.is_fallback)
+  const isPlainThanks = record.prize_type === 'thanks' && !isFallback
   const isManual = record.prize_type === 'manual'
-  const isQuota = record.prize_type === 'quota'
+  const isQuotaCredited =
+    (record.prize_type === 'quota' || isFallback) && record.prize_quota > 0
 
   let dialogTitle = t('Congratulations! You won a prize')
-  if (isThanks) {
+  let dialogDescription = t('Your winning record has been saved below.')
+  if (isPlainThanks) {
     dialogTitle = t('Thank you for participating')
+    dialogDescription = t('Better luck on your next spin!')
+  } else if (isFallback) {
+    dialogTitle = t('Guaranteed Prize Awarded!')
+    dialogDescription = t(
+      'You received a guaranteed consolation reward automatically.'
+    )
   }
 
   return (
@@ -73,12 +82,12 @@ export function DrawResultDialog(props: DrawResultDialogProps) {
             <div
               className={cn(
                 'mb-2 flex size-14 items-center justify-center rounded-2xl border',
-                isThanks
+                isPlainThanks
                   ? 'border-slate-200/80 bg-slate-100/80 text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-slate-300'
                   : 'border-teal-400/35 bg-teal-500/12 text-teal-600 dark:border-teal-400/30 dark:bg-teal-400/15 dark:text-teal-300'
               )}
             >
-              {isThanks ? (
+              {isPlainThanks ? (
                 <Sparkles aria-hidden='true' className='size-7' />
               ) : (
                 <Gift aria-hidden='true' className='size-7' />
@@ -88,9 +97,7 @@ export function DrawResultDialog(props: DrawResultDialogProps) {
               {dialogTitle}
             </DialogTitle>
             <DialogDescription className='text-sm'>
-              {isThanks
-                ? t('Better luck on your next spin!')
-                : t('Your winning record has been saved below.')}
+              {dialogDescription}
             </DialogDescription>
           </DialogHeader>
 
@@ -99,13 +106,21 @@ export function DrawResultDialog(props: DrawResultDialogProps) {
               imageId={record.prize_image_id}
               name={record.prize_name}
               type={record.prize_type}
+              isFallback={isFallback}
               className='size-20 rounded-2xl shadow-sm'
               iconClassName='size-9'
             />
             <div className='text-center'>
-              <p className='text-foreground text-lg font-semibold tracking-tight'>
-                {record.prize_name}
-              </p>
+              <div className='flex flex-wrap items-center justify-center gap-2'>
+                <p className='text-foreground text-lg font-semibold tracking-tight'>
+                  {record.prize_name || t('Guaranteed Prize')}
+                </p>
+                {isFallback && (
+                  <span className='inline-flex items-center rounded-full bg-teal-500/12 px-2 py-0.5 text-[11px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300'>
+                    {t('Guaranteed')}
+                  </span>
+                )}
+              </div>
               {prize.description && (
                 <p className='text-muted-foreground mt-1 text-sm'>
                   {prize.description}
@@ -113,7 +128,7 @@ export function DrawResultDialog(props: DrawResultDialogProps) {
               )}
             </div>
 
-            {isQuota && (
+            {isQuotaCredited && (
               <div className='flex w-full items-center justify-center gap-2 rounded-[12px] border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/12 dark:text-emerald-300'>
                 <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
                 <span>

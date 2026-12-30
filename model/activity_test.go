@@ -566,3 +566,266 @@ func TestActivityClaimRevokeAndRoundPreservesHistory(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, found.Id, stillFound.Id)
 }
+
+func TestValidateActivityFallbackPrizeContracts(t *testing.T) {
+	thanksPool := []ActivityPrize{
+		{Name: "Gift", Type: ActivityPrizeTypeManual, ProbabilityBps: 2000, TotalStock: 2, RemainingStock: 2},
+		{Name: "Thanks", Type: ActivityPrizeTypeThanks, ProbabilityBps: 8000, TotalStock: -1, RemainingStock: -1},
+	}
+	noThanksPool := []ActivityPrize{
+		{Name: "Unlimited Gift", Type: ActivityPrizeTypeManual, ProbabilityBps: 10000, TotalStock: -1, RemainingStock: -1},
+	}
+
+	tests := []struct {
+		name     string
+		fallback ActivityFallbackPrizeConfig
+		prizes   []ActivityPrize
+		wantErr  bool
+	}{
+		{
+			name:     "disabled without thanks sector allowed",
+			fallback: ActivityFallbackPrizeConfig{Enabled: false},
+			prizes:   noThanksPool,
+			wantErr:  false,
+		},
+		{
+			name: "enabled with non-positive min quota rejected",
+			fallback: ActivityFallbackPrizeConfig{
+				Enabled:  true,
+				MinQuota: 0,
+				MaxQuota: 5000,
+			},
+			prizes:  thanksPool,
+			wantErr: true,
+		},
+		{
+			name: "enabled with max below min rejected",
+			fallback: ActivityFallbackPrizeConfig{
+				Enabled:  true,
+				MinQuota: 10000,
+				MaxQuota: 5000,
+			},
+			prizes:  thanksPool,
+			wantErr: true,
+		},
+		{
+			name: "enabled exceeding MaxWalletQuota rejected",
+			fallback: ActivityFallbackPrizeConfig{
+				Enabled:  true,
+				MinQuota: 1000,
+				MaxQuota: common.MaxWalletQuota,
+			},
+			prizes:  thanksPool,
+			wantErr: true,
+		},
+		{
+			name: "enabled without thanks sector rejected",
+			fallback: ActivityFallbackPrizeConfig{
+				Enabled:  true,
+				Name:     "Consolation",
+				MinQuota: 5000,
+				MaxQuota: 5000,
+			},
+			prizes:  noThanksPool,
+			wantErr: true,
+		},
+		{
+			name: "enabled with fixed quota and thanks sector allowed",
+			fallback: ActivityFallbackPrizeConfig{
+				Enabled:  true,
+				Name:     "Consolation",
+				MinQuota: 5000,
+				MaxQuota: 5000,
+			},
+			prizes:  thanksPool,
+			wantErr: false,
+		},
+		{
+			name: "enabled with random quota range and thanks sector allowed",
+			fallback: ActivityFallbackPrizeConfig{
+				Enabled:     true,
+				Name:        "Consolation Range",
+				Description: "Guaranteed credit on every spin",
+				MinQuota:    5000,
+				MaxQuota:    20000,
+			},
+			prizes:  thanksPool,
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := ValidateActivityFallbackPrize(tc.fallback, tc.prizes)
+			if tc.wantErr {
+				assert.ErrorIs(t, err, ErrActivityInvalidPrizePool)
+			} else {
+				assert.NoError(t, err)
+			}
+		})
+	}
+}
+
+func TestActivityDrawFallbackPrizeFixedRangeDegradeAndFilters(t *testing.T) {
+	db := setupActivityTestDB(t)
+	user := createActivityTestUser(t, db, "fallback_player", common.RoleCommonUser, 1000)
+
+	now := time.Date(2026, 12, 30, 15, 0, 0, 0, time.UTC)
+	SetActivityNowFuncForTest(func() time.Time { return now })
+
+	prizes, savedCfg, err := ReplaceActivityPrizesWithFallback(
+		[]ActivityPrize{
+			{Name: "Limited Mug", Type: ActivityPrizeTypeManual, ProbabilityBps: 2000, TotalStock: 1, RemainingStock: 1},
+			{Name: "Thanks", Description: "Sector desc", Type: ActivityPrizeTypeThanks, ProbabilityBps: 8000, TotalStock: -1, RemainingStock: -1},
+		},
+		&ActivityFallbackPrizeConfig{
+			Enabled:     true,
+			Name:        "Sunshine Bonus",
+			Description: "Auto-credited on non-winning spins",
+			MinQuota:    5000,
+			MaxQuota:    5000,
+		},
+		1,
+	)
+	require.NoError(t, err)
+	require.Len(t, prizes, 2)
+	assert.True(t, savedCfg.FallbackPrizeEnabled)
+	assert.Equal(t, "Sunshine Bonus", savedCfg.FallbackPrizeName)
+
+	// Saving basic config must preserve fallback prize configuration.
+	cfgAfterBasicSave, err := SaveActivityConfig(&ActivityConfig{
+		Visible:        true,
+		Title:          "Guaranteed Wheel",
+		StartTime:      now.Add(-time.Hour).Unix(),
+		EndTime:        now.Add(24 * time.Hour).Unix(),
+		DailyFreeDraws: 5,
+	})
+	require.NoError(t, err)
+	assert.True(t, cfgAfterBasicSave.FallbackPrizeEnabled)
+	assert.Equal(t, "Sunshine Bonus", cfgAfterBasicSave.FallbackPrizeName)
+	assert.Equal(t, 5000, cfgAfterBasicSave.FallbackPrizeMinQuota)
+	assert.Equal(t, 5000, cfgAfterBasicSave.FallbackPrizeMaxQuota)
+
+	// Removing thanks sector while fallback is enabled must be rejected even when fallback param is omitted.
+	_, err = ReplaceActivityPrizes([]ActivityPrize{
+		{Name: "Unlimited Mug", Type: ActivityPrizeTypeManual, ProbabilityBps: 10000, TotalStock: -1, RemainingStock: -1},
+	})
+	assert.ErrorIs(t, err, ErrActivityInvalidPrizePool)
+
+	// Spin 1: hits Thanks directly -> awards fixed fallback quota (5000).
+	res1, err := executeActivityDrawWithRoll(user.Id, func() (int, error) { return 5000, nil })
+	require.NoError(t, err)
+	assert.False(t, res1.Degraded)
+	assert.True(t, res1.Record.IsFallback)
+	assert.Equal(t, prizes[1].Id, res1.Record.PrizeId)
+	assert.Equal(t, ActivityPrizeTypeThanks, res1.Record.PrizeType)
+	assert.Equal(t, "Sunshine Bonus", res1.Record.PrizeName)
+	assert.Equal(t, 5000, res1.Record.PrizeQuota)
+	assert.Equal(t, ActivityClaimStatusAutoIssued, res1.Record.ClaimStatus)
+	assert.Equal(t, "Auto-credited on non-winning spins", res1.Prize.Description)
+
+	// Switch fallback to random range [2000, 8000] with empty name (uses default name).
+	_, _, err = ReplaceActivityPrizesWithFallback(
+		prizes,
+		&ActivityFallbackPrizeConfig{
+			Enabled:  true,
+			Name:     "",
+			MinQuota: 2000,
+			MaxQuota: 8000,
+		},
+		1,
+	)
+	require.NoError(t, err)
+
+	// Spin 2: wins the only Limited Mug (stock 1 -> 0).
+	res2, err := executeActivityDrawWithRoll(user.Id, func() (int, error) { return 100, nil })
+	require.NoError(t, err)
+	assert.False(t, res2.Record.IsFallback)
+	assert.Equal(t, ActivityPrizeTypeManual, res2.Record.PrizeType)
+
+	// Spin 3: rolls Limited Mug again -> stock depleted -> degrades to Thanks -> triggers range fallback!
+	res3, err := executeActivityDrawWithFuncs(
+		user.Id,
+		func() (int, error) { return 100, nil },
+		func(minQ, maxQ int) (int, error) {
+			assert.Equal(t, 2000, minQ)
+			assert.Equal(t, 8000, maxQ)
+			return 6500, nil
+		},
+	)
+	require.NoError(t, err)
+	assert.True(t, res3.Degraded)
+	assert.True(t, res3.Record.IsFallback)
+	assert.Equal(t, prizes[0].Id, res3.Record.OriginalPrizeId)
+	assert.Equal(t, prizes[1].Id, res3.Record.PrizeId)
+	assert.Equal(t, ActivityDefaultFallbackPrizeName, res3.Record.PrizeName)
+	assert.Equal(t, 6500, res3.Record.PrizeQuota)
+	assert.Equal(t, ActivityClaimStatusAutoIssued, res3.Record.ClaimStatus)
+	assert.Equal(t, "Sector desc", res3.Prize.Description)
+
+	// Verify wallet credited accurately: 1000 + 5000 + 6500 = 12500.
+	var reloaded User
+	require.NoError(t, db.First(&reloaded, user.Id).Error)
+	assert.Equal(t, 12500, reloaded.Quota)
+
+	// Disable fallback -> Spin 4 lands on Thanks with NO reward.
+	_, _, err = ReplaceActivityPrizesWithFallback(
+		prizes,
+		&ActivityFallbackPrizeConfig{
+			Enabled:  false,
+			MinQuota: 2000,
+			MaxQuota: 8000,
+		},
+		1,
+	)
+	require.NoError(t, err)
+
+	res4, err := executeActivityDrawWithRoll(user.Id, func() (int, error) { return 5000, nil })
+	require.NoError(t, err)
+	assert.False(t, res4.Record.IsFallback)
+	assert.Equal(t, ActivityPrizeTypeThanks, res4.Record.PrizeType)
+	assert.Equal(t, ActivityClaimStatusNone, res4.Record.ClaimStatus)
+	assert.Equal(t, 0, res4.Record.PrizeQuota)
+
+	// Verify only_winners includes manual + fallback records (3 total), excludes plain Thanks (res4).
+	pageInfo := &common.PageInfo{Page: 1, PageSize: 20}
+	userWinners, userWinnerTotal, err := GetUserActivityRecords(user.Id, true, pageInfo)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), userWinnerTotal)
+	assert.Len(t, userWinners, 3)
+
+	adminWinners, adminWinnerTotal, err := GetAdminActivityRecords(ActivityAdminRecordFilter{
+		OnlyWinners: true,
+		RoundId:     1,
+	}, pageInfo)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), adminWinnerTotal)
+	assert.Len(t, adminWinners, 3)
+
+	// All records returns all 4 spins.
+	_, allTotal, err := GetUserActivityRecords(user.Id, false, pageInfo)
+	require.NoError(t, err)
+	assert.Equal(t, int64(4), allTotal)
+
+	// Wallet overflow guard: re-enable fallback when user wallet is near MaxWalletQuota -> rolls back draw.
+	_, _, err = ReplaceActivityPrizesWithFallback(
+		prizes,
+		&ActivityFallbackPrizeConfig{
+			Enabled:  true,
+			Name:     "Overflow Check",
+			MinQuota: 1000,
+			MaxQuota: 1000,
+		},
+		1,
+	)
+	require.NoError(t, err)
+	require.NoError(t, db.Model(&User{}).Where("id = ?", user.Id).Update("quota", common.MaxWalletQuota-500).Error)
+
+	beforeSummary, err := GetActivityUserDrawSummary(user.Id, nil)
+	require.NoError(t, err)
+	_, err = executeActivityDrawWithRoll(user.Id, func() (int, error) { return 5000, nil })
+	assert.ErrorIs(t, err, ErrTopUpQuotaLimitExceeded)
+	afterSummary, err := GetActivityUserDrawSummary(user.Id, nil)
+	require.NoError(t, err)
+	assert.Equal(t, beforeSummary.DailyFreeRemaining, afterSummary.DailyFreeRemaining, "failed wallet credit must roll back draw consumption")
+}

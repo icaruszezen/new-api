@@ -315,6 +315,7 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                     imageId={verifiedRecord.prize_image_id}
                     name={verifiedRecord.prize_name}
                     type={verifiedRecord.prize_type}
+                    isFallback={Boolean(verifiedRecord.is_fallback)}
                     className='size-14 rounded-lg'
                   />
                   <div className='space-y-1'>
@@ -323,6 +324,14 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                         {verifiedRecord.prize_name}
                       </p>
                       <ClaimStatusBadge record={verifiedRecord} />
+                      {verifiedRecord.is_fallback && (
+                        <Badge
+                          variant='secondary'
+                          className='bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                        >
+                          {t('Guaranteed')}
+                        </Badge>
+                      )}
                       <Badge variant='outline'>
                         {t('Round {{round}}', {
                           round: verifiedRecord.round_id,
@@ -599,14 +608,26 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                               imageId={record.prize_image_id}
                               name={record.prize_name}
                               type={record.prize_type}
+                              isFallback={Boolean(record.is_fallback)}
                               className='size-9 rounded-md'
                               iconClassName='size-4'
                             />
                             <div className='min-w-0'>
-                              <p className='truncate font-medium'>
-                                {record.prize_name}
-                              </p>
-                              {record.prize_type === 'quota' &&
+                              <div className='flex flex-wrap items-center gap-1.5'>
+                                <p className='truncate font-medium'>
+                                  {record.prize_name || t('Guaranteed Prize')}
+                                </p>
+                                {record.is_fallback && (
+                                  <Badge
+                                    variant='secondary'
+                                    className='bg-teal-500/15 text-teal-700 dark:text-teal-300'
+                                  >
+                                    {t('Guaranteed')}
+                                  </Badge>
+                                )}
+                              </div>
+                              {(record.prize_type === 'quota' ||
+                                record.is_fallback) &&
                                 record.prize_quota > 0 && (
                                   <p className='text-muted-foreground text-xs'>
                                     {formatQuotaWithCurrency(

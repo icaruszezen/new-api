@@ -27,6 +27,7 @@ type PrizeImageProps = {
   imageId: number
   name: string
   type: ActivityPrizeType
+  isFallback?: boolean
   className?: string
   iconClassName?: string
 }
@@ -56,7 +57,7 @@ export function PrizeImage(props: PrizeImageProps) {
       )}
     />
   )
-  if (props.type === 'quota') {
+  if (props.type === 'quota' || props.isFallback) {
     fallbackIcon = (
       <Coins
         aria-hidden='true'

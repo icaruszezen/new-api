@@ -87,7 +87,7 @@ export function LuckyWheel(props: LuckyWheelProps) {
 
   const renderWheelSectors = () => {
     if (count === 0) {
-      return <circle cx={CENTER} cy={CENTER} r={WHEEL_RADIUS} fill='#334155' />
+      return <circle cx={CENTER} cy={CENTER} r={WHEEL_RADIUS} fill='#1E293B' />
     }
     if (count === 1) {
       const singlePrize = props.prizes[0]
@@ -105,7 +105,7 @@ export function LuckyWheel(props: LuckyWheelProps) {
             textAnchor='middle'
             fill='#FFFFFF'
             fontSize='16'
-            fontWeight='700'
+            fontWeight='600'
           >
             {truncateSectorLabel(singlePrize.name, 16)}
           </text>
@@ -139,8 +139,8 @@ export function LuckyWheel(props: LuckyWheelProps) {
               endDeg
             )}
             fill={color}
-            opacity={isSoldOut ? 0.55 : 1}
-            stroke='rgba(255,255,255,0.45)'
+            opacity={isSoldOut ? 0.5 : 0.96}
+            stroke='rgba(255,255,255,0.38)'
             strokeWidth='1.5'
           />
           <g
@@ -153,9 +153,9 @@ export function LuckyWheel(props: LuckyWheelProps) {
               dominantBaseline='middle'
               fill='#FFFFFF'
               fontSize={fontSize}
-              fontWeight='700'
+              fontWeight='600'
               style={{
-                textShadow: '0 1px 3px rgba(0,0,0,0.45)',
+                textShadow: '0 1px 4px rgba(15,23,42,0.45)',
               }}
             >
               {truncateSectorLabel(prize.name, maxLabelChars)}
@@ -168,9 +168,8 @@ export function LuckyWheel(props: LuckyWheelProps) {
               <circle
                 cx='0'
                 cy='0'
-                r={thumbRadius + 2}
-                fill='#FFFFFF'
-                opacity='0.9'
+                r={thumbRadius + 2.5}
+                fill='rgba(255,255,255,0.92)'
               />
               <image
                 href={imageUrl}
@@ -189,23 +188,35 @@ export function LuckyWheel(props: LuckyWheelProps) {
   }
 
   return (
-    <div className='relative mx-auto flex w-full max-w-[440px] flex-col items-center select-none'>
-      {/* Top fixed pointer */}
+    <div className='relative mx-auto flex w-full max-w-[420px] flex-col items-center select-none'>
+      {/* Soft ambient teal glow behind the wheel */}
       <div
         aria-hidden='true'
-        className='pointer-events-none relative z-20 -mb-6 flex flex-col items-center drop-shadow-[0_6px_12px_rgba(0,0,0,0.35)]'
+        className='pointer-events-none absolute inset-6 rounded-full bg-teal-400/18 blur-3xl dark:bg-teal-400/14'
+      />
+
+      {/* Top fixed Next-UI pointer */}
+      <div
+        aria-hidden='true'
+        className='pointer-events-none relative z-20 -mb-6 flex flex-col items-center drop-shadow-[0_8px_16px_rgba(15,23,42,0.28)]'
       >
         <svg width='44' height='52' viewBox='0 0 44 52'>
           <defs>
-            <linearGradient id='wheel-pointer-grad' x1='0' y1='0' x2='0' y2='1'>
-              <stop offset='0%' stopColor='#FEF08A' />
-              <stop offset='55%' stopColor='#F59E0B' />
-              <stop offset='100%' stopColor='#B45309' />
+            <linearGradient
+              id='wheel-pointer-next-grad'
+              x1='0'
+              y1='0'
+              x2='0'
+              y2='1'
+            >
+              <stop offset='0%' stopColor='#5EEAD4' />
+              <stop offset='50%' stopColor='#15B597' />
+              <stop offset='100%' stopColor='#0F766E' />
             </linearGradient>
           </defs>
           <path
             d='M22 50 L6 18 A16 16 0 1 1 38 18 Z'
-            fill='url(#wheel-pointer-grad)'
+            fill='url(#wheel-pointer-next-grad)'
             stroke='#FFFFFF'
             strokeWidth='2.5'
             strokeLinejoin='round'
@@ -218,20 +229,31 @@ export function LuckyWheel(props: LuckyWheelProps) {
       <div className='relative aspect-square w-full'>
         <svg
           viewBox={`0 0 ${VIEWBOX_SIZE} ${VIEWBOX_SIZE}`}
-          className='size-full drop-shadow-[0_18px_40px_rgba(15,23,42,0.22)] dark:drop-shadow-[0_20px_48px_rgba(0,0,0,0.55)]'
+          className='size-full drop-shadow-[0_20px_44px_rgba(15,23,42,0.16)] dark:drop-shadow-[0_24px_56px_rgba(0,0,0,0.65)]'
           role='img'
           aria-label={t('Lucky Wheel')}
         >
           <defs>
-            <radialGradient id='wheel-bezel-grad' cx='50%' cy='40%' r='65%'>
-              <stop offset='0%' stopColor='#FDE68A' />
-              <stop offset='55%' stopColor='#D97706' />
-              <stop offset='100%' stopColor='#78350F' />
-            </radialGradient>
-            <radialGradient id='wheel-gloss-grad' cx='50%' cy='20%' r='70%'>
-              <stop offset='0%' stopColor='rgba(255,255,255,0.24)' />
-              <stop offset='60%' stopColor='rgba(255,255,255,0.03)' />
-              <stop offset='100%' stopColor='rgba(0,0,0,0.14)' />
+            <linearGradient
+              id='wheel-bezel-next-grad'
+              x1='0%'
+              y1='0%'
+              x2='100%'
+              y2='100%'
+            >
+              <stop offset='0%' stopColor='#334155' />
+              <stop offset='50%' stopColor='#0F172A' />
+              <stop offset='100%' stopColor='#1E293B' />
+            </linearGradient>
+            <radialGradient
+              id='wheel-gloss-next-grad'
+              cx='50%'
+              cy='18%'
+              r='72%'
+            >
+              <stop offset='0%' stopColor='rgba(255,255,255,0.22)' />
+              <stop offset='55%' stopColor='rgba(255,255,255,0.02)' />
+              <stop offset='100%' stopColor='rgba(15,23,42,0.16)' />
             </radialGradient>
             {props.prizes.map((prize) => (
               <clipPath
@@ -243,24 +265,33 @@ export function LuckyWheel(props: LuckyWheelProps) {
             ))}
           </defs>
 
-          {/* Outer bezel */}
+          {/* Outer sleek obsidian bezel with hairline border */}
           <circle
             cx={CENTER}
             cy={CENTER}
             r={OUTER_RIM_RADIUS}
-            fill='url(#wheel-bezel-grad)'
+            fill='url(#wheel-bezel-next-grad)'
+            stroke='rgba(255,255,255,0.22)'
+            strokeWidth='2'
           />
-          <circle cx={CENTER} cy={CENTER} r={WHEEL_RADIUS + 4} fill='#1E293B' />
+          <circle
+            cx={CENTER}
+            cy={CENTER}
+            r={WHEEL_RADIUS + 4}
+            fill='#0B1220'
+            stroke='rgba(255,255,255,0.12)'
+            strokeWidth='1'
+          />
 
-          {/* Decorative rim LEDs */}
+          {/* Decorative teal & pearl LED indicators */}
           {rimDots.map((dot) => (
             <circle
               key={dot.idx}
               cx={dot.x}
               cy={dot.y}
-              r={dot.bright ? 4.2 : 3.2}
-              fill={dot.bright ? '#FEF9C3' : '#FCD34D'}
-              opacity={props.spinning && !dot.bright ? 0.55 : 0.95}
+              r={dot.bright ? 3.8 : 2.8}
+              fill={dot.bright ? '#5EEAD4' : '#E2E8F0'}
+              opacity={props.spinning && !dot.bright ? 0.45 : 0.92}
             />
           ))}
 
@@ -280,13 +311,13 @@ export function LuckyWheel(props: LuckyWheelProps) {
               cx={CENTER}
               cy={CENTER}
               r={WHEEL_RADIUS}
-              fill='url(#wheel-gloss-grad)'
+              fill='url(#wheel-gloss-next-grad)'
               pointerEvents='none'
             />
           </g>
         </svg>
 
-        {/* Center interactive spin button */}
+        {/* Center interactive Next-UI hub button */}
         <button
           type='button'
           data-slot='lucky-wheel-spin-button'
@@ -294,13 +325,13 @@ export function LuckyWheel(props: LuckyWheelProps) {
           onClick={props.onSpin}
           aria-label={centerLabel}
           className={cn(
-            'absolute top-1/2 left-1/2 z-10 flex size-24 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-4 border-amber-100 text-center font-bold tracking-tight shadow-[0_10px_25px_rgba(0,0,0,0.35)] transition-all sm:size-26',
+            'absolute top-1/2 left-1/2 z-10 flex size-24 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-[3.5px] border-white/95 text-center font-semibold tracking-tight transition-all duration-200 focus-visible:ring-4 focus-visible:ring-teal-400/50 focus-visible:outline-none sm:size-26',
             props.disabled || props.spinning
-              ? 'cursor-not-allowed bg-slate-500 text-white/85 dark:bg-slate-700'
-              : 'cursor-pointer bg-gradient-to-b from-amber-300 via-amber-500 to-orange-600 text-white hover:scale-105 hover:brightness-105 active:scale-95'
+              ? 'cursor-not-allowed bg-slate-600/95 text-white/80 shadow-[0_8px_20px_rgba(15,23,42,0.3)] dark:bg-slate-700'
+              : 'cursor-pointer bg-gradient-to-b from-[#1fc4a4] via-[#15b597] to-[#0f967d] text-white shadow-[0_12px_28px_-4px_rgba(21,181,151,0.55),0_4px_12px_rgba(15,23,42,0.28)] hover:scale-105 hover:brightness-105 active:scale-95'
           )}
         >
-          <span className='px-2 text-sm leading-tight sm:text-base'>
+          <span className='px-2 text-sm leading-tight sm:text-[15px]'>
             {centerLabel}
           </span>
         </button>

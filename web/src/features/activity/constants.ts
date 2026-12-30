@@ -32,18 +32,18 @@ export const ACTIVITY_PRIZE_TYPES: readonly ActivityPrizeType[] = [
 ]
 
 export const ACTIVITY_WHEEL_PALETTE = [
-  '#E11D48',
-  '#F59E0B',
-  '#2563EB',
-  '#10B981',
-  '#7C3AED',
-  '#EA580C',
-  '#0891B2',
-  '#DB2777',
-  '#4F46E5',
-  '#059669',
-  '#D97706',
+  '#14B8A6',
   '#6366F1',
+  '#F43F5E',
+  '#F59E0B',
+  '#0EA5E9',
+  '#8B5CF6',
+  '#10B981',
+  '#F97316',
+  '#06B6D4',
+  '#EC4899',
+  '#3B82F6',
+  '#84CC16',
 ] as const
 
 export const ACTIVITY_ACCEPTED_IMAGE_TYPES = [

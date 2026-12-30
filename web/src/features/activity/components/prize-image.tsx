@@ -40,7 +40,7 @@ export function PrizeImage(props: PrizeImageProps) {
         src={imageUrl}
         alt={props.name}
         className={cn(
-          'size-12 shrink-0 rounded-lg border border-border/60 bg-muted/40 object-cover',
+          'size-12 shrink-0 rounded-[10px] border border-slate-200/75 bg-slate-50/80 object-cover dark:border-white/[0.09] dark:bg-[#0c1320]/80',
           props.className
         )}
       />
@@ -50,21 +50,30 @@ export function PrizeImage(props: PrizeImageProps) {
   let fallbackIcon = (
     <Gift
       aria-hidden='true'
-      className={cn('size-5 text-amber-500', props.iconClassName)}
+      className={cn(
+        'size-5 text-amber-500 dark:text-amber-400',
+        props.iconClassName
+      )}
     />
   )
   if (props.type === 'quota') {
     fallbackIcon = (
       <Coins
         aria-hidden='true'
-        className={cn('size-5 text-emerald-500', props.iconClassName)}
+        className={cn(
+          'size-5 text-teal-600 dark:text-teal-400',
+          props.iconClassName
+        )}
       />
     )
   } else if (props.type === 'thanks') {
     fallbackIcon = (
       <Sparkles
         aria-hidden='true'
-        className={cn('size-5 text-slate-400', props.iconClassName)}
+        className={cn(
+          'size-5 text-slate-400 dark:text-slate-500',
+          props.iconClassName
+        )}
       />
     )
   }
@@ -72,7 +81,7 @@ export function PrizeImage(props: PrizeImageProps) {
   return (
     <div
       className={cn(
-        'flex size-12 shrink-0 items-center justify-center rounded-lg border border-border/60 bg-muted/50',
+        'flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-slate-200/75 bg-slate-50/80 dark:border-white/[0.08] dark:bg-[#0c1320]/80',
         props.className
       )}
     >

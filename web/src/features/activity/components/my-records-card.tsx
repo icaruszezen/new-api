@@ -21,28 +21,14 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
-import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Switch } from '@/components/ui/switch'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
+import { cn } from '@/lib/utils'
+import {
+  CONSOLE_GLASS_CARD_CLASS,
+  CONSOLE_SECONDARY_BUTTON_CLASS,
+} from '@/skins/next/console/home/lib/surface'
 
 import { getSelfActivityRecords } from '../api'
 import { ACTIVITY_CLAIM_STATUS, ACTIVITY_QUERY_KEYS } from '../constants'
@@ -51,41 +37,46 @@ import { PrizeImage } from './prize-image'
 
 const PAGE_SIZE = 10
 
-function renderClaimStatusBadge(
-  record: ActivityDrawRecord,
-  t: (key: string) => string
-) {
-  if (record.claim_status === ACTIVITY_CLAIM_STATUS.CLAIMED) {
+function RecordStatusPill(props: { record: ActivityDrawRecord }) {
+  const { t } = useTranslation()
+  if (props.record.claim_status === ACTIVITY_CLAIM_STATUS.CLAIMED) {
     return (
-      <Badge
-        variant='secondary'
-        className='bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-      >
+      <span className='inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'>
+        <span
+          aria-hidden='true'
+          className='size-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400'
+        />
         {t('Claimed')}
-      </Badge>
+      </span>
     )
   }
-  if (record.claim_status === ACTIVITY_CLAIM_STATUS.AUTO_ISSUED) {
+  if (props.record.claim_status === ACTIVITY_CLAIM_STATUS.AUTO_ISSUED) {
     return (
-      <Badge
-        variant='secondary'
-        className='bg-sky-500/15 text-sky-700 dark:text-sky-300'
-      >
+      <span className='inline-flex items-center gap-1.5 rounded-full bg-teal-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300'>
+        <span
+          aria-hidden='true'
+          className='size-1.5 rounded-full bg-teal-500 dark:bg-teal-400'
+        />
         {t('Auto Issued')}
-      </Badge>
+      </span>
     )
   }
-  if (record.claim_status === ACTIVITY_CLAIM_STATUS.PENDING) {
+  if (props.record.claim_status === ACTIVITY_CLAIM_STATUS.PENDING) {
     return (
-      <Badge
-        variant='secondary'
-        className='bg-amber-500/15 text-amber-700 dark:text-amber-300'
-      >
+      <span className='inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'>
+        <span
+          aria-hidden='true'
+          className='size-1.5 rounded-full bg-amber-500 dark:bg-amber-400'
+        />
         {t('Pending Claim')}
-      </Badge>
+      </span>
     )
   }
-  return <Badge variant='outline'>{t('Thanks')}</Badge>
+  return (
+    <span className='inline-flex items-center rounded-full bg-slate-100/90 px-2.5 py-0.5 text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-slate-300'>
+      {t('Thanks')}
+    </span>
+  )
 }
 
 export function MyRecordsCard() {
@@ -109,75 +100,115 @@ export function MyRecordsCard() {
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
   return (
-    <Card>
-      <CardHeader className='flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between'>
-        <div>
-          <CardTitle>{t('My Winning Records')}</CardTitle>
-          <CardDescription>
+    <section
+      data-slot='next-activity-records'
+      className={cn(CONSOLE_GLASS_CARD_CLASS, 'overflow-hidden')}
+    >
+      <div className='flex flex-wrap items-start justify-between gap-3 px-5 py-5 sm:px-6'>
+        <div className='min-w-0'>
+          <h2 className='text-foreground text-base font-semibold tracking-tight'>
+            {t('My Winning Records')}
+          </h2>
+          <p className='text-muted-foreground mt-1 text-xs sm:text-sm'>
             {t(
               'Copy your redeem code and contact an administrator to claim physical or manual gifts.'
             )}
-          </CardDescription>
+          </p>
         </div>
-        <div className='flex items-center gap-2'>
-          <Switch
-            id='activity-only-winners'
-            checked={onlyWinners}
-            onCheckedChange={(checked) => {
-              setOnlyWinners(checked)
+        <div
+          role='group'
+          aria-label={t('My Winning Records')}
+          className='flex shrink-0 gap-1 rounded-[10px] border border-slate-200/70 bg-slate-100/75 p-1 dark:border-white/[0.06] dark:bg-[#0c1320]/70'
+        >
+          <button
+            type='button'
+            aria-pressed={onlyWinners}
+            onClick={() => {
+              setOnlyWinners(true)
               setPage(1)
             }}
-          />
-          <Label htmlFor='activity-only-winners' className='text-sm'>
+            className={cn(
+              'cursor-pointer rounded-[7px] px-2.5 py-1 text-xs font-medium transition-colors',
+              onlyWinners
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-[#1a2436] dark:text-white'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            )}
+          >
             {t('Winners only')}
-          </Label>
+          </button>
+          <button
+            type='button'
+            aria-pressed={!onlyWinners}
+            onClick={() => {
+              setOnlyWinners(false)
+              setPage(1)
+            }}
+            className={cn(
+              'cursor-pointer rounded-[7px] px-2.5 py-1 text-xs font-medium transition-colors',
+              !onlyWinners
+                ? 'bg-white text-slate-900 shadow-xs dark:bg-[#1a2436] dark:text-white'
+                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+            )}
+          >
+            {t('All')}
+          </button>
         </div>
-      </CardHeader>
-      <CardContent>
+      </div>
+
+      <div className='border-t border-slate-200/70 dark:border-white/[0.07]'>
         {query.isLoading && (
-          <div className='space-y-3'>
-            <Skeleton className='h-12 w-full' />
-            <Skeleton className='h-12 w-full' />
+          <div className='space-y-3 p-5 sm:p-6'>
+            <Skeleton className='h-12 w-full rounded-[10px]' />
+            <Skeleton className='h-12 w-full rounded-[10px]' />
           </div>
         )}
         {!query.isLoading && items.length === 0 && (
-          <div className='text-muted-foreground rounded-lg border border-dashed py-10 text-center text-sm'>
+          <div className='text-muted-foreground px-5 py-12 text-center text-sm'>
             {onlyWinners
               ? t('No winning records yet. Try spinning the wheel!')
               : t('No draw history yet.')}
           </div>
         )}
         {!query.isLoading && items.length > 0 && (
-          <div className='space-y-4'>
+          <>
             <div className='overflow-x-auto'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('Prize')}</TableHead>
-                    <TableHead>{t('Redeem Code')}</TableHead>
-                    <TableHead>{t('Status')}</TableHead>
-                    <TableHead>{t('Time')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
+              <table className='w-full min-w-[34rem] text-left text-sm'>
+                <thead>
+                  <tr className='text-muted-foreground border-b border-slate-200/60 bg-slate-50/55 text-xs dark:border-white/[0.06] dark:bg-white/[0.02]'>
+                    <th className='px-5 py-2.5 font-medium sm:px-6'>
+                      {t('Prize')}
+                    </th>
+                    <th className='px-4 py-2.5 font-medium'>
+                      {t('Redeem Code')}
+                    </th>
+                    <th className='px-4 py-2.5 font-medium'>{t('Status')}</th>
+                    <th className='px-5 py-2.5 text-right font-medium sm:px-6'>
+                      {t('Time')}
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className='divide-y divide-slate-200/60 dark:divide-white/[0.06]'>
                   {items.map((record) => (
-                    <TableRow key={record.id}>
-                      <TableCell>
+                    <tr
+                      key={record.id}
+                      className='transition-colors hover:bg-slate-50/60 dark:hover:bg-white/[0.025]'
+                    >
+                      <td className='px-5 py-3.5 sm:px-6'>
                         <div className='flex items-center gap-3'>
                           <PrizeImage
                             imageId={record.prize_image_id}
                             name={record.prize_name}
                             type={record.prize_type}
-                            className='size-9 rounded-md'
+                            className='size-9 rounded-[8px]'
                             iconClassName='size-4'
                           />
                           <div className='min-w-0'>
-                            <p className='truncate font-medium'>
+                            <p className='text-foreground truncate font-medium'>
                               {record.prize_name}
                             </p>
                             {record.prize_type === 'quota' &&
                               record.prize_quota > 0 && (
-                                <p className='text-muted-foreground text-xs'>
+                                <p className='text-muted-foreground font-mono text-xs tabular-nums'>
                                   {formatQuotaWithCurrency(record.prize_quota)}
                                 </p>
                               )}
@@ -190,66 +221,75 @@ export function MyRecordsCard() {
                               )}
                           </div>
                         </div>
-                      </TableCell>
-                      <TableCell>
+                      </td>
+                      <td className='px-4 py-3.5'>
                         {record.redeem_code ? (
                           <div className='flex items-center gap-1.5'>
-                            <code className='bg-muted rounded px-2 py-0.5 font-mono text-xs font-semibold'>
+                            <code className='rounded-[6px] border border-slate-200/80 bg-slate-50/90 px-2 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:border-white/[0.08] dark:bg-[#0c1320]/80 dark:text-slate-200'>
                               {record.redeem_code}
                             </code>
-                            <CopyButton value={record.redeem_code} />
+                            <CopyButton
+                              value={record.redeem_code}
+                              className='size-7 rounded-[6px]'
+                            />
                           </div>
                         ) : (
                           <span className='text-muted-foreground text-xs'>
                             -
                           </span>
                         )}
-                      </TableCell>
-                      <TableCell>{renderClaimStatusBadge(record, t)}</TableCell>
-                      <TableCell className='text-muted-foreground text-xs whitespace-nowrap'>
+                      </td>
+                      <td className='px-4 py-3.5'>
+                        <RecordStatusPill record={record} />
+                      </td>
+                      <td className='text-muted-foreground px-5 py-3.5 text-right font-mono text-xs whitespace-nowrap tabular-nums sm:px-6'>
                         {dayjs
                           .unix(record.created_time)
                           .format('YYYY-MM-DD HH:mm')}
-                      </TableCell>
-                    </TableRow>
+                      </td>
+                    </tr>
                   ))}
-                </TableBody>
-              </Table>
+                </tbody>
+              </table>
             </div>
 
             {totalPages > 1 && (
-              <div className='flex items-center justify-between pt-2'>
-                <span className='text-muted-foreground text-xs'>
+              <div className='flex items-center justify-between border-t border-slate-200/70 px-5 py-3 sm:px-6 dark:border-white/[0.07]'>
+                <span className='text-muted-foreground text-xs tabular-nums'>
                   {t('Page {{page}} of {{total}}', {
                     page,
                     total: totalPages,
                   })}
                 </span>
                 <div className='flex items-center gap-2'>
-                  <Button
+                  <button
                     type='button'
-                    size='sm'
-                    variant='outline'
                     disabled={page <= 1}
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
+                    className={cn(
+                      CONSOLE_SECONDARY_BUTTON_CLASS,
+                      'h-8 px-3 text-xs'
+                    )}
                   >
                     {t('Previous')}
-                  </Button>
-                  <Button
+                  </button>
+                  <button
                     type='button'
-                    size='sm'
-                    variant='outline'
                     disabled={page >= totalPages}
                     onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                    className={cn(
+                      CONSOLE_SECONDARY_BUTTON_CLASS,
+                      'h-8 px-3 text-xs'
+                    )}
                   >
                     {t('Next')}
-                  </Button>
+                  </button>
                 </div>
               </div>
             )}
-          </div>
+          </>
         )}
-      </CardContent>
-    </Card>
+      </div>
+    </section>
   )
 }

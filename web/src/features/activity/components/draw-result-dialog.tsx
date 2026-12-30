@@ -20,7 +20,6 @@ import { CheckCircle2, Gift, Sparkles } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
-import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
@@ -30,6 +29,12 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatQuotaWithCurrency } from '@/lib/currency'
+import { cn } from '@/lib/utils'
+import {
+  CONSOLE_DIALOG_CONTENT_CLASS,
+  CONSOLE_DIALOG_FOOTER_CLASS,
+  CONSOLE_DIALOG_PRIMARY_BUTTON_CLASS,
+} from '@/skins/next/console/home/lib/surface'
 
 import type { ActivityDrawResult } from '../types'
 import { PrizeImage } from './prize-image'
@@ -60,81 +65,103 @@ export function DrawResultDialog(props: DrawResultDialogProps) {
 
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent className='sm:max-w-md'>
-        <DialogHeader className='items-center text-center'>
-          <div className='mb-2 flex size-14 items-center justify-center rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-400'>
-            {isThanks ? (
-              <Sparkles aria-hidden='true' className='size-7' />
-            ) : (
-              <Gift aria-hidden='true' className='size-7' />
-            )}
-          </div>
-          <DialogTitle>{dialogTitle}</DialogTitle>
-          <DialogDescription>
-            {isThanks
-              ? t('Better luck on your next spin!')
-              : t('Your winning record has been saved below.')}
-          </DialogDescription>
-        </DialogHeader>
-
-        <div className='flex flex-col items-center gap-4 py-2'>
-          <PrizeImage
-            imageId={record.prize_image_id}
-            name={record.prize_name}
-            type={record.prize_type}
-            className='size-20 rounded-xl'
-            iconClassName='size-9'
-          />
-          <div className='text-center'>
-            <p className='text-foreground text-lg font-semibold'>
-              {record.prize_name}
-            </p>
-            {prize.description && (
-              <p className='text-muted-foreground mt-1 text-sm'>
-                {prize.description}
-              </p>
-            )}
-          </div>
-
-          {isQuota && (
-            <div className='flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-700 dark:text-emerald-300'>
-              <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
-              <span>
-                {t('Automatically credited to your account: {{amount}}', {
-                  amount: formatQuotaWithCurrency(record.prize_quota),
-                })}
-              </span>
+      <DialogContent
+        className={cn(CONSOLE_DIALOG_CONTENT_CLASS, 'sm:max-w-[440px]')}
+      >
+        <div className='space-y-5 px-6 pt-7 pb-6'>
+          <DialogHeader className='items-center text-center'>
+            <div
+              className={cn(
+                'mb-2 flex size-14 items-center justify-center rounded-2xl border',
+                isThanks
+                  ? 'border-slate-200/80 bg-slate-100/80 text-slate-500 dark:border-white/[0.08] dark:bg-white/[0.06] dark:text-slate-300'
+                  : 'border-teal-400/35 bg-teal-500/12 text-teal-600 dark:border-teal-400/30 dark:bg-teal-400/15 dark:text-teal-300'
+              )}
+            >
+              {isThanks ? (
+                <Sparkles aria-hidden='true' className='size-7' />
+              ) : (
+                <Gift aria-hidden='true' className='size-7' />
+              )}
             </div>
-          )}
+            <DialogTitle className='text-lg font-semibold tracking-tight'>
+              {dialogTitle}
+            </DialogTitle>
+            <DialogDescription className='text-sm'>
+              {isThanks
+                ? t('Better luck on your next spin!')
+                : t('Your winning record has been saved below.')}
+            </DialogDescription>
+          </DialogHeader>
 
-          {isManual && record.redeem_code && (
-            <div className='w-full space-y-2 rounded-xl border border-amber-500/30 bg-amber-500/10 p-4 text-center'>
-              <p className='text-muted-foreground text-xs font-medium tracking-wider uppercase'>
-                {t('Prize Redeem Code')}
+          <div className='flex flex-col items-center gap-4'>
+            <PrizeImage
+              imageId={record.prize_image_id}
+              name={record.prize_name}
+              type={record.prize_type}
+              className='size-20 rounded-2xl shadow-sm'
+              iconClassName='size-9'
+            />
+            <div className='text-center'>
+              <p className='text-foreground text-lg font-semibold tracking-tight'>
+                {record.prize_name}
               </p>
-              <div className='flex items-center justify-center gap-2'>
-                <code className='text-foreground bg-background/80 rounded-md px-3 py-1.5 font-mono text-base font-bold tracking-wider'>
-                  {record.redeem_code}
-                </code>
-                <CopyButton value={record.redeem_code} />
+              {prize.description && (
+                <p className='text-muted-foreground mt-1 text-sm'>
+                  {prize.description}
+                </p>
+              )}
+            </div>
+
+            {isQuota && (
+              <div className='flex w-full items-center justify-center gap-2 rounded-[12px] border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-700 dark:border-emerald-400/25 dark:bg-emerald-400/12 dark:text-emerald-300'>
+                <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
+                <span>
+                  {t('Automatically credited to your account: {{amount}}', {
+                    amount: formatQuotaWithCurrency(record.prize_quota),
+                  })}
+                </span>
               </div>
-              <p className='text-muted-foreground text-xs'>
-                {t(
-                  'Please send this redeem code to an administrator to claim your gift.'
-                )}
-              </p>
-            </div>
-          )}
+            )}
+
+            {isManual && record.redeem_code && (
+              <div className='w-full space-y-2.5 rounded-[14px] border border-teal-500/25 bg-slate-50/85 p-4 text-center dark:border-teal-400/25 dark:bg-[#0c1320]/80'>
+                <p className='text-muted-foreground text-[11px] font-medium tracking-wider uppercase'>
+                  {t('Prize Redeem Code')}
+                </p>
+                <div className='flex items-center justify-center gap-2'>
+                  <code className='text-foreground rounded-[8px] border border-slate-200/80 bg-white px-3.5 py-1.5 font-mono text-base font-bold tracking-wider dark:border-white/[0.1] dark:bg-[#141d2e]'>
+                    {record.redeem_code}
+                  </code>
+                  <CopyButton
+                    value={record.redeem_code}
+                    variant='outline'
+                    className='rounded-[8px]'
+                  />
+                </div>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Please send this redeem code to an administrator to claim your gift.'
+                  )}
+                </p>
+              </div>
+            )}
+          </div>
         </div>
 
-        <DialogFooter className='sm:justify-center'>
-          <Button
+        <DialogFooter
+          className={cn(CONSOLE_DIALOG_FOOTER_CLASS, 'sm:justify-center')}
+        >
+          <button
             type='button'
-            className='w-full sm:w-auto'
+            className={cn(
+              CONSOLE_DIALOG_PRIMARY_BUTTON_CLASS,
+              'w-full sm:w-auto sm:min-w-[140px]'
+            )}
             onClick={() => props.onOpenChange(false)}
           >
             {t('Got it')}
-          </Button>
+          </button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

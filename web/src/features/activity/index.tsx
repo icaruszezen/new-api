@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import {
+  ArrowRight,
   CalendarClock,
   Coins,
   Gift,
@@ -27,28 +28,23 @@ import {
   UserPlus,
   Wallet,
 } from 'lucide-react'
-import { type ReactNode, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
-import { PublicLayout } from '@/components/layout'
-import { PageTransition } from '@/components/page-transition'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
 import { Markdown } from '@/components/ui/markdown'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
-import { UiSkinProvider, useUiSkin } from '@/skins/context'
+import { cn } from '@/lib/utils'
+import { UiSkinProvider } from '@/skins/context'
+import {
+  CONSOLE_DIALOG_PRIMARY_BUTTON_CLASS,
+  CONSOLE_GLASS_CARD_CLASS,
+  CONSOLE_SECONDARY_BUTTON_CLASS,
+} from '@/skins/next/console/home/lib/surface'
+import { PricingAtmosphere } from '@/skins/next/pricing/components/pricing-atmosphere'
 import { NextPublicShell } from '@/skins/next/public-shell'
 
 import {
@@ -66,93 +62,89 @@ import type { ActivityDrawResult, ActivityPhase, ActivityPrize } from './types'
 
 const SPIN_DURATION_MS = 4500
 
-function ActivitySkinShell(props: { children: ReactNode }) {
-  const skin = useUiSkin()
-  if (skin === 'next') {
-    return (
-      <NextPublicShell>
-        <div className='pt-10 pb-16 sm:pt-12'>{props.children}</div>
-      </NextPublicShell>
-    )
-  }
-  return (
-    <PublicLayout showMainContainer={false}>
-      <PageTransition className='mx-auto w-full max-w-[1200px] px-4 pt-20 pb-14 sm:px-6'>
-        {props.children}
-      </PageTransition>
-    </PublicLayout>
-  )
-}
+const RECESSED_TILE_CLASS =
+  'rounded-[10px] border border-slate-200/70 bg-slate-50/75 dark:border-white/[0.06] dark:bg-[#0c1320]/70'
 
-function PhaseBadge(props: { phase: ActivityPhase }) {
+function PhaseStatusPill(props: { phase: ActivityPhase }) {
   const { t } = useTranslation()
   if (props.phase === 'active') {
     return (
-      <Badge className='bg-emerald-500/15 text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300'>
+      <span className='inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:bg-emerald-400/15 dark:text-emerald-300'>
+        <span
+          aria-hidden='true'
+          className='size-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400'
+        />
         {t('In Progress')}
-      </Badge>
+      </span>
     )
   }
   if (props.phase === 'upcoming') {
     return (
-      <Badge className='bg-amber-500/15 text-amber-700 hover:bg-amber-500/20 dark:text-amber-300'>
+      <span className='inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-xs font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'>
+        <span
+          aria-hidden='true'
+          className='size-1.5 rounded-full bg-amber-500 dark:bg-amber-400'
+        />
         {t('Upcoming')}
-      </Badge>
+      </span>
     )
   }
   if (props.phase === 'ended') {
-    return <Badge variant='secondary'>{t('Ended')}</Badge>
+    return (
+      <span className='inline-flex items-center rounded-full bg-slate-100/90 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'>
+        {t('Ended')}
+      </span>
+    )
   }
-  return <Badge variant='outline'>{t('Unavailable')}</Badge>
+  return (
+    <span className='inline-flex items-center rounded-full bg-slate-100/90 px-2.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-white/[0.08] dark:text-slate-300'>
+      {t('Unavailable')}
+    </span>
+  )
 }
 
-function PrizeTypeBadge(props: { prize: ActivityPrize }) {
+function PrizeTypePill(props: { prize: ActivityPrize }) {
   const { t } = useTranslation()
   if (props.prize.type === 'manual') {
     return (
-      <Badge
-        variant='secondary'
-        className='bg-amber-500/15 text-amber-700 dark:text-amber-300'
-      >
+      <span className='inline-flex items-center rounded-full bg-amber-500/12 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'>
         {t('Gift Redeem Code')}
-      </Badge>
+      </span>
     )
   }
   if (props.prize.type === 'quota') {
     return (
-      <Badge
-        variant='secondary'
-        className='bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-      >
+      <span className='inline-flex items-center rounded-full bg-teal-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-teal-700 tabular-nums dark:bg-teal-400/15 dark:text-teal-300'>
         {formatQuotaWithCurrency(props.prize.quota)}
-      </Badge>
+      </span>
     )
   }
-  return <Badge variant='outline'>{t('Thanks')}</Badge>
+  return (
+    <span className='inline-flex items-center rounded-full bg-slate-100/90 px-2 py-0.5 text-[11px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-slate-300'>
+      {t('Thanks')}
+    </span>
+  )
 }
 
-function PrizeStockLabel(props: { prize: ActivityPrize }) {
+function PrizeStockValue(props: { prize: ActivityPrize }) {
   const { t } = useTranslation()
   if (props.prize.unlimited_stock) {
     return (
-      <span className='text-muted-foreground text-xs'>
-        {t('Stock: Unlimited')}
+      <span className='text-foreground font-mono text-[13px] font-semibold'>
+        {t('Unlimited Stock')}
       </span>
     )
   }
   if (props.prize.remaining_stock <= 0) {
     return (
-      <Badge variant='destructive' className='text-xs'>
+      <span className='text-xs font-semibold text-red-600 dark:text-red-400'>
         {t('Out of Stock')}
-      </Badge>
+      </span>
     )
   }
   return (
-    <span className='text-muted-foreground text-xs tabular-nums'>
-      {t('Remaining: {{remaining}} / {{total}}', {
-        remaining: props.prize.remaining_stock,
-        total: props.prize.total_stock,
-      })}
+    <span className='text-foreground font-mono text-[13px] font-semibold tabular-nums'>
+      {props.prize.remaining_stock} / {props.prize.total_stock}
     </span>
   )
 }
@@ -238,11 +230,20 @@ function ActivityPageContent() {
 
   if (overviewQuery.isLoading) {
     return (
-      <div className='space-y-6'>
-        <Skeleton className='h-24 w-full rounded-xl' />
-        <div className='grid gap-6 lg:grid-cols-12'>
-          <Skeleton className='h-[460px] rounded-xl lg:col-span-7' />
-          <Skeleton className='h-[460px] rounded-xl lg:col-span-5' />
+      <div className='space-y-6 pt-12 pb-20 sm:pt-14'>
+        <div className='mx-auto flex max-w-md flex-col items-center gap-3'>
+          <Skeleton className='h-6 w-32 rounded-full' />
+          <Skeleton className='h-10 w-64 rounded-xl' />
+          <Skeleton className='h-4 w-48 rounded-lg' />
+        </div>
+        <div className='grid grid-cols-1 gap-3 sm:grid-cols-3'>
+          <Skeleton className='h-24 rounded-[14px]' />
+          <Skeleton className='h-24 rounded-[14px]' />
+          <Skeleton className='h-24 rounded-[14px]' />
+        </div>
+        <div className='grid gap-5 lg:grid-cols-12'>
+          <Skeleton className='h-[480px] rounded-[14px] lg:col-span-7' />
+          <Skeleton className='h-[480px] rounded-[14px] lg:col-span-5' />
         </div>
       </div>
     )
@@ -254,17 +255,24 @@ function ActivityPageContent() {
       t('Activity is currently unavailable.')
     )
     return (
-      <Card className='mx-auto max-w-lg'>
-        <CardHeader className='text-center'>
-          <CardTitle>{t('Activity Unavailable')}</CardTitle>
-          <CardDescription>{errorMsg}</CardDescription>
-        </CardHeader>
-        <CardContent className='flex justify-center'>
-          <Button render={<Link to='/' />} variant='outline'>
-            {t('Back to Home')}
-          </Button>
-        </CardContent>
-      </Card>
+      <div className='pt-16 pb-24'>
+        <div
+          className={cn(
+            CONSOLE_GLASS_CARD_CLASS,
+            'mx-auto max-w-md px-6 py-10 text-center'
+          )}
+        >
+          <h1 className='text-foreground text-lg font-semibold'>
+            {t('Activity Unavailable')}
+          </h1>
+          <p className='text-muted-foreground mt-2 text-sm'>{errorMsg}</p>
+          <div className='mt-5 flex justify-center'>
+            <Link to='/' className={CONSOLE_SECONDARY_BUTTON_CLASS}>
+              {t('Back to Home')}
+            </Link>
+          </div>
+        </div>
+      </div>
     )
   }
 
@@ -330,361 +338,471 @@ function ActivityPageContent() {
     summary.topup_draws_awarded >= config.topup_max_draws
 
   return (
-    <div className='space-y-8'>
-      {/* Header banner */}
-      <div className='via-background relative overflow-hidden rounded-2xl border bg-gradient-to-br from-amber-500/10 to-orange-500/10 p-6 sm:p-8'>
-        <div className='flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between'>
-          <div className='space-y-2'>
-            <div className='flex flex-wrap items-center gap-2'>
-              <PhaseBadge phase={livePhase} />
-              <Badge variant='outline'>
-                {t('Round {{round}}', { round: config.round_id })}
-              </Badge>
-              {countdownText && (
-                <span className='text-muted-foreground inline-flex items-center gap-1.5 text-xs font-medium'>
-                  <CalendarClock aria-hidden='true' className='size-3.5' />
-                  {countdownText}
-                </span>
-              )}
-            </div>
-            <h1 className='text-foreground text-2xl font-bold tracking-tight sm:text-3xl'>
-              {config.title || t('Lucky Wheel Activity')}
-            </h1>
-            {(config.start_time > 0 || config.end_time > 0) && (
-              <p className='text-muted-foreground text-sm'>
-                {t('Activity Period')}:{' '}
-                {config.start_time > 0
-                  ? dayjs.unix(config.start_time).format('YYYY-MM-DD HH:mm')
-                  : t('Now')}{' '}
-                ~{' '}
-                {config.end_time > 0
-                  ? dayjs.unix(config.end_time).format('YYYY-MM-DD HH:mm')
-                  : t('Ongoing')}
-              </p>
-            )}
-          </div>
-          <div className='bg-background/80 flex shrink-0 items-center gap-3 rounded-xl border px-5 py-3 shadow-xs backdrop-blur-xs'>
-            <div className='flex size-10 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400'>
-              <Ticket aria-hidden='true' className='size-5' />
-            </div>
-            <div>
-              <p className='text-muted-foreground text-xs'>
-                {t('Available Spins')}
-              </p>
-              <p className='text-foreground text-2xl font-bold tabular-nums'>
-                {summary.total_available_draws}
-              </p>
-            </div>
-          </div>
+    <div
+      data-slot='next-activity-page'
+      className='space-y-6 pt-12 pb-20 sm:pt-14'
+    >
+      {/* Centered Next UI editorial header */}
+      <header className='mx-auto text-center'>
+        <div className='mb-3 flex flex-wrap items-center justify-center gap-2'>
+          <PhaseStatusPill phase={livePhase} />
+          <span className='inline-flex items-center rounded-full border border-slate-200/80 bg-white/75 px-2.5 py-0.5 text-xs font-medium text-slate-600 backdrop-blur-xs dark:border-white/[0.1] dark:bg-white/[0.05] dark:text-slate-300'>
+            {t('Round {{round}}', { round: config.round_id })}
+          </span>
+          {countdownText && (
+            <span className='inline-flex items-center gap-1.5 rounded-full border border-teal-500/20 bg-teal-500/8 px-2.5 py-0.5 font-mono text-xs font-medium text-teal-700 tabular-nums dark:border-teal-400/20 dark:bg-teal-400/12 dark:text-teal-300'>
+              <CalendarClock aria-hidden='true' className='size-3.5' />
+              {countdownText}
+            </span>
+          )}
         </div>
-      </div>
+        <h1 className='text-foreground text-[clamp(2rem,4.5vw,2.75rem)] leading-tight font-bold tracking-tight'>
+          {config.title || t('Lucky Wheel Activity')}
+        </h1>
+        {(config.start_time > 0 || config.end_time > 0) && (
+          <p className='text-muted-foreground mt-2 font-mono text-xs tabular-nums sm:text-sm'>
+            {t('Activity Period')}:{' '}
+            {config.start_time > 0
+              ? dayjs.unix(config.start_time).format('YYYY-MM-DD HH:mm')
+              : t('Now')}{' '}
+            ~{' '}
+            {config.end_time > 0
+              ? dayjs.unix(config.end_time).format('YYYY-MM-DD HH:mm')
+              : t('Ongoing')}
+          </p>
+        )}
+      </header>
 
+      {/* Non-active phase notice */}
       {livePhase !== 'active' && (
-        <Alert>
-          <AlertDescription>
-            {livePhase === 'upcoming'
-              ? t(
-                  'This activity has not started yet. You can preview the prizes and rules below.'
-                )
-              : t(
-                  'This activity has ended. You can still view your winning records and redeem codes below.'
-                )}
-          </AlertDescription>
-        </Alert>
+        <div
+          role='status'
+          className={cn(
+            CONSOLE_GLASS_CARD_CLASS,
+            'border-amber-400/35 px-4 py-3 text-center text-sm text-amber-800 dark:border-amber-400/25 dark:text-amber-300'
+          )}
+        >
+          {livePhase === 'upcoming'
+            ? t(
+                'This activity has not started yet. You can preview the prizes and rules below.'
+              )
+            : t(
+                'This activity has ended. You can still view your winning records and redeem codes below.'
+              )}
+        </div>
       )}
 
-      {/* Main Wheel + Draw Chances / Earn Tasks */}
-      <div className='grid items-start gap-6 lg:grid-cols-12'>
-        <Card className='lg:col-span-7'>
-          <CardContent className='flex flex-col items-center gap-5 pt-6 pb-8'>
-            <LuckyWheel
-              prizes={prizes}
-              rotation={rotation}
-              spinning={spinning}
-              disabled={!canSpin}
-              disabledLabel={spinDisabledLabel}
-              onSpin={() => {
+      {/* Next UI 3-column KPI strip */}
+      <section
+        aria-label={t('My Draw Chances')}
+        className='grid grid-cols-1 gap-3 sm:grid-cols-3 sm:gap-3.5'
+      >
+        <div className={cn(CONSOLE_GLASS_CARD_CLASS, 'px-4 py-3.5')}>
+          <div className='flex items-center justify-between gap-2'>
+            <div className='flex min-w-0 items-center gap-2'>
+              <span
+                aria-hidden='true'
+                className='flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-teal-500/12 text-teal-600 dark:bg-teal-400/15 dark:text-teal-400'
+              >
+                <Ticket className='size-3.5' strokeWidth={2.25} />
+              </span>
+              <span className='text-muted-foreground truncate text-xs font-medium'>
+                {t('Available Spins')}
+              </span>
+            </div>
+            <PhaseStatusPill phase={livePhase} />
+          </div>
+          <div className='mt-3 flex items-baseline gap-1.5 tabular-nums'>
+            <span className='text-foreground text-[28px] leading-none font-bold tracking-tight'>
+              {summary.total_available_draws}
+            </span>
+          </div>
+        </div>
+
+        <div className={cn(CONSOLE_GLASS_CARD_CLASS, 'px-4 py-3.5')}>
+          <div className='flex items-center justify-between gap-2'>
+            <div className='flex min-w-0 items-center gap-2'>
+              <span
+                aria-hidden='true'
+                className='flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400'
+              >
+                <Gift className='size-3.5' strokeWidth={2.25} />
+              </span>
+              <span className='text-muted-foreground truncate text-xs font-medium'>
+                {t('Today Free Remaining')}
+              </span>
+            </div>
+          </div>
+          <div className='mt-3 flex items-baseline gap-1 tabular-nums'>
+            <span className='text-foreground text-[28px] leading-none font-bold tracking-tight'>
+              {summary.daily_free_remaining}
+            </span>
+            <span
+              aria-hidden='true'
+              className='text-muted-foreground/55 text-[19px] leading-none font-medium'
+            >
+              /
+            </span>
+            <span className='text-muted-foreground/80 text-[19px] leading-none font-semibold'>
+              {summary.daily_free_total}
+            </span>
+          </div>
+        </div>
+
+        <div className={cn(CONSOLE_GLASS_CARD_CLASS, 'px-4 py-3.5')}>
+          <div className='flex items-center justify-between gap-2'>
+            <div className='flex min-w-0 items-center gap-2'>
+              <span
+                aria-hidden='true'
+                className='flex size-6 shrink-0 items-center justify-center rounded-[7px] bg-indigo-500/12 text-indigo-600 dark:bg-indigo-400/15 dark:text-indigo-400'
+              >
+                <Sparkles className='size-3.5' strokeWidth={2.25} />
+              </span>
+              <span className='text-muted-foreground truncate text-xs font-medium'>
+                {t('Bonus Spins')}
+              </span>
+            </div>
+          </div>
+          <div className='mt-3 flex items-baseline gap-1.5 tabular-nums'>
+            <span className='text-foreground text-[28px] leading-none font-bold tracking-tight'>
+              {summary.bonus_draws}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      {/* Wheel Stage + How to Earn Spins */}
+      <div className='grid items-start gap-5 lg:grid-cols-12'>
+        {/* Left: Frosted Wheel Stage */}
+        <section
+          className={cn(
+            CONSOLE_GLASS_CARD_CLASS,
+            'flex flex-col items-center gap-5 px-5 py-7 sm:px-8 sm:py-8 lg:col-span-7'
+          )}
+        >
+          <LuckyWheel
+            prizes={prizes}
+            rotation={rotation}
+            spinning={spinning}
+            disabled={!canSpin}
+            disabledLabel={spinDisabledLabel}
+            onSpin={() => {
+              if (!canSpin || spinning) return
+              drawMutation.mutate()
+            }}
+          />
+
+          <div className='flex flex-col items-center gap-2.5 pt-1'>
+            <button
+              type='button'
+              disabled={!canSpin || spinning}
+              onClick={() => {
                 if (!canSpin || spinning) return
                 drawMutation.mutate()
               }}
-            />
-            <div className='flex flex-wrap items-center justify-center gap-3'>
-              <Button
-                type='button'
-                size='lg'
-                disabled={!canSpin || spinning}
-                onClick={() => {
-                  if (!canSpin || spinning) return
-                  drawMutation.mutate()
-                }}
-                className='min-w-[180px] gap-2'
-              >
-                <Sparkles aria-hidden='true' className='size-4' />
-                {spinning ? t('Spinning...') : t('Spin Now')}
-              </Button>
-              <span className='text-muted-foreground text-sm'>
-                {t('Today Free: {{free}} · Bonus: {{bonus}}', {
-                  free: summary.daily_free_remaining,
-                  bonus: summary.bonus_draws,
-                })}
-              </span>
-            </div>
-          </CardContent>
-        </Card>
+              className={cn(
+                CONSOLE_DIALOG_PRIMARY_BUTTON_CLASS,
+                'h-11 min-w-[200px] px-7 text-sm font-semibold'
+              )}
+            >
+              <Sparkles aria-hidden='true' className='size-4' />
+              {spinning ? t('Spinning...') : t('Spin Now')}
+            </button>
+            <p className='text-muted-foreground text-xs tabular-nums'>
+              {t('Today Free: {{free}} · Bonus: {{bonus}}', {
+                free: summary.daily_free_remaining,
+                bonus: summary.bonus_draws,
+              })}
+            </p>
+          </div>
+        </section>
 
-        <div className='space-y-6 lg:col-span-5'>
-          {/* Draw chances breakdown */}
-          <Card>
-            <CardHeader>
-              <CardTitle className='text-base'>
-                {t('My Draw Chances')}
-              </CardTitle>
-              <CardDescription>
-                {t(
-                  'Daily free spins are used first and refresh daily without rollover.'
+        {/* Right: How to Earn Spins */}
+        <section
+          className={cn(
+            CONSOLE_GLASS_CARD_CLASS,
+            'space-y-4 p-5 sm:p-6 lg:col-span-5'
+          )}
+        >
+          <div>
+            <h2 className='text-foreground text-base font-semibold tracking-tight'>
+              {t('How to Earn Spins')}
+            </h2>
+            <p className='text-muted-foreground mt-1 text-xs'>
+              {t(
+                'Daily free spins are used first and refresh daily without rollover.'
+              )}
+            </p>
+          </div>
+
+          <div className='space-y-3'>
+            {config.daily_free_draws > 0 && (
+              <div
+                className={cn(
+                  RECESSED_TILE_CLASS,
+                  'flex items-start gap-3 p-3.5'
                 )}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className='grid grid-cols-2 gap-3'>
-              <div className='bg-muted/30 rounded-xl border p-3.5'>
-                <p className='text-muted-foreground text-xs'>
-                  {t('Today Free Remaining')}
-                </p>
-                <p className='text-foreground mt-1 text-xl font-bold tabular-nums'>
-                  {summary.daily_free_remaining}
-                  <span className='text-muted-foreground ml-1 text-xs font-normal'>
-                    / {summary.daily_free_total}
-                  </span>
-                </p>
+              >
+                <span
+                  aria-hidden='true'
+                  className='flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-teal-500/12 text-teal-600 dark:bg-teal-400/15 dark:text-teal-400'
+                >
+                  <Gift className='size-4' />
+                </span>
+                <div className='min-w-0 flex-1'>
+                  <p className='text-foreground text-[13.5px] font-medium'>
+                    {t('Daily Free Spins')}
+                  </p>
+                  <p className='text-muted-foreground mt-0.5 text-xs leading-relaxed'>
+                    {t(
+                      'Get {{count}} free spin(s) every day during the activity (valid today only).',
+                      { count: config.daily_free_draws }
+                    )}
+                  </p>
+                </div>
               </div>
-              <div className='bg-muted/30 rounded-xl border p-3.5'>
-                <p className='text-muted-foreground text-xs'>
-                  {t('Bonus Spins')}
-                </p>
-                <p className='text-foreground mt-1 text-xl font-bold tabular-nums'>
-                  {summary.bonus_draws}
-                </p>
-              </div>
-            </CardContent>
-          </Card>
+            )}
 
-          {/* How to earn more spins */}
-          <Card>
-            <CardHeader>
-              <CardTitle className='text-base'>
-                {t('How to Earn Spins')}
-              </CardTitle>
-            </CardHeader>
-            <CardContent className='space-y-4'>
-              {config.daily_free_draws > 0 && (
-                <div className='flex items-start gap-3 rounded-xl border p-3.5'>
-                  <div className='flex size-9 shrink-0 items-center justify-center rounded-lg bg-amber-500/15 text-amber-600 dark:text-amber-400'>
-                    <Gift aria-hidden='true' className='size-4' />
-                  </div>
-                  <div className='min-w-0 flex-1'>
-                    <p className='text-sm font-medium'>
-                      {t('Daily Free Spins')}
+            {config.invite_reward_draws > 0 && (
+              <div
+                className={cn(
+                  RECESSED_TILE_CLASS,
+                  'flex items-start gap-3 p-3.5'
+                )}
+              >
+                <span
+                  aria-hidden='true'
+                  className='flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-indigo-500/12 text-indigo-600 dark:bg-indigo-400/15 dark:text-indigo-400'
+                >
+                  <UserPlus className='size-4' />
+                </span>
+                <div className='min-w-0 flex-1 space-y-2.5'>
+                  <div>
+                    <p className='text-foreground text-[13.5px] font-medium'>
+                      {t('Invite New Users')}
                     </p>
-                    <p className='text-muted-foreground mt-0.5 text-xs'>
+                    <p className='text-muted-foreground mt-0.5 text-xs leading-relaxed'>
+                      {config.invite_require_topup
+                        ? t(
+                            'Earn {{count}} spin(s) for each invited friend who registers and completes their first recharge.',
+                            { count: config.invite_reward_draws }
+                          )
+                        : t(
+                            'Earn {{count}} spin(s) for each new friend who registers with your invite link.',
+                            { count: config.invite_reward_draws }
+                          )}
+                    </p>
+                  </div>
+                  <div className='flex items-center justify-between gap-2'>
+                    <span className='text-muted-foreground font-mono text-xs tabular-nums'>
+                      {config.invite_max_draws > 0
+                        ? t('Earned {{earned}} / {{max}}', {
+                            earned: summary.invite_draws_awarded,
+                            max: config.invite_max_draws,
+                          })
+                        : t('Earned {{earned}}', {
+                            earned: summary.invite_draws_awarded,
+                          })}
+                    </span>
+                    <Link
+                      to='/invite'
+                      className={cn(
+                        CONSOLE_SECONDARY_BUTTON_CLASS,
+                        'h-7 px-2.5 text-xs'
+                      )}
+                    >
+                      {t('Invite Now')}
+                      <ArrowRight aria-hidden='true' className='size-3' />
+                    </Link>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {topupEnabled && (
+              <div
+                className={cn(
+                  RECESSED_TILE_CLASS,
+                  'flex items-start gap-3 p-3.5'
+                )}
+              >
+                <span
+                  aria-hidden='true'
+                  className='flex size-8 shrink-0 items-center justify-center rounded-[8px] bg-emerald-500/12 text-emerald-600 dark:bg-emerald-400/15 dark:text-emerald-400'
+                >
+                  <Wallet className='size-4' />
+                </span>
+                <div className='min-w-0 flex-1 space-y-2.5'>
+                  <div>
+                    <p className='text-foreground text-[13.5px] font-medium'>
+                      {t('Cumulative Recharge Bonus')}
+                    </p>
+                    <p className='text-muted-foreground mt-0.5 text-xs leading-relaxed'>
                       {t(
-                        'Get {{count}} free spin(s) every day during the activity (valid today only).',
-                        { count: config.daily_free_draws }
+                        'Earn {{count}} spin(s) for every {{amount}} recharged via online payment or redemption codes.',
+                        {
+                          count: config.topup_reward_draws,
+                          amount: formatQuotaWithCurrency(
+                            config.topup_threshold_quota
+                          ),
+                        }
                       )}
                     </p>
                   </div>
-                </div>
-              )}
-
-              {config.invite_reward_draws > 0 && (
-                <div className='flex items-start gap-3 rounded-xl border p-3.5'>
-                  <div className='flex size-9 shrink-0 items-center justify-center rounded-lg bg-blue-500/15 text-blue-600 dark:text-blue-400'>
-                    <UserPlus aria-hidden='true' className='size-4' />
-                  </div>
-                  <div className='min-w-0 flex-1 space-y-2'>
-                    <div>
-                      <p className='text-sm font-medium'>
-                        {t('Invite New Users')}
-                      </p>
-                      <p className='text-muted-foreground mt-0.5 text-xs'>
-                        {config.invite_require_topup
-                          ? t(
-                              'Earn {{count}} spin(s) for each invited friend who registers and completes their first recharge.',
-                              { count: config.invite_reward_draws }
-                            )
-                          : t(
-                              'Earn {{count}} spin(s) for each new friend who registers with your invite link.',
-                              { count: config.invite_reward_draws }
-                            )}
-                      </p>
-                    </div>
-                    <div className='flex items-center justify-between gap-2'>
-                      <span className='text-muted-foreground text-xs'>
-                        {config.invite_max_draws > 0
-                          ? t('Earned {{earned}} / {{max}}', {
-                              earned: summary.invite_draws_awarded,
-                              max: config.invite_max_draws,
-                            })
-                          : t('Earned {{earned}}', {
-                              earned: summary.invite_draws_awarded,
-                            })}
-                      </span>
-                      <Button
-                        render={<Link to='/invite' />}
-                        size='sm'
-                        variant='outline'
-                      >
-                        {t('Invite Now')}
-                      </Button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {topupEnabled && (
-                <div className='flex items-start gap-3 rounded-xl border p-3.5'>
-                  <div className='flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'>
-                    <Wallet aria-hidden='true' className='size-4' />
-                  </div>
-                  <div className='min-w-0 flex-1 space-y-2'>
-                    <div>
-                      <p className='text-sm font-medium'>
-                        {t('Cumulative Recharge Bonus')}
-                      </p>
-                      <p className='text-muted-foreground mt-0.5 text-xs'>
+                  {!topupCapped && (
+                    <div className='space-y-1.5'>
+                      <Progress
+                        value={topupProgressPercent}
+                        className='h-1.5 bg-slate-200/80 dark:bg-white/[0.08] [&>[data-slot=progress-indicator]]:bg-[#15b597]'
+                      />
+                      <p className='text-muted-foreground font-mono text-[11px] tabular-nums'>
                         {t(
-                          'Earn {{count}} spin(s) for every {{amount}} recharged via online payment or redemption codes.',
+                          'Recharged {{current}} · {{remaining}} more for next reward',
                           {
-                            count: config.topup_reward_draws,
-                            amount: formatQuotaWithCurrency(
-                              config.topup_threshold_quota
+                            current: formatQuotaWithCurrency(
+                              summary.topup_cumulative_quota
+                            ),
+                            remaining: formatQuotaWithCurrency(
+                              summary.next_topup_remaining_quota
                             ),
                           }
                         )}
                       </p>
                     </div>
-                    {!topupCapped && (
-                      <div className='space-y-1'>
-                        <Progress
-                          value={topupProgressPercent}
-                          className='h-1.5'
-                        />
-                        <p className='text-muted-foreground text-xs'>
-                          {t(
-                            'Recharged {{current}} · {{remaining}} more for next reward',
-                            {
-                              current: formatQuotaWithCurrency(
-                                summary.topup_cumulative_quota
-                              ),
-                              remaining: formatQuotaWithCurrency(
-                                summary.next_topup_remaining_quota
-                              ),
-                            }
-                          )}
-                        </p>
-                      </div>
-                    )}
-                    <div className='flex items-center justify-between gap-2'>
-                      <span className='text-muted-foreground text-xs'>
-                        {config.topup_max_draws > 0
-                          ? t('Earned {{earned}} / {{max}}', {
-                              earned: summary.topup_draws_awarded,
-                              max: config.topup_max_draws,
-                            })
-                          : t('Earned {{earned}}', {
-                              earned: summary.topup_draws_awarded,
-                            })}
-                      </span>
-                      <Button
-                        render={<Link to='/wallet' />}
-                        size='sm'
-                        variant='outline'
-                      >
-                        {t('Recharge')}
-                      </Button>
-                    </div>
+                  )}
+                  <div className='flex items-center justify-between gap-2'>
+                    <span className='text-muted-foreground font-mono text-xs tabular-nums'>
+                      {config.topup_max_draws > 0
+                        ? t('Earned {{earned}} / {{max}}', {
+                            earned: summary.topup_draws_awarded,
+                            max: config.topup_max_draws,
+                          })
+                        : t('Earned {{earned}}', {
+                            earned: summary.topup_draws_awarded,
+                          })}
+                    </span>
+                    <Link
+                      to='/wallet'
+                      className={cn(
+                        CONSOLE_SECONDARY_BUTTON_CLASS,
+                        'h-7 px-2.5 text-xs'
+                      )}
+                    >
+                      {t('Recharge')}
+                      <ArrowRight aria-hidden='true' className='size-3' />
+                    </Link>
                   </div>
                 </div>
-              )}
+              </div>
+            )}
 
-              {config.daily_free_draws <= 0 &&
-                config.invite_reward_draws <= 0 &&
-                !topupEnabled && (
-                  <p className='text-muted-foreground text-sm'>
-                    {t(
-                      'Check the activity rules below for details on earning spin chances.'
-                    )}
-                  </p>
-                )}
-            </CardContent>
-          </Card>
-        </div>
+            {config.daily_free_draws <= 0 &&
+              config.invite_reward_draws <= 0 &&
+              !topupEnabled && (
+                <p className='text-muted-foreground text-sm'>
+                  {t(
+                    'Check the activity rules below for details on earning spin chances.'
+                  )}
+                </p>
+              )}
+          </div>
+        </section>
       </div>
 
-      {/* Prize Pool Showcase with Remaining Stock */}
-      <Card>
-        <CardHeader>
-          <CardTitle className='flex items-center gap-2'>
-            <Coins aria-hidden='true' className='size-5 text-amber-500' />
-            {t('Prize Pool')}
-          </CardTitle>
-          <CardDescription>
-            {t(
-              'All prizes, drop rates, and real-time remaining stock for the current activity.'
-            )}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {prizes.length === 0 ? (
-            <p className='text-muted-foreground py-6 text-center text-sm'>
-              {t('No prizes configured yet.')}
+      {/* Prize Pool Grid — Next UI ModelCard aesthetic */}
+      <section className='space-y-3.5'>
+        <div className='flex flex-wrap items-end justify-between gap-2 px-1'>
+          <div>
+            <h2 className='text-foreground flex items-center gap-2 text-base font-semibold tracking-tight'>
+              <Coins aria-hidden='true' className='size-4 text-teal-500' />
+              {t('Prize Pool')}
+            </h2>
+            <p className='text-muted-foreground mt-0.5 text-xs'>
+              {t(
+                'All prizes, drop rates, and real-time remaining stock for the current activity.'
+              )}
             </p>
-          ) : (
-            <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-              {prizes.map((prize) => (
-                <div
-                  key={prize.id}
-                  className='bg-card flex items-start gap-3.5 rounded-xl border p-4 transition-shadow hover:shadow-xs'
-                >
+          </div>
+        </div>
+
+        {prizes.length === 0 ? (
+          <div
+            className={cn(
+              CONSOLE_GLASS_CARD_CLASS,
+              'text-muted-foreground py-10 text-center text-sm'
+            )}
+          >
+            {t('No prizes configured yet.')}
+          </div>
+        ) : (
+          <div className='grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3'>
+            {prizes.map((prize) => (
+              <article
+                key={prize.id}
+                className={cn(
+                  CONSOLE_GLASS_CARD_CLASS,
+                  'flex flex-col justify-between gap-3.5 p-4 transition-all duration-200',
+                  'hover:-translate-y-0.5 hover:border-teal-400/55 hover:shadow-[0_14px_30px_-10px_rgb(15_23_42/0.14)]',
+                  'dark:hover:border-teal-400/40 dark:hover:bg-[#182336]/94'
+                )}
+              >
+                <div className='flex items-start gap-3'>
                   <PrizeImage
                     imageId={prize.image_id}
                     name={prize.name}
                     type={prize.type}
-                    className='size-14 rounded-xl'
+                    className='size-12 rounded-[10px]'
                   />
-                  <div className='min-w-0 flex-1 space-y-1.5'>
+                  <div className='min-w-0 flex-1'>
                     <div className='flex items-start justify-between gap-2'>
-                      <p className='truncate font-semibold'>{prize.name}</p>
-                      <span className='text-muted-foreground shrink-0 text-xs font-medium tabular-nums'>
-                        {prize.probability.toFixed(2)}%
-                      </span>
+                      <h3 className='text-foreground truncate text-[14.5px] font-semibold tracking-[-0.01em]'>
+                        {prize.name}
+                      </h3>
+                    </div>
+                    <div className='mt-1'>
+                      <PrizeTypePill prize={prize} />
                     </div>
                     {prize.description && (
-                      <p className='text-muted-foreground line-clamp-2 text-xs'>
+                      <p className='text-muted-foreground mt-1.5 line-clamp-2 text-xs leading-relaxed'>
                         {prize.description}
                       </p>
                     )}
-                    <div className='flex flex-wrap items-center gap-2 pt-0.5'>
-                      <PrizeTypeBadge prize={prize} />
-                      <PrizeStockLabel prize={prize} />
+                  </div>
+                </div>
+
+                {/* Recessed 2-column metric tiles matching Next UI ModelCard */}
+                <div className='grid grid-cols-2 gap-2'>
+                  <div className={cn(RECESSED_TILE_CLASS, 'px-2.5 py-2')}>
+                    <div className='text-muted-foreground text-[10.5px]'>
+                      {t('Drop Rate (%)')}
+                    </div>
+                    <div className='text-foreground mt-0.5 font-mono text-[13px] font-semibold tabular-nums'>
+                      {prize.probability.toFixed(2)}%
+                    </div>
+                  </div>
+                  <div className={cn(RECESSED_TILE_CLASS, 'px-2.5 py-2')}>
+                    <div className='text-muted-foreground text-[10.5px]'>
+                      {t('Remaining Stock')}
+                    </div>
+                    <div className='mt-0.5'>
+                      <PrizeStockValue prize={prize} />
                     </div>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </CardContent>
-      </Card>
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
 
       {/* Activity Rules Markdown */}
       {config.rules_markdown.trim() !== '' && (
-        <Card>
-          <CardHeader>
-            <CardTitle>{t('Activity Rules')}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <Markdown>{config.rules_markdown}</Markdown>
-          </CardContent>
-        </Card>
+        <section className={cn(CONSOLE_GLASS_CARD_CLASS, 'p-5 sm:p-6')}>
+          <h2 className='text-foreground mb-3 text-base font-semibold tracking-tight'>
+            {t('Activity Rules')}
+          </h2>
+          <Markdown>{config.rules_markdown}</Markdown>
+        </section>
       )}
 
       {/* Personal winning records */}
@@ -702,9 +820,9 @@ function ActivityPageContent() {
 export function ActivityPage() {
   return (
     <UiSkinProvider>
-      <ActivitySkinShell>
+      <NextPublicShell atmosphere={<PricingAtmosphere />}>
         <ActivityPageContent />
-      </ActivitySkinShell>
+      </NextPublicShell>
     </UiSkinProvider>
   )
 }

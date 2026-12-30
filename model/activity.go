@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -46,12 +48,21 @@ const (
 	ActivityInviteStatusPending = "pending"
 	ActivityInviteStatusGranted = "granted"
 
-	ActivityTotalProbabilityBps = 10000
-	ActivityMaxPrizes           = 24
-	ActivityMaxAdjustDelta      = 10000
-	ActivityMaxDailyFreeDraws   = 1000
-	ActivityMaxRewardDraws      = 1000
-	ActivityMaxCapDraws         = 100000
+	ActivityFreeIneligibleEmailRequired = "email_required"
+	ActivityFreeIneligibleAccountAge    = "account_age"
+	ActivityFreeIneligibleTopupRequired = "topup_required"
+
+	ActivityTotalProbabilityBps   = 10000
+	ActivityMaxPrizes             = 24
+	ActivityMaxAdjustDelta        = 10000
+	ActivityMaxDailyFreeDraws     = 1000
+	ActivityMaxRewardDraws        = 1000
+	ActivityMaxCapDraws           = 100000
+	ActivityMaxFreeMinAccountDays = 3650
+
+	activityStatusCacheTTL       = 5 * time.Second
+	activityImageCacheMaxEntries = 32
+	activityImageCacheMaxBytes   = 32 << 20
 )
 
 var (
@@ -59,34 +70,44 @@ var (
 	ErrActivityNotStarted       = errors.New("activity has not started yet")
 	ErrActivityEnded            = errors.New("activity has ended")
 	ErrActivityInvalidPrizePool = errors.New("奖池配置无效")
+	ErrActivityPrizeConflict    = errors.New("奖品库存或配置已发生变化，请刷新后重试")
 	ErrActivityNoDrawChances    = errors.New("no draw chances remaining")
 	ErrActivityRecordNotFound   = errors.New("activity draw record not found")
 	ErrActivityInvalidClaimOp   = errors.New("invalid activity claim operation")
 	ErrActivityImageNotFound    = errors.New("activity prize image not found")
 	ErrActivityUserNotFound     = errors.New("activity target user not found")
+	ErrActivityUserDisabled     = errors.New("activity user is disabled")
 	ErrActivityInsufficientDraw = errors.New("user has insufficient bonus draws to deduct")
+	ErrActivityInvalidDelta     = errors.New("invalid draw adjustment delta")
 )
 
 const activityRedeemAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
+var activityHexColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+
 type ActivityConfig struct {
-	Id                  int    `json:"id" gorm:"primaryKey"`
-	RoundId             int    `json:"round_id" gorm:"type:int;default:1"`
-	Visible             bool   `json:"visible"`
-	MenuTitle           string `json:"menu_title" gorm:"type:varchar(64)"`
-	Title               string `json:"title" gorm:"type:varchar(128)"`
-	RulesMarkdown       string `json:"rules_markdown" gorm:"type:text"`
-	StartTime           int64  `json:"start_time" gorm:"bigint;default:0"`
-	EndTime             int64  `json:"end_time" gorm:"bigint;default:0"`
-	DailyFreeDraws      int    `json:"daily_free_draws" gorm:"type:int;default:0"`
-	InviteRewardDraws   int    `json:"invite_reward_draws" gorm:"type:int;default:0"`
-	InviteRequireTopup  bool   `json:"invite_require_topup"`
-	InviteMaxDraws      int    `json:"invite_max_draws" gorm:"type:int;default:0"`
-	TopupThresholdQuota int    `json:"topup_threshold_quota" gorm:"type:int;default:0"`
-	TopupRewardDraws    int    `json:"topup_reward_draws" gorm:"type:int;default:0"`
-	TopupMaxDraws       int    `json:"topup_max_draws" gorm:"type:int;default:0"`
-	UpdatedTime         int64  `json:"updated_time" gorm:"bigint;default:0"`
-	UpdatedBy           int    `json:"updated_by" gorm:"type:int;default:0"`
+	Id                     int    `json:"id" gorm:"primaryKey"`
+	RoundId                int    `json:"round_id" gorm:"type:int;default:1"`
+	Visible                bool   `json:"visible"`
+	MenuTitle              string `json:"menu_title" gorm:"type:varchar(64)"`
+	Title                  string `json:"title" gorm:"type:varchar(128)"`
+	RulesMarkdown          string `json:"rules_markdown" gorm:"type:text"`
+	StartTime              int64  `json:"start_time" gorm:"bigint;default:0"`
+	EndTime                int64  `json:"end_time" gorm:"bigint;default:0"`
+	DailyFreeDraws         int    `json:"daily_free_draws" gorm:"type:int;default:0"`
+	FreeDrawRequireEmail   bool   `json:"free_draw_require_email"`
+	FreeDrawMinAccountDays int    `json:"free_draw_min_account_days" gorm:"type:int;default:0"`
+	FreeDrawMinTopupQuota  int    `json:"free_draw_min_topup_quota" gorm:"type:int;default:0"`
+	InviteRewardDraws      int    `json:"invite_reward_draws" gorm:"type:int;default:0"`
+	InviteRequireTopup     bool   `json:"invite_require_topup"`
+	InviteTopupMinQuota    int    `json:"invite_topup_min_quota" gorm:"type:int;default:0"`
+	InviteMaxDraws         int    `json:"invite_max_draws" gorm:"type:int;default:0"`
+	TopupThresholdQuota    int    `json:"topup_threshold_quota" gorm:"type:int;default:0"`
+	TopupRewardDraws       int    `json:"topup_reward_draws" gorm:"type:int;default:0"`
+	TopupMaxDraws          int    `json:"topup_max_draws" gorm:"type:int;default:0"`
+	CountRedemptionAsTopup bool   `json:"count_redemption_as_topup"`
+	UpdatedTime            int64  `json:"updated_time" gorm:"bigint;default:0"`
+	UpdatedBy              int    `json:"updated_by" gorm:"type:int;default:0"`
 }
 
 func (ActivityConfig) TableName() string {
@@ -107,21 +128,25 @@ func (c *ActivityConfig) PhaseAt(now int64) string {
 }
 
 type ActivityPrize struct {
-	Id             int     `json:"id" gorm:"primaryKey;autoIncrement"`
-	Name           string  `json:"name" gorm:"type:varchar(128);not null"`
-	Description    string  `json:"description" gorm:"type:varchar(512)"`
-	Type           string  `json:"type" gorm:"type:varchar(32);not null"`
-	Quota          int     `json:"quota" gorm:"type:int;default:0"`
-	ProbabilityBps int     `json:"probability_bps" gorm:"type:int;not null"`
-	Probability    float64 `json:"probability" gorm:"-"`
-	TotalStock     int     `json:"total_stock" gorm:"type:int;default:-1"`
-	RemainingStock int     `json:"remaining_stock" gorm:"type:int;default:-1"`
-	UnlimitedStock bool    `json:"unlimited_stock" gorm:"-"`
-	ImageId        int     `json:"image_id" gorm:"type:int;default:0"`
-	Color          string  `json:"color" gorm:"type:varchar(32)"`
-	SortOrder      int     `json:"sort_order" gorm:"type:int;default:0;index"`
-	CreatedTime    int64   `json:"created_time" gorm:"bigint"`
-	UpdatedTime    int64   `json:"updated_time" gorm:"bigint"`
+	Id              int     `json:"id" gorm:"primaryKey;autoIncrement"`
+	Name            string  `json:"name" gorm:"type:varchar(128);not null"`
+	Description     string  `json:"description" gorm:"type:varchar(512)"`
+	Type            string  `json:"type" gorm:"type:varchar(32);not null"`
+	Quota           int     `json:"quota" gorm:"type:int;default:0"`
+	ProbabilityBps  int     `json:"probability_bps" gorm:"type:int;not null"`
+	Probability     float64 `json:"probability" gorm:"-"`
+	TotalStock      int     `json:"total_stock" gorm:"type:int;default:-1"`
+	RemainingStock  int     `json:"remaining_stock" gorm:"type:int;default:-1"`
+	UnlimitedStock  bool    `json:"unlimited_stock" gorm:"-"`
+	ImageId         int     `json:"image_id" gorm:"type:int;default:0"`
+	Color           string  `json:"color" gorm:"type:varchar(32)"`
+	SortOrder       int     `json:"sort_order" gorm:"type:int;default:0;index"`
+	Version         int64   `json:"version" gorm:"bigint;default:1"`
+	CreatedTime     int64   `json:"created_time" gorm:"bigint"`
+	UpdatedTime     int64   `json:"updated_time" gorm:"bigint"`
+	ExpectedVersion *int64  `json:"-" gorm:"-"`
+	StockDelta      *int    `json:"-" gorm:"-"`
+	StockEdited     bool    `json:"-" gorm:"-"`
 }
 
 func (ActivityPrize) TableName() string {
@@ -131,6 +156,9 @@ func (ActivityPrize) TableName() string {
 func (p *ActivityPrize) hydrateDerived() {
 	p.Probability = float64(p.ProbabilityBps) / 100.0
 	p.UnlimitedStock = p.Type == ActivityPrizeTypeThanks || p.TotalStock < 0
+	if p.Version <= 0 {
+		p.Version = 1
+	}
 }
 
 type ActivityPrizeImage struct {
@@ -156,8 +184,10 @@ type ActivityUserRoundState struct {
 	BonusDraws           int   `json:"bonus_draws" gorm:"type:int;default:0"`
 	InviteDrawsAwarded   int   `json:"invite_draws_awarded" gorm:"type:int;default:0"`
 	TopupCumulativeQuota int64 `json:"topup_cumulative_quota" gorm:"bigint;default:0"`
+	TopupPendingQuota    int64 `json:"topup_pending_quota" gorm:"bigint;default:0"`
 	TopupDrawsAwarded    int   `json:"topup_draws_awarded" gorm:"type:int;default:0"`
 	TotalDrawsUsed       int   `json:"total_draws_used" gorm:"type:int;default:0"`
+	Version              int64 `json:"-" gorm:"bigint;default:1"`
 	UpdatedTime          int64 `json:"updated_time" gorm:"bigint"`
 }
 
@@ -165,11 +195,13 @@ func (ActivityUserRoundState) TableName() string {
 	return "activity_user_round_states"
 }
 
+// ActivityDailyUsage tracks daily free spins per (user_id, draw_date) globally across rounds
+// so starting a new activity round on the same day does not double-grant free spins.
 type ActivityDailyUsage struct {
 	Id          int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	RoundId     int    `json:"round_id" gorm:"type:int;not null;uniqueIndex:idx_activity_daily_usage"`
-	UserId      int    `json:"user_id" gorm:"type:int;not null;uniqueIndex:idx_activity_daily_usage"`
-	DrawDate    string `json:"draw_date" gorm:"type:varchar(10);not null;uniqueIndex:idx_activity_daily_usage"`
+	RoundId     int    `json:"round_id" gorm:"type:int;not null;index"`
+	UserId      int    `json:"user_id" gorm:"type:int;not null;uniqueIndex:idx_activity_daily_usage_user_date"`
+	DrawDate    string `json:"draw_date" gorm:"type:varchar(10);not null;uniqueIndex:idx_activity_daily_usage_user_date"`
 	FreeUsed    int    `json:"free_used" gorm:"type:int;default:0"`
 	UpdatedTime int64  `json:"updated_time" gorm:"bigint"`
 }
@@ -179,15 +211,16 @@ func (ActivityDailyUsage) TableName() string {
 }
 
 type ActivityInviteGrant struct {
-	Id           int    `json:"id" gorm:"primaryKey;autoIncrement"`
-	RoundId      int    `json:"round_id" gorm:"type:int;not null;uniqueIndex:idx_activity_invite_grant"`
-	InviterId    int    `json:"inviter_id" gorm:"type:int;not null;index"`
-	InviteeId    int    `json:"invitee_id" gorm:"type:int;not null;uniqueIndex:idx_activity_invite_grant"`
-	Status       string `json:"status" gorm:"type:varchar(16);not null;index"`
-	DrawsAwarded int    `json:"draws_awarded" gorm:"type:int;default:0"`
-	TriggerType  string `json:"trigger_type" gorm:"type:varchar(16)"`
-	CreatedTime  int64  `json:"created_time" gorm:"bigint"`
-	UpdatedTime  int64  `json:"updated_time" gorm:"bigint"`
+	Id              int    `json:"id" gorm:"primaryKey;autoIncrement"`
+	RoundId         int    `json:"round_id" gorm:"type:int;not null;uniqueIndex:idx_activity_invite_grant"`
+	InviterId       int    `json:"inviter_id" gorm:"type:int;not null;index"`
+	InviteeId       int    `json:"invitee_id" gorm:"type:int;not null;uniqueIndex:idx_activity_invite_grant"`
+	Status          string `json:"status" gorm:"type:varchar(16);not null;index"`
+	QualifyingQuota int64  `json:"qualifying_quota" gorm:"bigint;default:0"`
+	DrawsAwarded    int    `json:"draws_awarded" gorm:"type:int;default:0"`
+	TriggerType     string `json:"trigger_type" gorm:"type:varchar(16)"`
+	CreatedTime     int64  `json:"created_time" gorm:"bigint"`
+	UpdatedTime     int64  `json:"updated_time" gorm:"bigint"`
 }
 
 func (ActivityInviteGrant) TableName() string {
@@ -199,7 +232,7 @@ type ActivityTopupGrant struct {
 	RoundId      int    `json:"round_id" gorm:"type:int;not null;uniqueIndex:idx_activity_topup_grant"`
 	UserId       int    `json:"user_id" gorm:"type:int;not null;index"`
 	SourceType   string `json:"source_type" gorm:"type:varchar(16);not null;uniqueIndex:idx_activity_topup_grant"`
-	SourceRef    string `json:"source_ref" gorm:"type:varchar(128);not null;uniqueIndex:idx_activity_topup_grant"`
+	SourceRef    string `json:"source_ref" gorm:"type:varchar(255);not null;uniqueIndex:idx_activity_topup_grant"`
 	Quota        int64  `json:"quota" gorm:"bigint;not null"`
 	DrawsAwarded int    `json:"draws_awarded" gorm:"type:int;default:0"`
 	CreatedTime  int64  `json:"created_time" gorm:"bigint"`
@@ -257,17 +290,20 @@ func (ActivityDrawRecord) TableName() string {
 }
 
 type ActivityUserDrawSummary struct {
-	RoundId                 int   `json:"round_id"`
-	DailyFreeTotal          int   `json:"daily_free_total"`
-	DailyFreeUsed           int   `json:"daily_free_used"`
-	DailyFreeRemaining      int   `json:"daily_free_remaining"`
-	BonusDraws              int   `json:"bonus_draws"`
-	TotalAvailableDraws     int   `json:"total_available_draws"`
-	InviteDrawsAwarded      int   `json:"invite_draws_awarded"`
-	TopupCumulativeQuota    int64 `json:"topup_cumulative_quota"`
-	TopupDrawsAwarded       int   `json:"topup_draws_awarded"`
-	NextTopupRemainingQuota int64 `json:"next_topup_remaining_quota"`
-	TotalDrawsUsed          int   `json:"total_draws_used"`
+	RoundId                    int      `json:"round_id"`
+	DailyFreeTotal             int      `json:"daily_free_total"`
+	DailyFreeUsed              int      `json:"daily_free_used"`
+	DailyFreeRemaining         int      `json:"daily_free_remaining"`
+	DailyFreeEligible          bool     `json:"daily_free_eligible"`
+	DailyFreeIneligibleReasons []string `json:"daily_free_ineligible_reasons,omitempty"`
+	BonusDraws                 int      `json:"bonus_draws"`
+	TotalAvailableDraws        int      `json:"total_available_draws"`
+	InviteDrawsAwarded         int      `json:"invite_draws_awarded"`
+	TopupCumulativeQuota       int64    `json:"topup_cumulative_quota"`
+	TopupPendingQuota          int64    `json:"topup_pending_quota"`
+	TopupDrawsAwarded          int      `json:"topup_draws_awarded"`
+	NextTopupRemainingQuota    int64    `json:"next_topup_remaining_quota"`
+	TotalDrawsUsed             int      `json:"total_draws_used"`
 }
 
 type ActivityDrawResult struct {
@@ -300,10 +336,42 @@ type ActivityStatusSummary struct {
 	MenuTitle string
 }
 
+type activityFreeDrawEligibility struct {
+	Eligible bool
+	Reasons  []string
+}
+
 // activityNowFunc allows deterministic time control in tests.
 var (
 	activityNowMu   sync.RWMutex
 	activityNowFunc = time.Now
+)
+
+// activitySQLiteWriteMu serializes activity write transactions on SQLite where
+// SELECT ... FOR UPDATE is intentionally unsupported.
+var activitySQLiteWriteMu sync.Mutex
+
+// Short-TTL in-memory cache for GetActivityStatusSummary so unauthenticated
+// /api/status traffic cannot flood the database.
+var (
+	activityStatusCacheMu      sync.RWMutex
+	activityStatusCacheDB      *gorm.DB
+	activityStatusCacheValue   ActivityStatusSummary
+	activityStatusCacheExpires time.Time
+)
+
+// Bounded in-memory cache for immutable prize images to avoid repeated BLOB reads.
+type activityImageCacheEntry struct {
+	img  ActivityPrizeImage
+	size int
+}
+
+var (
+	activityImageCacheMu    sync.RWMutex
+	activityImageCacheDB    *gorm.DB
+	activityImageCacheMap   = make(map[int]*activityImageCacheEntry)
+	activityImageCacheOrder []int
+	activityImageCacheBytes int
 )
 
 func activityNow() time.Time {
@@ -311,6 +379,10 @@ func activityNow() time.Time {
 	fn := activityNowFunc
 	activityNowMu.RUnlock()
 	return fn()
+}
+
+func ActivityNowUnix() int64 {
+	return activityNow().Unix()
 }
 
 func SetActivityNowFuncForTest(fn func() time.Time) {
@@ -321,6 +393,53 @@ func SetActivityNowFuncForTest(fn func() time.Time) {
 		activityNowFunc = fn
 	}
 	activityNowMu.Unlock()
+	InvalidateActivityCaches()
+}
+
+func InvalidateActivityCaches() {
+	activityStatusCacheMu.Lock()
+	activityStatusCacheDB = nil
+	activityStatusCacheExpires = time.Time{}
+	activityStatusCacheMu.Unlock()
+
+	activityImageCacheMu.Lock()
+	activityImageCacheDB = nil
+	activityImageCacheMap = make(map[int]*activityImageCacheEntry)
+	activityImageCacheOrder = nil
+	activityImageCacheBytes = 0
+	activityImageCacheMu.Unlock()
+}
+
+func invalidateActivityStatusCache() {
+	activityStatusCacheMu.Lock()
+	activityStatusCacheDB = nil
+	activityStatusCacheExpires = time.Time{}
+	activityStatusCacheMu.Unlock()
+}
+
+func runActivityWriteTx(fn func(tx *gorm.DB) error) error {
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		activitySQLiteWriteMu.Lock()
+		defer activitySQLiteWriteMu.Unlock()
+	}
+	return DB.Transaction(fn)
+}
+
+func addInt64Saturated(a, b int64) int64 {
+	if b > 0 && a > math.MaxInt64-b {
+		return math.MaxInt64
+	}
+	if b < 0 && a < math.MinInt64-b {
+		return math.MinInt64
+	}
+	return a + b
+}
+
+func escapeActivityLikePattern(input string) string {
+	escaped := strings.ReplaceAll(input, "!", "!!")
+	escaped = strings.ReplaceAll(escaped, "%", "!%")
+	escaped = strings.ReplaceAll(escaped, "_", "!_")
+	return "%" + escaped + "%"
 }
 
 func defaultActivityConfig() *ActivityConfig {
@@ -350,18 +469,36 @@ func GetActivityConfig() (*ActivityConfig, error) {
 }
 
 func GetActivityStatusSummary() ActivityStatusSummary {
-	if DB == nil {
+	db := DB
+	if db == nil {
 		return ActivityStatusSummary{}
 	}
+	now := time.Now()
+	activityStatusCacheMu.RLock()
+	if activityStatusCacheDB == db && now.Before(activityStatusCacheExpires) {
+		cached := activityStatusCacheValue
+		activityStatusCacheMu.RUnlock()
+		return cached
+	}
+	activityStatusCacheMu.RUnlock()
+
 	var cfg ActivityConfig
-	err := DB.Select("visible", "menu_title").Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error
-	if err != nil {
-		return ActivityStatusSummary{}
+	summary := ActivityStatusSummary{}
+	if err := db.Select("visible", "menu_title").Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error; err == nil {
+		summary = ActivityStatusSummary{
+			Visible:   cfg.Visible,
+			MenuTitle: strings.TrimSpace(cfg.MenuTitle),
+		}
 	}
-	return ActivityStatusSummary{
-		Visible:   cfg.Visible,
-		MenuTitle: strings.TrimSpace(cfg.MenuTitle),
+
+	activityStatusCacheMu.Lock()
+	if DB == db {
+		activityStatusCacheDB = db
+		activityStatusCacheValue = summary
+		activityStatusCacheExpires = time.Now().Add(activityStatusCacheTTL)
 	}
+	activityStatusCacheMu.Unlock()
+	return summary
 }
 
 func SaveActivityConfig(cfg *ActivityConfig) (*ActivityConfig, error) {
@@ -369,7 +506,7 @@ func SaveActivityConfig(cfg *ActivityConfig) (*ActivityConfig, error) {
 		return nil, errors.New("activity config is required")
 	}
 	var saved ActivityConfig
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var existing ActivityConfig
 		err := lockForUpdate(tx).Where("id = ?", ActivityConfigSingletonId).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -388,12 +525,17 @@ func SaveActivityConfig(cfg *ActivityConfig) (*ActivityConfig, error) {
 		existing.StartTime = cfg.StartTime
 		existing.EndTime = cfg.EndTime
 		existing.DailyFreeDraws = cfg.DailyFreeDraws
+		existing.FreeDrawRequireEmail = cfg.FreeDrawRequireEmail
+		existing.FreeDrawMinAccountDays = cfg.FreeDrawMinAccountDays
+		existing.FreeDrawMinTopupQuota = cfg.FreeDrawMinTopupQuota
 		existing.InviteRewardDraws = cfg.InviteRewardDraws
 		existing.InviteRequireTopup = cfg.InviteRequireTopup
+		existing.InviteTopupMinQuota = cfg.InviteTopupMinQuota
 		existing.InviteMaxDraws = cfg.InviteMaxDraws
 		existing.TopupThresholdQuota = cfg.TopupThresholdQuota
 		existing.TopupRewardDraws = cfg.TopupRewardDraws
 		existing.TopupMaxDraws = cfg.TopupMaxDraws
+		existing.CountRedemptionAsTopup = cfg.CountRedemptionAsTopup
 		existing.UpdatedTime = activityNow().Unix()
 		existing.UpdatedBy = cfg.UpdatedBy
 
@@ -416,12 +558,14 @@ func SaveActivityConfig(cfg *ActivityConfig) (*ActivityConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	invalidateActivityStatusCache()
 	return &saved, nil
 }
 
-func ResetActivityRound(operatorId int) (*ActivityConfig, error) {
+func ResetActivityRound(operatorId int, restoreStock bool) (*ActivityConfig, error) {
 	var saved ActivityConfig
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	now := activityNow().Unix()
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var existing ActivityConfig
 		err := lockForUpdate(tx).Where("id = ?", ActivityConfigSingletonId).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -433,10 +577,21 @@ func ResetActivityRound(operatorId int) (*ActivityConfig, error) {
 			existing.RoundId = 1
 		}
 		existing.RoundId++
-		existing.UpdatedTime = activityNow().Unix()
+		existing.UpdatedTime = now
 		existing.UpdatedBy = operatorId
 		if err := tx.Save(&existing).Error; err != nil {
 			return err
+		}
+		if restoreStock {
+			if err := tx.Model(&ActivityPrize{}).
+				Where("type <> ? AND total_stock >= 0", ActivityPrizeTypeThanks).
+				Updates(map[string]any{
+					"remaining_stock": gorm.Expr("total_stock"),
+					"version":         gorm.Expr("version + 1"),
+					"updated_time":    now,
+				}).Error; err != nil {
+				return err
+			}
 		}
 		saved = existing
 		return nil
@@ -444,6 +599,7 @@ func ResetActivityRound(operatorId int) (*ActivityConfig, error) {
 	if err != nil {
 		return nil, err
 	}
+	invalidateActivityStatusCache()
 	return &saved, nil
 }
 
@@ -463,6 +619,10 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 		if len([]rune(p.Description)) > 512 {
 			return fmt.Errorf("%w：奖品说明不能超过 512 字", ErrActivityInvalidPrizePool)
 		}
+		color := strings.TrimSpace(p.Color)
+		if color != "" && !activityHexColorPattern.MatchString(color) {
+			return fmt.Errorf("%w：扇区颜色必须为合法的十六进制色值（如 #15B597）", ErrActivityInvalidPrizePool)
+		}
 		if p.ProbabilityBps < 0 || p.ProbabilityBps > ActivityTotalProbabilityBps {
 			return fmt.Errorf("%w：奖品爆率必须在 0%%~100%% 之间", ErrActivityInvalidPrizePool)
 		}
@@ -471,7 +631,7 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 		case ActivityPrizeTypeThanks:
 			hasThanks = true
 		case ActivityPrizeTypeManual:
-			if p.TotalStock >= 0 {
+			if !p.UnlimitedStock && p.TotalStock >= 0 {
 				hasFiniteStock = true
 				if p.RemainingStock < 0 || p.RemainingStock > p.TotalStock {
 					return fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
@@ -481,7 +641,7 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 			if p.Quota <= 0 || p.Quota >= common.MaxWalletQuota {
 				return fmt.Errorf("%w：额度奖品的奖励额度超出允许范围", ErrActivityInvalidPrizePool)
 			}
-			if p.TotalStock >= 0 {
+			if !p.UnlimitedStock && p.TotalStock >= 0 {
 				hasFiniteStock = true
 				if p.RemainingStock < 0 || p.RemainingStock > p.TotalStock {
 					return fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
@@ -518,13 +678,76 @@ func GetActivityPrizes() ([]ActivityPrize, error) {
 	return getActivityPrizesTx(DB)
 }
 
+// resolveUpdatedPrizeStock computes the updated (totalStock, remainingStock, changed)
+// for an existing prize without clobbering concurrent draw deductions.
+func resolveUpdatedPrizeStock(prev ActivityPrize, item ActivityPrize) (int, int, bool, error) {
+	if item.Type == ActivityPrizeTypeThanks || item.UnlimitedStock || item.TotalStock < 0 {
+		if prev.TotalStock >= 0 && item.ExpectedVersion != nil && *item.ExpectedVersion != prev.Version {
+			return 0, 0, false, ErrActivityPrizeConflict
+		}
+		changed := prev.TotalStock != -1 || prev.RemainingStock != -1
+		return -1, -1, changed, nil
+	}
+
+	// Previously unlimited (or thanks) -> switching to limited stock.
+	if prev.TotalStock < 0 {
+		if item.ExpectedVersion != nil && *item.ExpectedVersion != prev.Version {
+			return 0, 0, false, ErrActivityPrizeConflict
+		}
+		if item.RemainingStock < 0 || item.RemainingStock > item.TotalStock {
+			return 0, 0, false, fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
+		}
+		return item.TotalStock, item.RemainingStock, true, nil
+	}
+
+	// Existing limited-stock prize:
+	// 1. Explicit stock delta (restock/deduct applied to live remaining & total stock).
+	if item.StockDelta != nil && *item.StockDelta != 0 {
+		if item.ExpectedVersion != nil && *item.ExpectedVersion != prev.Version {
+			return 0, 0, false, ErrActivityPrizeConflict
+		}
+		delta := *item.StockDelta
+		newTotal := prev.TotalStock + delta
+		newRemaining := prev.RemainingStock + delta
+		if newTotal < 0 || newRemaining < 0 || newRemaining > newTotal {
+			return 0, 0, false, fmt.Errorf("%w：调整后的库存不能小于 0 或超出总库存", ErrActivityInvalidPrizePool)
+		}
+		return newTotal, newRemaining, true, nil
+	}
+
+	// 2. Non-stock edit: preserve live DB remaining_stock so concurrent draws are never resurrected.
+	if !item.StockEdited && item.TotalStock == prev.TotalStock {
+		return prev.TotalStock, prev.RemainingStock, false, nil
+	}
+
+	// 3. Explicit stock edit: require matching optimistic lock version when supplied.
+	if item.ExpectedVersion != nil && *item.ExpectedVersion != prev.Version {
+		return 0, 0, false, ErrActivityPrizeConflict
+	}
+
+	if item.StockEdited {
+		if item.TotalStock < 0 || item.RemainingStock < 0 || item.RemainingStock > item.TotalStock {
+			return 0, 0, false, fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
+		}
+		return item.TotalStock, item.RemainingStock, true, nil
+	}
+
+	// 4. Total stock changed without explicit remaining override: apply total delta to live remaining stock.
+	totalDiff := item.TotalStock - prev.TotalStock
+	newRemaining := prev.RemainingStock + totalDiff
+	if newRemaining < 0 || newRemaining > item.TotalStock {
+		return 0, 0, false, fmt.Errorf("%w：总库存缩减后剩余库存不足，请刷新后重新调整", ErrActivityInvalidPrizePool)
+	}
+	return item.TotalStock, newRemaining, true, nil
+}
+
 func ReplaceActivityPrizes(prizes []ActivityPrize) ([]ActivityPrize, error) {
 	if err := ValidateActivityPrizePool(prizes); err != nil {
 		return nil, err
 	}
 	now := activityNow().Unix()
 	var result []ActivityPrize
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		imageIds := make(map[int]struct{})
 		for _, p := range prizes {
 			if p.ImageId > 0 {
@@ -551,38 +774,39 @@ func ReplaceActivityPrizes(prizes []ActivityPrize) ([]ActivityPrize, error) {
 		}
 		existingMap := make(map[int]ActivityPrize, len(existing))
 		for _, item := range existing {
+			item.hydrateDerived()
 			existingMap[item.Id] = item
 		}
 
 		keepIds := make([]int, 0, len(prizes))
 		for idx, item := range prizes {
-			totalStock := item.TotalStock
-			remainingStock := item.RemainingStock
 			quota := item.Quota
-			if item.Type == ActivityPrizeTypeThanks {
-				totalStock = -1
-				remainingStock = -1
-				quota = 0
-			} else if item.UnlimitedStock || totalStock < 0 {
-				totalStock = -1
-				remainingStock = -1
-			}
 			if item.Type != ActivityPrizeTypeQuota {
 				quota = 0
 			}
 
 			if item.Id > 0 {
 				if prev, ok := existingMap[item.Id]; ok {
+					newTotal, newRemaining, stockChanged, err := resolveUpdatedPrizeStock(prev, item)
+					if err != nil {
+						return err
+					}
+					if prev.Type != item.Type && item.ExpectedVersion != nil && *item.ExpectedVersion != prev.Version {
+						return ErrActivityPrizeConflict
+					}
 					prev.Name = strings.TrimSpace(item.Name)
 					prev.Description = strings.TrimSpace(item.Description)
 					prev.Type = item.Type
 					prev.Quota = quota
 					prev.ProbabilityBps = item.ProbabilityBps
-					prev.TotalStock = totalStock
-					prev.RemainingStock = remainingStock
+					prev.TotalStock = newTotal
+					prev.RemainingStock = newRemaining
 					prev.ImageId = item.ImageId
 					prev.Color = strings.TrimSpace(item.Color)
 					prev.SortOrder = idx
+					if stockChanged || prev.Version <= 0 {
+						prev.Version++
+					}
 					prev.UpdatedTime = now
 					if err := tx.Save(&prev).Error; err != nil {
 						return err
@@ -592,6 +816,12 @@ func ReplaceActivityPrizes(prizes []ActivityPrize) ([]ActivityPrize, error) {
 				}
 			}
 
+			totalStock := item.TotalStock
+			remainingStock := item.RemainingStock
+			if item.Type == ActivityPrizeTypeThanks || item.UnlimitedStock || totalStock < 0 {
+				totalStock = -1
+				remainingStock = -1
+			}
 			created := ActivityPrize{
 				Name:           strings.TrimSpace(item.Name),
 				Description:    strings.TrimSpace(item.Description),
@@ -603,6 +833,7 @@ func ReplaceActivityPrizes(prizes []ActivityPrize) ([]ActivityPrize, error) {
 				ImageId:        item.ImageId,
 				Color:          strings.TrimSpace(item.Color),
 				SortOrder:      idx,
+				Version:        1,
 				CreatedTime:    now,
 				UpdatedTime:    now,
 			}
@@ -636,6 +867,18 @@ func CreateActivityPrizeImage(img *ActivityPrizeImage) (*ActivityPrizeImage, err
 	if img == nil || len(img.Data) == 0 {
 		return nil, errors.New("image data is empty")
 	}
+	if img.Sha256 != "" {
+		var existing ActivityPrizeImage
+		err := DB.Select("id", "mime_type", "size", "width", "height", "sha256", "created_by", "created_time").
+			Where("sha256 = ? AND mime_type = ?", img.Sha256, img.MimeType).
+			First(&existing).Error
+		if err == nil {
+			return &existing, nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, err
+		}
+	}
 	img.CreatedTime = activityNow().Unix()
 	if err := DB.Create(img).Error; err != nil {
 		return nil, err
@@ -643,18 +886,103 @@ func CreateActivityPrizeImage(img *ActivityPrizeImage) (*ActivityPrizeImage, err
 	return img, nil
 }
 
+func getCachedActivityPrizeImage(db *gorm.DB, id int) (*ActivityPrizeImage, bool) {
+	activityImageCacheMu.RLock()
+	defer activityImageCacheMu.RUnlock()
+	if activityImageCacheDB != db {
+		return nil, false
+	}
+	entry, ok := activityImageCacheMap[id]
+	if !ok {
+		return nil, false
+	}
+	cp := entry.img
+	return &cp, true
+}
+
+func putCachedActivityPrizeImage(db *gorm.DB, img *ActivityPrizeImage) {
+	if img == nil || len(img.Data) == 0 || len(img.Data) > activityImageCacheMaxBytes {
+		return
+	}
+	activityImageCacheMu.Lock()
+	defer activityImageCacheMu.Unlock()
+	if activityImageCacheDB != db {
+		activityImageCacheDB = db
+		activityImageCacheMap = make(map[int]*activityImageCacheEntry)
+		activityImageCacheOrder = nil
+		activityImageCacheBytes = 0
+	}
+	if _, exists := activityImageCacheMap[img.Id]; exists {
+		return
+	}
+	size := len(img.Data)
+	for len(activityImageCacheOrder) >= activityImageCacheMaxEntries ||
+		(activityImageCacheBytes+size > activityImageCacheMaxBytes && len(activityImageCacheOrder) > 0) {
+		evictId := activityImageCacheOrder[0]
+		activityImageCacheOrder = activityImageCacheOrder[1:]
+		if old, ok := activityImageCacheMap[evictId]; ok {
+			activityImageCacheBytes -= old.size
+			delete(activityImageCacheMap, evictId)
+		}
+	}
+	cp := *img
+	activityImageCacheMap[img.Id] = &activityImageCacheEntry{img: cp, size: size}
+	activityImageCacheOrder = append(activityImageCacheOrder, img.Id)
+	activityImageCacheBytes += size
+}
+
+// CanUserAccessActivityPrizeImage enforces reference-scoped image access:
+// Admins/Roots can view any image; regular users can view an image only if the
+// activity is visible and the image is referenced by the active prize pool, or
+// if it belongs to one of the user's own draw records.
+func CanUserAccessActivityPrizeImage(userId int, role int, imageId int) (bool, error) {
+	if imageId <= 0 {
+		return false, nil
+	}
+	if role >= common.RoleAdminUser {
+		return true, nil
+	}
+	if userId <= 0 {
+		return false, nil
+	}
+
+	status := GetActivityStatusSummary()
+	if status.Visible {
+		var prizeCount int64
+		if err := DB.Model(&ActivityPrize{}).Where("image_id = ?", imageId).Count(&prizeCount).Error; err != nil {
+			return false, err
+		}
+		if prizeCount > 0 {
+			return true, nil
+		}
+	}
+
+	var recordCount int64
+	if err := DB.Model(&ActivityDrawRecord{}).
+		Where("user_id = ? AND prize_image_id = ?", userId, imageId).
+		Count(&recordCount).Error; err != nil {
+		return false, err
+	}
+	return recordCount > 0, nil
+}
+
 func GetActivityPrizeImage(id int) (*ActivityPrizeImage, error) {
-	if id <= 0 {
+	if id <= 0 || DB == nil {
 		return nil, ErrActivityImageNotFound
 	}
+	db := DB
+	if cached, ok := getCachedActivityPrizeImage(db, id); ok {
+		return cached, nil
+	}
 	var img ActivityPrizeImage
-	err := DB.Where("id = ?", id).First(&img).Error
+	err := db.Where("id = ?", id).First(&img).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, ErrActivityImageNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
+	putCachedActivityPrizeImage(db, &img)
 	return &img, nil
 }
 
@@ -662,6 +990,7 @@ func ensureActivityUserRoundStateTx(tx *gorm.DB, roundId int, userId int, now in
 	row := ActivityUserRoundState{
 		RoundId:     roundId,
 		UserId:      userId,
+		Version:     1,
 		UpdatedTime: now,
 	}
 	if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
@@ -670,6 +999,9 @@ func ensureActivityUserRoundStateTx(tx *gorm.DB, roundId int, userId int, now in
 	var state ActivityUserRoundState
 	if err := lockForUpdate(tx).Where("round_id = ? AND user_id = ?", roundId, userId).First(&state).Error; err != nil {
 		return nil, err
+	}
+	if state.Version <= 0 {
+		state.Version = 1
 	}
 	return &state, nil
 }
@@ -685,13 +1017,67 @@ func ensureActivityDailyUsageTx(tx *gorm.DB, roundId int, userId int, drawDate s
 		return nil, err
 	}
 	var usage ActivityDailyUsage
-	if err := lockForUpdate(tx).Where("round_id = ? AND user_id = ? AND draw_date = ?", roundId, userId, drawDate).First(&usage).Error; err != nil {
+	if err := lockForUpdate(tx).Where("user_id = ? AND draw_date = ?", userId, drawDate).First(&usage).Error; err != nil {
 		return nil, err
 	}
 	return &usage, nil
 }
 
-func buildActivityUserDrawSummary(cfg *ActivityConfig, state *ActivityUserRoundState, freeUsed int) ActivityUserDrawSummary {
+func sumHistoricalQualifyingTopupTx(tx *gorm.DB, userId int, includeRedemption bool) (int64, error) {
+	var topupTotal int64
+	if err := tx.Model(&TopUp{}).
+		Where("user_id = ? AND status = ?", userId, common.TopUpStatusSuccess).
+		Select("COALESCE(SUM(credited_quota), 0)").
+		Scan(&topupTotal).Error; err != nil {
+		return 0, err
+	}
+	if !includeRedemption {
+		return topupTotal, nil
+	}
+	var redeemTotal int64
+	if err := tx.Model(&Redemption{}).
+		Where("used_user_id = ? AND status = ?", userId, common.RedemptionCodeStatusUsed).
+		Select("COALESCE(SUM(quota), 0)").
+		Scan(&redeemTotal).Error; err != nil {
+		return 0, err
+	}
+	return addInt64Saturated(topupTotal, redeemTotal), nil
+}
+
+func evaluateFreeDrawEligibilityTx(tx *gorm.DB, user *User, cfg *ActivityConfig, now int64) (activityFreeDrawEligibility, error) {
+	res := activityFreeDrawEligibility{Eligible: true}
+	if cfg == nil || cfg.DailyFreeDraws <= 0 {
+		return res, nil
+	}
+	if user == nil || user.Status != common.UserStatusEnabled {
+		res.Eligible = false
+		return res, nil
+	}
+	if cfg.FreeDrawRequireEmail && strings.TrimSpace(user.Email) == "" {
+		res.Eligible = false
+		res.Reasons = append(res.Reasons, ActivityFreeIneligibleEmailRequired)
+	}
+	if cfg.FreeDrawMinAccountDays > 0 && user.CreatedAt > 0 {
+		minAge := int64(cfg.FreeDrawMinAccountDays) * 86400
+		if now-user.CreatedAt < minAge {
+			res.Eligible = false
+			res.Reasons = append(res.Reasons, ActivityFreeIneligibleAccountAge)
+		}
+	}
+	if cfg.FreeDrawMinTopupQuota > 0 {
+		total, err := sumHistoricalQualifyingTopupTx(tx, user.Id, cfg.CountRedemptionAsTopup)
+		if err != nil {
+			return res, err
+		}
+		if total < int64(cfg.FreeDrawMinTopupQuota) {
+			res.Eligible = false
+			res.Reasons = append(res.Reasons, ActivityFreeIneligibleTopupRequired)
+		}
+	}
+	return res, nil
+}
+
+func buildActivityUserDrawSummary(cfg *ActivityConfig, state *ActivityUserRoundState, freeUsed int, eligibility activityFreeDrawEligibility) ActivityUserDrawSummary {
 	dailyTotal := cfg.DailyFreeDraws
 	if dailyTotal < 0 {
 		dailyTotal = 0
@@ -700,12 +1086,13 @@ func buildActivityUserDrawSummary(cfg *ActivityConfig, state *ActivityUserRoundS
 		freeUsed = 0
 	}
 	dailyRemaining := dailyTotal - freeUsed
-	if dailyRemaining < 0 {
+	if dailyRemaining < 0 || !eligibility.Eligible {
 		dailyRemaining = 0
 	}
 	bonus := 0
 	inviteAwarded := 0
 	topupCumulative := int64(0)
+	topupPending := int64(0)
 	topupAwarded := 0
 	totalUsed := 0
 	if state != nil {
@@ -714,6 +1101,9 @@ func buildActivityUserDrawSummary(cfg *ActivityConfig, state *ActivityUserRoundS
 		}
 		inviteAwarded = state.InviteDrawsAwarded
 		topupCumulative = state.TopupCumulativeQuota
+		if state.TopupPendingQuota > 0 {
+			topupPending = state.TopupPendingQuota
+		}
 		topupAwarded = state.TopupDrawsAwarded
 		totalUsed = state.TotalDrawsUsed
 	}
@@ -722,23 +1112,27 @@ func buildActivityUserDrawSummary(cfg *ActivityConfig, state *ActivityUserRoundS
 	if cfg.TopupThresholdQuota > 0 && cfg.TopupRewardDraws > 0 {
 		if cfg.TopupMaxDraws == 0 || topupAwarded < cfg.TopupMaxDraws {
 			threshold := int64(cfg.TopupThresholdQuota)
-			rem := topupCumulative % threshold
-			nextTopupRemaining = threshold - rem
+			if topupPending < threshold {
+				nextTopupRemaining = threshold - topupPending
+			}
 		}
 	}
 
 	return ActivityUserDrawSummary{
-		RoundId:                 cfg.RoundId,
-		DailyFreeTotal:          dailyTotal,
-		DailyFreeUsed:           freeUsed,
-		DailyFreeRemaining:      dailyRemaining,
-		BonusDraws:              bonus,
-		TotalAvailableDraws:     dailyRemaining + bonus,
-		InviteDrawsAwarded:      inviteAwarded,
-		TopupCumulativeQuota:    topupCumulative,
-		TopupDrawsAwarded:       topupAwarded,
-		NextTopupRemainingQuota: nextTopupRemaining,
-		TotalDrawsUsed:          totalUsed,
+		RoundId:                    cfg.RoundId,
+		DailyFreeTotal:             dailyTotal,
+		DailyFreeUsed:              freeUsed,
+		DailyFreeRemaining:         dailyRemaining,
+		DailyFreeEligible:          eligibility.Eligible,
+		DailyFreeIneligibleReasons: eligibility.Reasons,
+		BonusDraws:                 bonus,
+		TotalAvailableDraws:        dailyRemaining + bonus,
+		InviteDrawsAwarded:         inviteAwarded,
+		TopupCumulativeQuota:       topupCumulative,
+		TopupPendingQuota:          topupPending,
+		TopupDrawsAwarded:          topupAwarded,
+		NextTopupRemainingQuota:    nextTopupRemaining,
+		TotalDrawsUsed:             totalUsed,
 	}
 }
 
@@ -750,10 +1144,23 @@ func GetActivityUserDrawSummary(userId int, cfg *ActivityConfig) (ActivityUserDr
 			return ActivityUserDrawSummary{}, err
 		}
 	}
-	today := activityNow().Format("2006-01-02")
+	nowTime := activityNow()
+	today := nowTime.Format("2006-01-02")
+
+	var user User
+	if err := DB.Select("id", "status", "email", "created_at").Where("id = ?", userId).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ActivityUserDrawSummary{}, ErrActivityUserNotFound
+		}
+		return ActivityUserDrawSummary{}, err
+	}
+	eligibility, err := evaluateFreeDrawEligibilityTx(DB, &user, cfg, nowTime.Unix())
+	if err != nil {
+		return ActivityUserDrawSummary{}, err
+	}
 
 	var state ActivityUserRoundState
-	err := DB.Where("round_id = ? AND user_id = ?", cfg.RoundId, userId).First(&state).Error
+	err = DB.Where("round_id = ? AND user_id = ?", cfg.RoundId, userId).First(&state).Error
 	var statePtr *ActivityUserRoundState
 	if err == nil {
 		statePtr = &state
@@ -763,14 +1170,14 @@ func GetActivityUserDrawSummary(userId int, cfg *ActivityConfig) (ActivityUserDr
 
 	var usage ActivityDailyUsage
 	freeUsed := 0
-	err = DB.Where("round_id = ? AND user_id = ? AND draw_date = ?", cfg.RoundId, userId, today).First(&usage).Error
+	err = DB.Where("user_id = ? AND draw_date = ?", userId, today).First(&usage).Error
 	if err == nil {
 		freeUsed = usage.FreeUsed
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return ActivityUserDrawSummary{}, err
 	}
 
-	return buildActivityUserDrawSummary(cfg, statePtr, freeUsed), nil
+	return buildActivityUserDrawSummary(cfg, statePtr, freeUsed, eligibility), nil
 }
 
 func generateActivityRedeemCode() (string, error) {
@@ -795,7 +1202,7 @@ func rollActivityBps() (int, error) {
 }
 
 // ExecuteActivityDraw performs one atomic lottery spin for userId.
-// Priority: daily free draws first, then round bonus draws.
+// Priority: eligible daily free draws first, then round bonus draws.
 // Stock deduction and quota crediting happen atomically inside the transaction.
 func ExecuteActivityDraw(userId int) (*ActivityDrawResult, error) {
 	return executeActivityDrawWithRoll(userId, rollActivityBps)
@@ -814,7 +1221,18 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 		creditedQuota int
 	)
 
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
+		var user User
+		if err := tx.Select("id", "status", "email", "created_at").Where("id = ?", userId).First(&user).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrActivityUserNotFound
+			}
+			return err
+		}
+		if user.Status != common.UserStatusEnabled {
+			return ErrActivityUserDisabled
+		}
+
 		var cfg ActivityConfig
 		err := tx.Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -844,6 +1262,11 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 			return err
 		}
 
+		eligibility, err := evaluateFreeDrawEligibilityTx(tx, &user, &cfg, now)
+		if err != nil {
+			return err
+		}
+
 		// Ensure user round state and consume 1 draw chance atomically.
 		state, err := ensureActivityUserRoundStateTx(tx, cfg.RoundId, userId, now)
 		if err != nil {
@@ -852,7 +1275,7 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 
 		chanceSource := ""
 		freeUsedAfter := 0
-		if cfg.DailyFreeDraws > 0 {
+		if cfg.DailyFreeDraws > 0 && eligibility.Eligible {
 			usage, err := ensureActivityDailyUsageTx(tx, cfg.RoundId, userId, today, now)
 			if err != nil {
 				return err
@@ -874,11 +1297,17 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 					Where("id = ?", state.Id).
 					Updates(map[string]any{
 						"total_draws_used": gorm.Expr("total_draws_used + 1"),
+						"version":          gorm.Expr("version + 1"),
 						"updated_time":     now,
 					}).Error; err != nil {
 					return err
 				}
 				state.TotalDrawsUsed++
+			}
+		} else if cfg.DailyFreeDraws > 0 {
+			var usage ActivityDailyUsage
+			if err := tx.Where("user_id = ? AND draw_date = ?", userId, today).First(&usage).Error; err == nil {
+				freeUsedAfter = usage.FreeUsed
 			}
 		}
 
@@ -888,6 +1317,7 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 				Updates(map[string]any{
 					"bonus_draws":      gorm.Expr("bonus_draws - 1"),
 					"total_draws_used": gorm.Expr("total_draws_used + 1"),
+					"version":          gorm.Expr("version + 1"),
 					"updated_time":     now,
 				})
 			if res.Error != nil {
@@ -925,13 +1355,27 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 			rolledPrize = &prizes[len(prizes)-1]
 		}
 
-		selected := *rolledPrize
+		// Lock and re-verify the rolled prize row to avoid dirty writes during concurrent pool edits.
+		var livePrize ActivityPrize
+		if err := lockForUpdate(tx).Where("id = ?", rolledPrize.Id).First(&livePrize).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrActivityPrizeConflict
+			}
+			return err
+		}
+		livePrize.hydrateDerived()
+		if livePrize.Type != rolledPrize.Type || livePrize.Quota != rolledPrize.Quota {
+			return ErrActivityPrizeConflict
+		}
+
+		selected := livePrize
 		originalPrizeId := 0
 		if selected.Type != ActivityPrizeTypeThanks && selected.TotalStock >= 0 {
 			res := tx.Model(&ActivityPrize{}).
-				Where("id = ? AND remaining_stock > 0", selected.Id).
+				Where("id = ? AND type = ? AND total_stock >= 0 AND remaining_stock > 0", selected.Id, selected.Type).
 				Updates(map[string]any{
 					"remaining_stock": gorm.Expr("remaining_stock - 1"),
+					"version":         gorm.Expr("version + 1"),
 					"updated_time":    now,
 				})
 			if res.Error != nil {
@@ -939,20 +1383,21 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 			}
 			if res.RowsAffected == 1 {
 				selected.RemainingStock--
+				selected.Version++
 			} else {
-				// Out of stock: degrade to the first "thanks" prize in the pool.
-				var fallback *ActivityPrize
-				for i := range prizes {
-					if prizes[i].Type == ActivityPrizeTypeThanks {
-						fallback = &prizes[i]
-						break
+				// Out of stock: degrade to the first live "thanks" prize in the pool.
+				var fallback ActivityPrize
+				if err := lockForUpdate(tx).
+					Where("type = ?", ActivityPrizeTypeThanks).
+					Order("sort_order ASC, id ASC").
+					First(&fallback).Error; err != nil {
+					if errors.Is(err, gorm.ErrRecordNotFound) {
+						return ErrActivityInvalidPrizePool
 					}
-				}
-				if fallback == nil {
-					return ErrActivityInvalidPrizePool
+					return err
 				}
 				originalPrizeId = selected.Id
-				selected = *fallback
+				selected = fallback
 				degraded = true
 			}
 		}
@@ -1029,7 +1474,7 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 		}
 
 		createdRecord = record
-		drawSummary = buildActivityUserDrawSummary(&cfg, state, freeUsedAfter)
+		drawSummary = buildActivityUserDrawSummary(&cfg, state, freeUsedAfter, eligibility)
 		return nil
 	})
 	if err != nil {
@@ -1049,6 +1494,57 @@ func executeActivityDrawWithRoll(userId int, rollFn func() (int, error)) (*Activ
 	}, nil
 }
 
+// insertActivityInviteGrantIdempotent inserts an ActivityInviteGrant without
+// relying on OnConflict RowsAffected (which varies under MySQL clientFoundRows).
+func insertActivityInviteGrantIdempotent(tx *gorm.DB, grant *ActivityInviteGrant) (bool, error) {
+	var existing ActivityInviteGrant
+	err := tx.Select("id").Where("round_id = ? AND invitee_id = ?", grant.RoundId, grant.InviteeId).First(&existing).Error
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, err
+	}
+	createErr := tx.Transaction(func(subTx *gorm.DB) error {
+		return subTx.Create(grant).Error
+	})
+	if createErr == nil {
+		return true, nil
+	}
+	// Verify whether a concurrent transaction won the unique index race.
+	if checkErr := tx.Select("id").Where("round_id = ? AND invitee_id = ?", grant.RoundId, grant.InviteeId).First(&existing).Error; checkErr == nil {
+		return false, nil
+	}
+	return false, createErr
+}
+
+// insertActivityTopupGrantIdempotent inserts an ActivityTopupGrant without
+// relying on OnConflict RowsAffected (which varies under MySQL clientFoundRows).
+func insertActivityTopupGrantIdempotent(tx *gorm.DB, grant *ActivityTopupGrant) (bool, error) {
+	var existing ActivityTopupGrant
+	err := tx.Select("id").
+		Where("round_id = ? AND source_type = ? AND source_ref = ?", grant.RoundId, grant.SourceType, grant.SourceRef).
+		First(&existing).Error
+	if err == nil {
+		return false, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, err
+	}
+	createErr := tx.Transaction(func(subTx *gorm.DB) error {
+		return subTx.Create(grant).Error
+	})
+	if createErr == nil {
+		return true, nil
+	}
+	if checkErr := tx.Select("id").
+		Where("round_id = ? AND source_type = ? AND source_ref = ?", grant.RoundId, grant.SourceType, grant.SourceRef).
+		First(&existing).Error; checkErr == nil {
+		return false, nil
+	}
+	return false, createErr
+}
+
 // HandleActivityInviteRegistration records or awards invite draw chances when a new user registers.
 // Failures are logged and never block registration.
 func HandleActivityInviteRegistration(inviterId int, inviteeId int) {
@@ -1056,7 +1552,7 @@ func HandleActivityInviteRegistration(inviterId int, inviteeId int) {
 		return
 	}
 	now := activityNow().Unix()
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var cfg ActivityConfig
 		err := tx.Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1072,18 +1568,36 @@ func HandleActivityInviteRegistration(inviterId int, inviteeId int) {
 			cfg.RoundId = 1
 		}
 
+		// Verify invitee relationship & active inviter status.
+		var invitee User
+		if err := tx.Select("id", "inviter_id").Where("id = ?", inviteeId).First(&invitee).Error; err != nil {
+			return nil
+		}
+		if invitee.InviterId != inviterId {
+			return nil
+		}
+		var inviter User
+		if err := tx.Select("id", "status").Where("id = ?", inviterId).First(&inviter).Error; err != nil {
+			return nil
+		}
+		if inviter.Status != common.UserStatusEnabled {
+			return nil
+		}
+
 		if cfg.InviteRequireTopup {
 			pending := ActivityInviteGrant{
-				RoundId:      cfg.RoundId,
-				InviterId:    inviterId,
-				InviteeId:    inviteeId,
-				Status:       ActivityInviteStatusPending,
-				DrawsAwarded: 0,
-				TriggerType:  "topup",
-				CreatedTime:  now,
-				UpdatedTime:  now,
+				RoundId:         cfg.RoundId,
+				InviterId:       inviterId,
+				InviteeId:       inviteeId,
+				Status:          ActivityInviteStatusPending,
+				QualifyingQuota: 0,
+				DrawsAwarded:    0,
+				TriggerType:     "topup",
+				CreatedTime:     now,
+				UpdatedTime:     now,
 			}
-			return tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&pending).Error
+			_, err := insertActivityInviteGrantIdempotent(tx, &pending)
+			return err
 		}
 
 		state, err := ensureActivityUserRoundStateTx(tx, cfg.RoundId, inviterId, now)
@@ -1110,12 +1624,9 @@ func HandleActivityInviteRegistration(inviterId int, inviteeId int) {
 			CreatedTime:  now,
 			UpdatedTime:  now,
 		}
-		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&grant)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 || award <= 0 {
-			return nil
+		inserted, err := insertActivityInviteGrantIdempotent(tx, &grant)
+		if err != nil || !inserted || award <= 0 {
+			return err
 		}
 
 		if err := tx.Model(&ActivityUserRoundState{}).
@@ -1123,6 +1634,7 @@ func HandleActivityInviteRegistration(inviterId int, inviteeId int) {
 			Updates(map[string]any{
 				"bonus_draws":          gorm.Expr("bonus_draws + ?", award),
 				"invite_draws_awarded": gorm.Expr("invite_draws_awarded + ?", award),
+				"version":              gorm.Expr("version + 1"),
 				"updated_time":         now,
 			}).Error; err != nil {
 			return err
@@ -1142,15 +1654,18 @@ func HandleActivityInviteRegistration(inviterId int, inviteeId int) {
 }
 
 // HandleActivityRecharge processes cumulative recharge draw rewards for userId
-// (for both online top-ups and redemption code recharges) and completes any
-// pending invite-requires-topup grant for userId's inviter.
+// and completes any pending invite-requires-topup grant for userId's inviter.
 // Failures are logged and never roll back the completed recharge.
 func HandleActivityRecharge(userId int, quota int64, sourceType string, sourceRef string) {
-	if DB == nil || userId <= 0 || quota <= 0 || strings.TrimSpace(sourceRef) == "" {
+	sourceRef = strings.TrimSpace(sourceRef)
+	if DB == nil || userId <= 0 || quota <= 0 || sourceRef == "" {
 		return
 	}
+	if len(sourceRef) > 255 {
+		sourceRef = sourceRef[:255]
+	}
 	now := activityNow().Unix()
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var cfg ActivityConfig
 		err := tx.Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1162,46 +1677,105 @@ func HandleActivityRecharge(userId int, quota int64, sourceType string, sourceRe
 		if cfg.PhaseAt(now) != ActivityPhaseActive {
 			return nil
 		}
+		if sourceType == ActivityRechargeSourceRedemption && !cfg.CountRedemptionAsTopup {
+			return nil
+		}
 		if cfg.RoundId <= 0 {
 			cfg.RoundId = 1
 		}
 
-		// 1. Complete pending invite-requires-topup grant if invitee registered during this round.
+		topupRewardEnabled := cfg.TopupThresholdQuota > 0 && cfg.TopupRewardDraws > 0
+		var pendingInvite ActivityInviteGrant
+		hasPendingInvite := false
 		if cfg.InviteRewardDraws > 0 {
-			var pending ActivityInviteGrant
 			err := lockForUpdate(tx).
 				Where("round_id = ? AND invitee_id = ? AND status = ?", cfg.RoundId, userId, ActivityInviteStatusPending).
-				First(&pending).Error
+				First(&pendingInvite).Error
 			if err == nil {
-				state, err := ensureActivityUserRoundStateTx(tx, cfg.RoundId, pending.InviterId, now)
-				if err != nil {
+				hasPendingInvite = true
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		if !topupRewardEnabled && !hasPendingInvite {
+			return nil
+		}
+
+		// Record the idempotency gate FIRST so duplicate callbacks never double-count
+		// either invite qualifying recharge or cumulative recharge progress.
+		topupGrant := ActivityTopupGrant{
+			RoundId:      cfg.RoundId,
+			UserId:       userId,
+			SourceType:   sourceType,
+			SourceRef:    sourceRef,
+			Quota:        quota,
+			DrawsAwarded: 0,
+			CreatedTime:  now,
+		}
+		inserted, err := insertActivityTopupGrantIdempotent(tx, &topupGrant)
+		if err != nil {
+			return err
+		}
+		if !inserted {
+			return nil
+		}
+
+		// 1. Advance or complete pending invite-requires-topup grant if invitee registered during this round.
+		if hasPendingInvite {
+			pending := pendingInvite
+			newQualifying := addInt64Saturated(pending.QualifyingQuota, quota)
+			minQuota := int64(cfg.InviteTopupMinQuota)
+			thresholdMet := (minQuota <= 0 && newQualifying > 0) || (minQuota > 0 && newQualifying >= minQuota)
+			if !thresholdMet {
+				if err := tx.Model(&ActivityInviteGrant{}).
+					Where("id = ? AND status = ?", pending.Id, ActivityInviteStatusPending).
+					Updates(map[string]any{
+						"qualifying_quota": newQualifying,
+						"updated_time":     now,
+					}).Error; err != nil {
 					return err
 				}
-				award := cfg.InviteRewardDraws
-				if cfg.InviteMaxDraws > 0 {
-					remainingCap := cfg.InviteMaxDraws - state.InviteDrawsAwarded
-					if remainingCap <= 0 {
-						award = 0
-					} else if award > remainingCap {
-						award = remainingCap
+			} else {
+				var inviter User
+				inviterEnabled := tx.Select("id", "status").Where("id = ?", pending.InviterId).First(&inviter).Error == nil &&
+					inviter.Status == common.UserStatusEnabled
+
+				award := 0
+				var inviterState *ActivityUserRoundState
+				if inviterEnabled {
+					inviterState, err = ensureActivityUserRoundStateTx(tx, cfg.RoundId, pending.InviterId, now)
+					if err != nil {
+						return err
+					}
+					award = cfg.InviteRewardDraws
+					if cfg.InviteMaxDraws > 0 {
+						remainingCap := cfg.InviteMaxDraws - inviterState.InviteDrawsAwarded
+						if remainingCap <= 0 {
+							award = 0
+						} else if award > remainingCap {
+							award = remainingCap
+						}
 					}
 				}
+
 				flipRes := tx.Model(&ActivityInviteGrant{}).
 					Where("id = ? AND status = ?", pending.Id, ActivityInviteStatusPending).
 					Updates(map[string]any{
-						"status":        ActivityInviteStatusGranted,
-						"draws_awarded": award,
-						"updated_time":  now,
+						"status":           ActivityInviteStatusGranted,
+						"qualifying_quota": newQualifying,
+						"draws_awarded":    award,
+						"updated_time":     now,
 					})
 				if flipRes.Error != nil {
 					return flipRes.Error
 				}
-				if flipRes.RowsAffected == 1 && award > 0 {
+				if flipRes.RowsAffected == 1 && award > 0 && inviterState != nil {
 					if err := tx.Model(&ActivityUserRoundState{}).
-						Where("id = ?", state.Id).
+						Where("id = ?", inviterState.Id).
 						Updates(map[string]any{
 							"bonus_draws":          gorm.Expr("bonus_draws + ?", award),
 							"invite_draws_awarded": gorm.Expr("invite_draws_awarded + ?", award),
+							"version":              gorm.Expr("version + 1"),
 							"updated_time":         now,
 						}).Error; err != nil {
 						return err
@@ -1217,31 +1791,11 @@ func HandleActivityRecharge(userId int, quota int64, sourceType string, sourceRe
 						return err
 					}
 				}
-			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-				return err
 			}
 		}
 
-		// 2. Process cumulative top-up reward for userId.
-		if cfg.TopupThresholdQuota <= 0 || cfg.TopupRewardDraws <= 0 {
-			return nil
-		}
-
-		topupGrant := ActivityTopupGrant{
-			RoundId:      cfg.RoundId,
-			UserId:       userId,
-			SourceType:   sourceType,
-			SourceRef:    sourceRef,
-			Quota:        quota,
-			DrawsAwarded: 0,
-			CreatedTime:  now,
-		}
-		res := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&topupGrant)
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			// Idempotent retry: this sourceRef was already counted.
+		// 2. Process incremental pending-quota recharge reward for userId.
+		if !topupRewardEnabled {
 			return nil
 		}
 
@@ -1249,32 +1803,46 @@ func HandleActivityRecharge(userId int, quota int64, sourceType string, sourceRe
 		if err != nil {
 			return err
 		}
-		newCumulative := state.TopupCumulativeQuota + quota
-		steps := newCumulative / int64(cfg.TopupThresholdQuota)
-		maxCap := int64(ActivityMaxCapDraws)
-		if cfg.TopupMaxDraws > 0 && int64(cfg.TopupMaxDraws) < maxCap {
-			maxCap = int64(cfg.TopupMaxDraws)
+		newCumulative := addInt64Saturated(state.TopupCumulativeQuota, quota)
+		newPending := addInt64Saturated(state.TopupPendingQuota, quota)
+
+		maxCap := ActivityMaxCapDraws
+		if cfg.TopupMaxDraws > 0 && cfg.TopupMaxDraws < maxCap {
+			maxCap = cfg.TopupMaxDraws
 		}
-		var targetAwarded int
-		if steps > maxCap/int64(cfg.TopupRewardDraws) {
-			targetAwarded = int(maxCap)
-		} else {
-			targetAwarded = int(steps * int64(cfg.TopupRewardDraws))
-			if int64(targetAwarded) > maxCap {
-				targetAwarded = int(maxCap)
+		remainingCap := maxCap - state.TopupDrawsAwarded
+		if remainingCap < 0 {
+			remainingCap = 0
+		}
+
+		deltaDraws := 0
+		threshold := int64(cfg.TopupThresholdQuota)
+		if remainingCap > 0 && newPending >= threshold {
+			steps := newPending / threshold
+			maxStepsForCap := int64((remainingCap + cfg.TopupRewardDraws - 1) / cfg.TopupRewardDraws)
+			consumedSteps := steps
+			if consumedSteps > maxStepsForCap {
+				consumedSteps = maxStepsForCap
 			}
-		}
-		deltaDraws := targetAwarded - state.TopupDrawsAwarded
-		if deltaDraws < 0 {
-			deltaDraws = 0
+			award64 := consumedSteps * int64(cfg.TopupRewardDraws)
+			if award64 > int64(remainingCap) {
+				award64 = int64(remainingCap)
+			}
+			deltaDraws = int(award64)
+			newPending -= consumedSteps * threshold
+			if newPending < 0 {
+				newPending = 0
+			}
 		}
 
 		if err := tx.Model(&ActivityUserRoundState{}).
 			Where("id = ?", state.Id).
 			Updates(map[string]any{
 				"topup_cumulative_quota": newCumulative,
+				"topup_pending_quota":    newPending,
 				"topup_draws_awarded":    state.TopupDrawsAwarded + deltaDraws,
 				"bonus_draws":            gorm.Expr("bonus_draws + ?", deltaDraws),
+				"version":                gorm.Expr("version + 1"),
 				"updated_time":           now,
 			}).Error; err != nil {
 			return err
@@ -1313,7 +1881,7 @@ func AdjustActivityUserBonusDraws(targetUserId int, delta int, remark string, op
 		return nil, ErrActivityUserNotFound
 	}
 	if delta == 0 || delta > ActivityMaxAdjustDelta || delta < -ActivityMaxAdjustDelta {
-		return nil, errors.New("invalid draw adjustment delta")
+		return nil, ErrActivityInvalidDelta
 	}
 
 	var user User
@@ -1326,7 +1894,7 @@ func AdjustActivityUserBonusDraws(targetUserId int, delta int, remark string, op
 
 	now := activityNow().Unix()
 	var updated ActivityUserRoundState
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var cfg ActivityConfig
 		err := tx.Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1349,6 +1917,7 @@ func AdjustActivityUserBonusDraws(targetUserId int, delta int, remark string, op
 				Where("id = ? AND bonus_draws >= ?", state.Id, deduct).
 				Updates(map[string]any{
 					"bonus_draws":  gorm.Expr("bonus_draws - ?", deduct),
+					"version":      gorm.Expr("version + 1"),
 					"updated_time": now,
 				})
 			if res.Error != nil {
@@ -1363,6 +1932,7 @@ func AdjustActivityUserBonusDraws(targetUserId int, delta int, remark string, op
 				Where("id = ?", state.Id).
 				Updates(map[string]any{
 					"bonus_draws":  gorm.Expr("bonus_draws + ?", delta),
+					"version":      gorm.Expr("version + 1"),
 					"updated_time": now,
 				}).Error; err != nil {
 				return err
@@ -1484,15 +2054,16 @@ func GetAdminActivityRecords(filter ActivityAdminRecordFilter, pageInfo *common.
 		query = query.Where("redeem_code = ?", strings.ToUpper(code))
 	}
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
-		var matchedUserIds []int
-		like := "%" + kw + "%"
-		_ = DB.Model(&User{}).Where("username LIKE ? OR display_name LIKE ?", like, like).Pluck("id", &matchedUserIds).Error
-		upperLike := "%" + strings.ToUpper(kw) + "%"
-		if len(matchedUserIds) > 0 {
-			query = query.Where("redeem_code LIKE ? OR prize_name LIKE ? OR user_id IN ?", upperLike, like, matchedUserIds)
-		} else {
-			query = query.Where("redeem_code LIKE ? OR prize_name LIKE ?", upperLike, like)
-		}
+		pattern := escapeActivityLikePattern(kw)
+		userSubquery := DB.Model(&User{}).
+			Select("id").
+			Where("LOWER(username) LIKE LOWER(?) ESCAPE '!' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '!'", pattern, pattern)
+		query = query.Where(
+			"LOWER(redeem_code) LIKE LOWER(?) ESCAPE '!' OR LOWER(prize_name) LIKE LOWER(?) ESCAPE '!' OR user_id IN (?)",
+			pattern,
+			pattern,
+			userSubquery,
+		)
 	}
 
 	var total int64
@@ -1538,7 +2109,7 @@ func ClaimActivityDrawRecord(recordId int, operatorId int, remark string) (*Acti
 	}
 	now := activityNow().Unix()
 	var updated ActivityDrawRecord
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var record ActivityDrawRecord
 		err := lockForUpdate(tx).Where("id = ?", recordId).First(&record).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1587,7 +2158,7 @@ func RevokeActivityDrawRecordClaim(recordId int, operatorId int, remark string) 
 	}
 	now := activityNow().Unix()
 	var updated ActivityDrawRecord
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := runActivityWriteTx(func(tx *gorm.DB) error {
 		var record ActivityDrawRecord
 		err := lockForUpdate(tx).Where("id = ?", recordId).First(&record).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1639,14 +2210,11 @@ func GetAdminActivityChanceLogs(filter ActivityChanceLogFilter, pageInfo *common
 		query = query.Where("source = ?", strings.TrimSpace(filter.Source))
 	}
 	if kw := strings.TrimSpace(filter.Keyword); kw != "" {
-		var matchedUserIds []int
-		like := "%" + kw + "%"
-		_ = DB.Model(&User{}).Where("username LIKE ? OR display_name LIKE ?", like, like).Pluck("id", &matchedUserIds).Error
-		if len(matchedUserIds) > 0 {
-			query = query.Where("remark LIKE ? OR user_id IN ?", like, matchedUserIds)
-		} else {
-			query = query.Where("remark LIKE ?", like)
-		}
+		pattern := escapeActivityLikePattern(kw)
+		userSubquery := DB.Model(&User{}).
+			Select("id").
+			Where("LOWER(username) LIKE LOWER(?) ESCAPE '!' OR LOWER(display_name) LIKE LOWER(?) ESCAPE '!'", pattern, pattern)
+		query = query.Where("LOWER(remark) LIKE LOWER(?) ESCAPE '!' OR user_id IN (?)", pattern, userSubquery)
 	}
 
 	var total int64

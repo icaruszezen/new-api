@@ -2,14 +2,30 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 )
+
+const (
+	activityDrawLockTTL         = 30 * time.Second
+	activityDrawLockReleaseWait = 3 * time.Second
+)
+
+const redisReleaseActivityDrawLockScript = `
+if redis.call("GET", KEYS[1]) == ARGV[1] then
+  return redis.call("DEL", KEYS[1])
+end
+return 0
+`
 
 var (
 	ErrActivityDrawInProgress = errors.New("activity draw is already in progress")
@@ -20,8 +36,29 @@ var (
 var activityDrawInFlight sync.Map
 
 // AcquireActivityDrawLock prevents the same user from firing overlapping spin
-// requests in parallel; the database transaction remains the final authority.
-func AcquireActivityDrawLock(userId int) (func(), error) {
+// requests in parallel across single-instance (sync.Map) or multi-instance (Redis)
+// deployments; the database transaction remains the final authority.
+func AcquireActivityDrawLock(ctx context.Context, userId int) (func(), error) {
+	if common.RedisEnabled && common.RDB != nil {
+		tokenBytes := make([]byte, 16)
+		if _, err := rand.Read(tokenBytes); err != nil {
+			return nil, err
+		}
+		token := hex.EncodeToString(tokenBytes)
+		key := fmt.Sprintf("activity:draw:lock:%d", userId)
+		acquired, err := common.RDB.SetNX(ctx, key, token, activityDrawLockTTL).Result()
+		if err != nil {
+			return nil, err
+		}
+		if !acquired {
+			return nil, ErrActivityDrawInProgress
+		}
+		return func() {
+			releaseCtx, cancel := context.WithTimeout(context.Background(), activityDrawLockReleaseWait)
+			defer cancel()
+			_ = common.RDB.Eval(releaseCtx, redisReleaseActivityDrawLockScript, []string{key}, token).Err()
+		}, nil
+	}
 	if _, loaded := activityDrawInFlight.LoadOrStore(userId, struct{}{}); loaded {
 		return nil, ErrActivityDrawInProgress
 	}
@@ -31,85 +68,107 @@ func AcquireActivityDrawLock(userId int) (func(), error) {
 }
 
 type ActivityConfigInput struct {
-	Visible             bool   `json:"visible"`
-	MenuTitle           string `json:"menu_title"`
-	Title               string `json:"title"`
-	RulesMarkdown       string `json:"rules_markdown"`
-	StartTime           int64  `json:"start_time"`
-	EndTime             int64  `json:"end_time"`
-	DailyFreeDraws      int    `json:"daily_free_draws"`
-	InviteRewardDraws   int    `json:"invite_reward_draws"`
-	InviteRequireTopup  bool   `json:"invite_require_topup"`
-	InviteMaxDraws      int    `json:"invite_max_draws"`
-	TopupThresholdQuota int    `json:"topup_threshold_quota"`
-	TopupRewardDraws    int    `json:"topup_reward_draws"`
-	TopupMaxDraws       int    `json:"topup_max_draws"`
+	Visible                bool   `json:"visible"`
+	MenuTitle              string `json:"menu_title"`
+	Title                  string `json:"title"`
+	RulesMarkdown          string `json:"rules_markdown"`
+	StartTime              int64  `json:"start_time"`
+	EndTime                int64  `json:"end_time"`
+	DailyFreeDraws         int    `json:"daily_free_draws"`
+	FreeDrawRequireEmail   bool   `json:"free_draw_require_email"`
+	FreeDrawMinAccountDays int    `json:"free_draw_min_account_days"`
+	FreeDrawMinTopupQuota  int    `json:"free_draw_min_topup_quota"`
+	InviteRewardDraws      int    `json:"invite_reward_draws"`
+	InviteRequireTopup     bool   `json:"invite_require_topup"`
+	InviteTopupMinQuota    int    `json:"invite_topup_min_quota"`
+	InviteMaxDraws         int    `json:"invite_max_draws"`
+	TopupThresholdQuota    int    `json:"topup_threshold_quota"`
+	TopupRewardDraws       int    `json:"topup_reward_draws"`
+	TopupMaxDraws          int    `json:"topup_max_draws"`
+	CountRedemptionAsTopup bool   `json:"count_redemption_as_topup"`
 }
 
 type ActivityPrizeInput struct {
-	Id             int     `json:"id"`
-	Name           string  `json:"name"`
-	Description    string  `json:"description"`
-	Type           string  `json:"type"`
-	Quota          int     `json:"quota"`
-	Probability    float64 `json:"probability"`
-	UnlimitedStock bool    `json:"unlimited_stock"`
-	TotalStock     int     `json:"total_stock"`
-	RemainingStock int     `json:"remaining_stock"`
-	ImageId        int     `json:"image_id"`
-	Color          string  `json:"color"`
+	Id              int     `json:"id"`
+	Name            string  `json:"name"`
+	Description     string  `json:"description"`
+	Type            string  `json:"type"`
+	Quota           int     `json:"quota"`
+	Probability     float64 `json:"probability"`
+	UnlimitedStock  bool    `json:"unlimited_stock"`
+	TotalStock      int     `json:"total_stock"`
+	RemainingStock  int     `json:"remaining_stock"`
+	ImageId         int     `json:"image_id"`
+	Color           string  `json:"color"`
+	ExpectedVersion *int64  `json:"expected_version,omitempty"`
+	StockDelta      *int    `json:"stock_delta,omitempty"`
+	StockEdited     bool    `json:"stock_edited,omitempty"`
 }
 
 func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.ActivityConfig, error) {
 	if len([]rune(strings.TrimSpace(input.MenuTitle))) > 64 {
-		return nil, errors.New("菜单标题不能超过 64 个字符")
+		return nil, fmt.Errorf("%w：菜单标题不能超过 64 个字符", ErrActivityInvalidConfig)
 	}
 	if len([]rune(strings.TrimSpace(input.Title))) > 128 {
-		return nil, errors.New("活动标题不能超过 128 个字符")
+		return nil, fmt.Errorf("%w：活动标题不能超过 128 个字符", ErrActivityInvalidConfig)
 	}
 	if len([]rune(input.RulesMarkdown)) > 20000 {
-		return nil, errors.New("活动规则说明过长")
+		return nil, fmt.Errorf("%w：活动规则说明过长", ErrActivityInvalidConfig)
 	}
 	if input.StartTime < 0 || input.EndTime < 0 {
-		return nil, errors.New("活动时间不能为负数")
+		return nil, fmt.Errorf("%w：活动时间不能为负数", ErrActivityInvalidConfig)
 	}
 	if input.StartTime > 0 && input.EndTime > 0 && input.EndTime <= input.StartTime {
-		return nil, errors.New("活动结束时间必须晚于开始时间")
+		return nil, fmt.Errorf("%w：活动结束时间必须晚于开始时间", ErrActivityInvalidConfig)
 	}
 	if input.DailyFreeDraws < 0 || input.DailyFreeDraws > model.ActivityMaxDailyFreeDraws {
-		return nil, errors.New("每日免费抽奖次数超出允许范围")
+		return nil, fmt.Errorf("%w：每日免费抽奖次数超出允许范围", ErrActivityInvalidConfig)
+	}
+	if input.FreeDrawMinAccountDays < 0 || input.FreeDrawMinAccountDays > model.ActivityMaxFreeMinAccountDays {
+		return nil, fmt.Errorf("%w：免费抽奖最低注册天数超出允许范围", ErrActivityInvalidConfig)
+	}
+	if input.FreeDrawMinTopupQuota < 0 || input.FreeDrawMinTopupQuota >= common.MaxWalletQuota {
+		return nil, fmt.Errorf("%w：免费抽奖最低历史充值额度超出允许范围", ErrActivityInvalidConfig)
 	}
 	if input.InviteRewardDraws < 0 || input.InviteRewardDraws > model.ActivityMaxRewardDraws {
-		return nil, errors.New("邀请赠送抽奖次数超出允许范围")
+		return nil, fmt.Errorf("%w：邀请赠送抽奖次数超出允许范围", ErrActivityInvalidConfig)
+	}
+	if input.InviteTopupMinQuota < 0 || input.InviteTopupMinQuota >= common.MaxWalletQuota {
+		return nil, fmt.Errorf("%w：被邀请人最低充值门槛超出允许范围", ErrActivityInvalidConfig)
 	}
 	if input.InviteMaxDraws < 0 || input.InviteMaxDraws > model.ActivityMaxCapDraws {
-		return nil, errors.New("邀请获次上限超出允许范围")
+		return nil, fmt.Errorf("%w：邀请获次上限超出允许范围", ErrActivityInvalidConfig)
 	}
 	if input.TopupThresholdQuota < 0 || input.TopupThresholdQuota >= common.MaxWalletQuota {
-		return nil, errors.New("充值门槛额度超出允许范围")
+		return nil, fmt.Errorf("%w：充值门槛额度超出允许范围", ErrActivityInvalidConfig)
 	}
 	if input.TopupRewardDraws < 0 || input.TopupRewardDraws > model.ActivityMaxRewardDraws {
-		return nil, errors.New("充值赠送抽奖次数超出允许范围")
+		return nil, fmt.Errorf("%w：充值赠送抽奖次数超出允许范围", ErrActivityInvalidConfig)
 	}
 	if input.TopupMaxDraws < 0 || input.TopupMaxDraws > model.ActivityMaxCapDraws {
-		return nil, errors.New("充值获次上限超出允许范围")
+		return nil, fmt.Errorf("%w：充值获次上限超出允许范围", ErrActivityInvalidConfig)
 	}
 
 	cfg := &model.ActivityConfig{
-		Visible:             input.Visible,
-		MenuTitle:           strings.TrimSpace(input.MenuTitle),
-		Title:               strings.TrimSpace(input.Title),
-		RulesMarkdown:       input.RulesMarkdown,
-		StartTime:           input.StartTime,
-		EndTime:             input.EndTime,
-		DailyFreeDraws:      input.DailyFreeDraws,
-		InviteRewardDraws:   input.InviteRewardDraws,
-		InviteRequireTopup:  input.InviteRequireTopup,
-		InviteMaxDraws:      input.InviteMaxDraws,
-		TopupThresholdQuota: input.TopupThresholdQuota,
-		TopupRewardDraws:    input.TopupRewardDraws,
-		TopupMaxDraws:       input.TopupMaxDraws,
-		UpdatedBy:           operatorId,
+		Visible:                input.Visible,
+		MenuTitle:              strings.TrimSpace(input.MenuTitle),
+		Title:                  strings.TrimSpace(input.Title),
+		RulesMarkdown:          input.RulesMarkdown,
+		StartTime:              input.StartTime,
+		EndTime:                input.EndTime,
+		DailyFreeDraws:         input.DailyFreeDraws,
+		FreeDrawRequireEmail:   input.FreeDrawRequireEmail,
+		FreeDrawMinAccountDays: input.FreeDrawMinAccountDays,
+		FreeDrawMinTopupQuota:  input.FreeDrawMinTopupQuota,
+		InviteRewardDraws:      input.InviteRewardDraws,
+		InviteRequireTopup:     input.InviteRequireTopup,
+		InviteTopupMinQuota:    input.InviteTopupMinQuota,
+		InviteMaxDraws:         input.InviteMaxDraws,
+		TopupThresholdQuota:    input.TopupThresholdQuota,
+		TopupRewardDraws:       input.TopupRewardDraws,
+		TopupMaxDraws:          input.TopupMaxDraws,
+		CountRedemptionAsTopup: input.CountRedemptionAsTopup,
+		UpdatedBy:              operatorId,
 	}
 	return model.SaveActivityConfig(cfg)
 }
@@ -128,17 +187,20 @@ func SaveActivityPrizes(inputs []ActivityPrizeInput) ([]model.ActivityPrize, err
 			remainingStock = -1
 		}
 		prizes = append(prizes, model.ActivityPrize{
-			Id:             in.Id,
-			Name:           strings.TrimSpace(in.Name),
-			Description:    strings.TrimSpace(in.Description),
-			Type:           strings.TrimSpace(in.Type),
-			Quota:          in.Quota,
-			ProbabilityBps: bps,
-			TotalStock:     totalStock,
-			RemainingStock: remainingStock,
-			UnlimitedStock: totalStock < 0,
-			ImageId:        in.ImageId,
-			Color:          strings.TrimSpace(in.Color),
+			Id:              in.Id,
+			Name:            strings.TrimSpace(in.Name),
+			Description:     strings.TrimSpace(in.Description),
+			Type:            strings.TrimSpace(in.Type),
+			Quota:           in.Quota,
+			ProbabilityBps:  bps,
+			TotalStock:      totalStock,
+			RemainingStock:  remainingStock,
+			UnlimitedStock:  totalStock < 0,
+			ImageId:         in.ImageId,
+			Color:           strings.TrimSpace(in.Color),
+			ExpectedVersion: in.ExpectedVersion,
+			StockDelta:      in.StockDelta,
+			StockEdited:     in.StockEdited,
 		})
 	}
 	return model.ReplaceActivityPrizes(prizes)

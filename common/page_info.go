@@ -40,38 +40,28 @@ func (p *PageInfo) SetItems(items any) {
 
 func GetPageQuery(c *gin.Context) *PageInfo {
 	pageInfo := &PageInfo{}
-	// 手动获取并处理每个参数
-	if page, err := strconv.Atoi(c.Query("p")); err == nil {
+	// 手动获取并处理每个参数，拒绝 0 和负数，避免 GORM Limit(-1) 触发无界全表查询或 PostgreSQL 负 OFFSET 报错
+	if page, err := strconv.Atoi(c.Query("p")); err == nil && page >= 1 {
 		pageInfo.Page = page
-	}
-	if pageSize, err := strconv.Atoi(c.Query("page_size")); err == nil {
-		pageInfo.PageSize = pageSize
-	}
-	if pageInfo.Page < 1 {
-		// 兼容
-		page, _ := strconv.Atoi(c.Query("p"))
-		if page != 0 {
-			pageInfo.Page = page
-		} else {
-			pageInfo.Page = 1
-		}
+	} else {
+		pageInfo.Page = 1
 	}
 
-	if pageInfo.PageSize == 0 {
-		// 兼容
-		pageSize, _ := strconv.Atoi(c.Query("ps"))
-		if pageSize != 0 {
+	if pageSize, err := strconv.Atoi(c.Query("page_size")); err == nil && pageSize > 0 {
+		pageInfo.PageSize = pageSize
+	}
+	if pageInfo.PageSize <= 0 {
+		if pageSize, err := strconv.Atoi(c.Query("ps")); err == nil && pageSize > 0 {
 			pageInfo.PageSize = pageSize
 		}
-		if pageInfo.PageSize == 0 {
-			pageSize, _ = strconv.Atoi(c.Query("size")) // token page
-			if pageSize != 0 {
-				pageInfo.PageSize = pageSize
-			}
+	}
+	if pageInfo.PageSize <= 0 {
+		if pageSize, err := strconv.Atoi(c.Query("size")); err == nil && pageSize > 0 {
+			pageInfo.PageSize = pageSize
 		}
-		if pageInfo.PageSize == 0 {
-			pageInfo.PageSize = ItemsPerPage
-		}
+	}
+	if pageInfo.PageSize <= 0 {
+		pageInfo.PageSize = ItemsPerPage
 	}
 
 	if pageInfo.PageSize > 100 {

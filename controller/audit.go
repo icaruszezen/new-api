@@ -57,6 +57,14 @@ var auditContentTemplates = map[string]string{
 
 	"ticket.reply":  "Replied to ticket #${id}",
 	"ticket.status": "Changed status of ticket #${id} to ${status}",
+
+	"activity.config_update":  "Updated activity configuration (visible=${visible}, round=${round_id})",
+	"activity.prizes_update":  "Updated activity prize pool (${count} prizes)",
+	"activity.image_upload":   "Uploaded activity prize image #${image_id}",
+	"activity.round_reset":    "Started activity round #${round_id} (restore_stock=${restore_stock})",
+	"activity.chances_adjust": "Adjusted activity bonus spins by ${delta} in round #${round_id}",
+	"activity.record_claim":   "Marked activity draw record #${record_id} (${prize}) as claimed",
+	"activity.record_revoke":  "Revoked claim status for activity draw record #${record_id}",
 }
 
 // auditContentEN 按 action 模板渲染英文兜底文本；未登记的 action 退回 action 本身。

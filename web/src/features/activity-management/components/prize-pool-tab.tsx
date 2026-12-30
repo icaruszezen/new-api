@@ -72,6 +72,7 @@ import { formatQuotaWithCurrency } from '@/lib/currency'
 type EditablePrize = {
   localKey: string
   id: number
+  version: number
   name: string
   description: string
   type: ActivityPrizeType
@@ -80,6 +81,10 @@ type EditablePrize = {
   unlimited_stock: boolean
   total_stock: string
   remaining_stock: string
+  original_total_stock: number
+  original_remaining_stock: number
+  original_unlimited_stock: boolean
+  remaining_manually_edited: boolean
   image_id: number
   color: string
 }
@@ -92,6 +97,7 @@ function toEditableList(prizes: ActivityPrize[]): EditablePrize[] {
   return prizes.map((p, idx) => ({
     localKey: `existing-${p.id}-${idx}`,
     id: p.id,
+    version: p.version ?? 1,
     name: p.name,
     description: p.description,
     type: p.type,
@@ -100,6 +106,10 @@ function toEditableList(prizes: ActivityPrize[]): EditablePrize[] {
     unlimited_stock: p.unlimited_stock,
     total_stock: p.total_stock >= 0 ? String(p.total_stock) : '10',
     remaining_stock: p.remaining_stock >= 0 ? String(p.remaining_stock) : '10',
+    original_total_stock: p.total_stock,
+    original_remaining_stock: p.remaining_stock,
+    original_unlimited_stock: p.unlimited_stock,
+    remaining_manually_edited: false,
     image_id: p.image_id,
     color:
       p.color || ACTIVITY_WHEEL_PALETTE[idx % ACTIVITY_WHEEL_PALETTE.length],
@@ -133,6 +143,13 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
       toast.error(
         extractActivityErrorMessage(err, t('Failed to save prize pool'))
       )
+      const status = (err as { response?: { status?: number } })?.response
+        ?.status
+      if (status === 409) {
+        void queryClient.invalidateQueries({
+          queryKey: ACTIVITY_QUERY_KEYS.adminConfig,
+        })
+      }
     },
   })
 
@@ -177,6 +194,7 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
       {
         localKey: `new-${Date.now()}-${idx}`,
         id: 0,
+        version: 1,
         name: isThanks ? t('Thanks for playing') : '',
         description: '',
         type,
@@ -185,6 +203,10 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
         unlimited_stock: isThanks,
         total_stock: '10',
         remaining_stock: '10',
+        original_total_stock: -1,
+        original_remaining_stock: -1,
+        original_unlimited_stock: isThanks,
+        remaining_manually_edited: false,
         image_id: 0,
         color: isThanks
           ? '#64748B'
@@ -266,6 +288,12 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
         return
       }
 
+      const isExisting = item.id > 0
+      const stockModeChanged =
+        isExisting && item.original_unlimited_stock !== unlimited
+      const stockEdited =
+        isExisting && (stockModeChanged || item.remaining_manually_edited)
+
       payloads.push({
         id: item.id,
         name: trimmedName,
@@ -278,6 +306,8 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
         remaining_stock: remainingStock,
         image_id: item.image_id,
         color: item.color,
+        expected_version: isExisting ? item.version : undefined,
+        stock_edited: stockEdited,
       })
     }
 
@@ -658,11 +688,33 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
                                   type='number'
                                   min={0}
                                   value={item.total_stock}
-                                  onChange={(e) =>
-                                    updateItem(item.localKey, {
-                                      total_stock: e.target.value,
-                                    })
-                                  }
+                                  onChange={(e) => {
+                                    const raw = e.target.value
+                                    const nextTotal = Math.max(
+                                      0,
+                                      Math.floor(Number(raw) || 0)
+                                    )
+                                    if (
+                                      item.id > 0 &&
+                                      item.original_total_stock >= 0 &&
+                                      !item.remaining_manually_edited
+                                    ) {
+                                      const diff =
+                                        nextTotal - item.original_total_stock
+                                      const nextRemaining = Math.max(
+                                        0,
+                                        item.original_remaining_stock + diff
+                                      )
+                                      updateItem(item.localKey, {
+                                        total_stock: raw,
+                                        remaining_stock: String(nextRemaining),
+                                      })
+                                    } else {
+                                      updateItem(item.localKey, {
+                                        total_stock: raw,
+                                      })
+                                    }
+                                  }}
                                   className='w-28'
                                 />
                               </div>
@@ -681,6 +733,7 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
                                   onChange={(e) =>
                                     updateItem(item.localKey, {
                                       remaining_stock: e.target.value,
+                                      remaining_manually_edited: true,
                                     })
                                   }
                                   className='w-28'

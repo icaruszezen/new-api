@@ -34,12 +34,17 @@ export type ActivityConfig = {
   end_time: number
   server_time?: number
   daily_free_draws: number
+  free_draw_require_email?: boolean
+  free_draw_min_account_days?: number
+  free_draw_min_topup_quota?: number
   invite_reward_draws: number
   invite_require_topup: boolean
+  invite_topup_min_quota?: number
   invite_max_draws: number
   topup_threshold_quota: number
   topup_reward_draws: number
   topup_max_draws: number
+  count_redemption_as_topup?: boolean
   updated_time?: number
   updated_by?: number
 }
@@ -58,6 +63,7 @@ export type ActivityPrize = {
   image_id: number
   color: string
   sort_order: number
+  version?: number
 }
 
 export type ActivityUserDrawSummary = {
@@ -65,10 +71,13 @@ export type ActivityUserDrawSummary = {
   daily_free_total: number
   daily_free_used: number
   daily_free_remaining: number
+  daily_free_eligible?: boolean
+  daily_free_ineligible_reasons?: string[]
   bonus_draws: number
   total_available_draws: number
   invite_draws_awarded: number
   topup_cumulative_quota: number
+  topup_pending_quota?: number
   topup_draws_awarded: number
   next_topup_remaining_quota: number
   total_draws_used: number
@@ -156,12 +165,17 @@ export type ActivityConfigPayload = {
   start_time: number
   end_time: number
   daily_free_draws: number
+  free_draw_require_email: boolean
+  free_draw_min_account_days: number
+  free_draw_min_topup_quota: number
   invite_reward_draws: number
   invite_require_topup: boolean
+  invite_topup_min_quota: number
   invite_max_draws: number
   topup_threshold_quota: number
   topup_reward_draws: number
   topup_max_draws: number
+  count_redemption_as_topup: boolean
 }
 
 export type ActivityPrizePayload = {
@@ -176,6 +190,9 @@ export type ActivityPrizePayload = {
   remaining_stock: number
   image_id: number
   color: string
+  expected_version?: number
+  stock_delta?: number
+  stock_edited?: boolean
 }
 
 export type ActivityAdminRecordsQuery = {

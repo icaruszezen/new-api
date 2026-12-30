@@ -33,6 +33,7 @@ func TestActivityRouterAuthBoundaries(t *testing.T) {
 	require.NoError(t, db.AutoMigrate(
 		&model.User{},
 		&model.UserSession{},
+		&model.Log{},
 		&model.ActivityConfig{},
 		&model.ActivityPrize{},
 		&model.ActivityPrizeImage{},
@@ -119,4 +120,8 @@ func TestActivityRouterAuthBoundaries(t *testing.T) {
 	// Root user CAN update config and reset round.
 	rec = doReq(http.MethodPut, "/api/activity/admin/config", rootToken, []byte(`{"visible":false,"menu_title":"Spin"}`))
 	assert.Equal(t, http.StatusOK, rec.Code)
+
+	// PAT-authenticated user CANNOT invoke /activity/draw (requires live browser session).
+	rec = doReq(http.MethodPost, "/api/activity/draw", userToken, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
 }

@@ -35,6 +35,7 @@ import { toast } from 'sonner'
 import { Markdown } from '@/components/ui/markdown'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
+import { getSelf } from '@/lib/api'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
@@ -46,6 +47,7 @@ import {
 } from '@/skins/next/console/home/lib/surface'
 import { PricingAtmosphere } from '@/skins/next/pricing/components/pricing-atmosphere'
 import { NextPublicShell } from '@/skins/next/public-shell'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   drawActivityWheel,
@@ -167,20 +169,32 @@ function ActivityPageContent() {
   const [nowSeconds, setNowSeconds] = useState(() =>
     Math.floor(Date.now() / 1000)
   )
+  const serverOffsetMsRef = useRef(0)
   const spinTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     const serverTime = overviewQuery.data?.config.server_time
     if (serverTime) {
+      serverOffsetMsRef.current = serverTime * 1000 - Date.now()
       setNowSeconds(serverTime)
     }
   }, [overviewQuery.data?.config.server_time])
 
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setNowSeconds((prev) => prev + 1)
-    }, 1000)
-    return () => window.clearInterval(id)
+    const syncClock = () => {
+      setNowSeconds(Math.floor((Date.now() + serverOffsetMsRef.current) / 1000))
+    }
+    const id = window.setInterval(syncClock, 1000)
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncClock()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => {
+      window.clearInterval(id)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+    }
   }, [])
 
   useEffect(() => {
@@ -191,34 +205,59 @@ function ActivityPageContent() {
     }
   }, [])
 
+  const finishDrawReveal = (result: ActivityDrawResult) => {
+    setSpinning(false)
+    setResultDialogOpen(true)
+    void queryClient.invalidateQueries({
+      queryKey: ACTIVITY_QUERY_KEYS.overview,
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ACTIVITY_QUERY_KEYS.selfRecords,
+    })
+    if (result.record.prize_type === 'quota' && result.record.prize_quota > 0) {
+      void getSelf()
+        .then((res) => {
+          if (res?.success && res?.data) {
+            useAuthStore.getState().auth.setUser(res.data)
+          }
+        })
+        .catch(() => {
+          // Best-effort header balance sync; server balance is already credited.
+        })
+    }
+  }
+
   const drawMutation = useMutation({
     mutationFn: drawActivityWheel,
     onSuccess: (result) => {
       const prizes = overviewQuery.data?.prizes ?? []
       const targetIndex = prizes.findIndex((p) => p.id === result.prize.id)
-      const jitter = (Math.random() - 0.5) * 0.4
-      const nextAngle = computeSpinTargetAngle(
-        rotation,
-        targetIndex >= 0 ? targetIndex : 0,
-        Math.max(1, prizes.length),
-        { extraTurns: 5, jitterRatio: jitter }
-      )
-      setSpinning(true)
-      setRotation(nextAngle)
       setPendingResult(result)
 
       if (spinTimerRef.current !== null) {
         window.clearTimeout(spinTimerRef.current)
       }
+
+      // If the prize pool changed concurrently so the winning sector is absent
+      // from the cached wheel, reveal the result immediately and sync the pool
+      // instead of landing on an unrelated sector.
+      if (targetIndex < 0) {
+        finishDrawReveal(result)
+        return
+      }
+
+      const jitter = (Math.random() - 0.5) * 0.4
+      const nextAngle = computeSpinTargetAngle(
+        rotation,
+        targetIndex,
+        Math.max(1, prizes.length),
+        { extraTurns: 5, jitterRatio: jitter }
+      )
+      setSpinning(true)
+      setRotation(nextAngle)
+
       spinTimerRef.current = window.setTimeout(() => {
-        setSpinning(false)
-        setResultDialogOpen(true)
-        void queryClient.invalidateQueries({
-          queryKey: ACTIVITY_QUERY_KEYS.overview,
-        })
-        void queryClient.invalidateQueries({
-          queryKey: ACTIVITY_QUERY_KEYS.selfRecords,
-        })
+        finishDrawReveal(result)
       }, SPIN_DURATION_MS)
     },
     onError: (err) => {
@@ -321,21 +360,82 @@ function ActivityPageContent() {
 
   const topupEnabled =
     config.topup_threshold_quota > 0 && config.topup_reward_draws > 0
+  const topupPending = summary.topup_pending_quota ?? 0
   const topupProgressPercent =
     topupEnabled && config.topup_threshold_quota > 0
       ? Math.min(
           100,
-          Math.round(
-            ((summary.topup_cumulative_quota % config.topup_threshold_quota) /
-              config.topup_threshold_quota) *
-              100
-          )
+          Math.round((topupPending / config.topup_threshold_quota) * 100)
         )
       : 0
 
   const topupCapped =
     config.topup_max_draws > 0 &&
     summary.topup_draws_awarded >= config.topup_max_draws
+
+  const dailyFreeEligible = summary.daily_free_eligible !== false
+  const dailyFreeIneligibleReasons = summary.daily_free_ineligible_reasons ?? []
+  const freeDrawRequirementLabels: string[] = []
+  if (dailyFreeIneligibleReasons.includes('email_required')) {
+    freeDrawRequirementLabels.push(t('Bind an email address'))
+  }
+  if (
+    dailyFreeIneligibleReasons.includes('account_age') &&
+    (config.free_draw_min_account_days ?? 0) > 0
+  ) {
+    freeDrawRequirementLabels.push(
+      t('Account registered for at least {{days}} day(s)', {
+        days: config.free_draw_min_account_days,
+      })
+    )
+  }
+  if (
+    dailyFreeIneligibleReasons.includes('topup_required') &&
+    (config.free_draw_min_topup_quota ?? 0) > 0
+  ) {
+    freeDrawRequirementLabels.push(
+      t('Historical recharge at least {{amount}}', {
+        amount: formatQuotaWithCurrency(config.free_draw_min_topup_quota ?? 0),
+      })
+    )
+  }
+
+  let inviteRuleDescription = t(
+    'Earn {{count}} spin(s) for each new friend who registers with your invite link.',
+    { count: config.invite_reward_draws }
+  )
+  if (config.invite_require_topup) {
+    if ((config.invite_topup_min_quota ?? 0) > 0) {
+      inviteRuleDescription = t(
+        'Earn {{count}} spin(s) for each invited friend who registers and recharges at least {{amount}}.',
+        {
+          count: config.invite_reward_draws,
+          amount: formatQuotaWithCurrency(config.invite_topup_min_quota ?? 0),
+        }
+      )
+    } else {
+      inviteRuleDescription = t(
+        'Earn {{count}} spin(s) for each invited friend who registers and completes their first recharge.',
+        { count: config.invite_reward_draws }
+      )
+    }
+  }
+
+  const topupRuleDescription = config.count_redemption_as_topup
+    ? t(
+        'Earn {{count}} spin(s) for every {{amount}} recharged via online payment or redemption codes.',
+        {
+          count: config.topup_reward_draws,
+          amount: formatQuotaWithCurrency(config.topup_threshold_quota),
+        }
+      )
+    : t(
+        'Earn {{count}} spin(s) for every {{amount}} recharged via online payment.',
+        {
+          count: config.topup_reward_draws,
+          amount: formatQuotaWithCurrency(config.topup_threshold_quota),
+        }
+      )
 
   return (
     <div
@@ -559,6 +659,14 @@ function ActivityPageContent() {
                       { count: config.daily_free_draws }
                     )}
                   </p>
+                  {!dailyFreeEligible &&
+                    freeDrawRequirementLabels.length > 0 && (
+                      <p className='mt-1.5 text-xs font-medium text-amber-700 dark:text-amber-300'>
+                        {t('Requirements not yet met: {{items}}', {
+                          items: freeDrawRequirementLabels.join(' · '),
+                        })}
+                      </p>
+                    )}
                 </div>
               </div>
             )}
@@ -582,15 +690,7 @@ function ActivityPageContent() {
                       {t('Invite New Users')}
                     </p>
                     <p className='text-muted-foreground mt-0.5 text-xs leading-relaxed'>
-                      {config.invite_require_topup
-                        ? t(
-                            'Earn {{count}} spin(s) for each invited friend who registers and completes their first recharge.',
-                            { count: config.invite_reward_draws }
-                          )
-                        : t(
-                            'Earn {{count}} spin(s) for each new friend who registers with your invite link.',
-                            { count: config.invite_reward_draws }
-                          )}
+                      {inviteRuleDescription}
                     </p>
                   </div>
                   <div className='flex items-center justify-between gap-2'>
@@ -638,15 +738,7 @@ function ActivityPageContent() {
                       {t('Cumulative Recharge Bonus')}
                     </p>
                     <p className='text-muted-foreground mt-0.5 text-xs leading-relaxed'>
-                      {t(
-                        'Earn {{count}} spin(s) for every {{amount}} recharged via online payment or redemption codes.',
-                        {
-                          count: config.topup_reward_draws,
-                          amount: formatQuotaWithCurrency(
-                            config.topup_threshold_quota
-                          ),
-                        }
-                      )}
+                      {topupRuleDescription}
                     </p>
                   </div>
                   {!topupCapped && (

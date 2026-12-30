@@ -21,6 +21,7 @@ func setupActivityTestDB(t *testing.T) *gorm.DB {
 	prevMain, prevLog := common.MainDatabaseType(), common.LogDatabaseType()
 	common.RedisEnabled = false
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	InvalidateActivityCaches()
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -44,6 +45,7 @@ func setupActivityTestDB(t *testing.T) *gorm.DB {
 
 	t.Cleanup(func() {
 		SetActivityNowFuncForTest(nil)
+		InvalidateActivityCaches()
 		DB, LOG_DB = prevDB, prevLogDB
 		common.RedisEnabled = prevRedis
 		common.SetDatabaseTypes(prevMain, prevLog)
@@ -103,9 +105,16 @@ func TestValidateActivityPrizePoolContracts(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			name: "invalid hex color rejected",
+			prizes: []ActivityPrize{
+				{Name: "Thanks", Type: ActivityPrizeTypeThanks, Color: "not-a-color", ProbabilityBps: 10000, TotalStock: -1, RemainingStock: -1},
+			},
+			wantErr: true,
+		},
+		{
 			name: "valid 100% pool with finite stock and thanks fallback",
 			prizes: []ActivityPrize{
-				{Name: "Keyboard", Type: ActivityPrizeTypeManual, ProbabilityBps: 2000, TotalStock: 2, RemainingStock: 2},
+				{Name: "Keyboard", Type: ActivityPrizeTypeManual, Color: "#15B597", ProbabilityBps: 2000, TotalStock: 2, RemainingStock: 2},
 				{Name: "5 USD", Type: ActivityPrizeTypeQuota, Quota: 2500000, ProbabilityBps: 3000, TotalStock: -1, RemainingStock: -1},
 				{Name: "Thanks", Type: ActivityPrizeTypeThanks, ProbabilityBps: 5000, TotalStock: -1, RemainingStock: -1},
 			},
@@ -193,6 +202,13 @@ func TestActivityDrawDailyFreePriorityStockDegradeAndQuotaCredit(t *testing.T) {
 	_, err = executeActivityDrawWithRoll(user.Id, func() (int, error) { return 3500, nil })
 	assert.ErrorIs(t, err, ErrActivityNoDrawChances)
 
+	// Resetting round on the SAME day must NOT grant extra daily free spins.
+	_, err = ResetActivityRound(1, false)
+	require.NoError(t, err)
+	sameDaySummary, err := GetActivityUserDrawSummary(user.Id, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, sameDaySummary.DailyFreeRemaining, "daily free draws must stay globally limited per day across rounds")
+
 	// Advance to next day: daily free refreshes to 1 (does not accumulate past 1).
 	SetActivityNowFuncForTest(func() time.Time { return day1.Add(24 * time.Hour) })
 	summary, err := GetActivityUserDrawSummary(user.Id, nil)
@@ -202,11 +218,74 @@ func TestActivityDrawDailyFreePriorityStockDegradeAndQuotaCredit(t *testing.T) {
 	assert.Equal(t, 1, summary.TotalAvailableDraws)
 }
 
-func TestActivityInviteAndCumulativeRechargeHooks(t *testing.T) {
+func TestActivityFreeDrawEligibilityGates(t *testing.T) {
+	db := setupActivityTestDB(t)
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	SetActivityNowFuncForTest(func() time.Time { return now })
+
+	newUser := createActivityTestUser(t, db, "newbie", common.RoleCommonUser, 0)
+	require.NoError(t, db.Model(newUser).Update("created_at", now.Add(-2*time.Hour).Unix()).Error)
+
+	_, err := ReplaceActivityPrizes([]ActivityPrize{
+		{Name: "Thanks", Type: ActivityPrizeTypeThanks, ProbabilityBps: 10000, TotalStock: -1, RemainingStock: -1},
+	})
+	require.NoError(t, err)
+
+	_, err = SaveActivityConfig(&ActivityConfig{
+		Visible:                true,
+		DailyFreeDraws:         2,
+		FreeDrawRequireEmail:   true,
+		FreeDrawMinAccountDays: 3,
+		FreeDrawMinTopupQuota:  1000,
+	})
+	require.NoError(t, err)
+
+	summary, err := GetActivityUserDrawSummary(newUser.Id, nil)
+	require.NoError(t, err)
+	assert.False(t, summary.DailyFreeEligible)
+	assert.ElementsMatch(t, []string{
+		ActivityFreeIneligibleEmailRequired,
+		ActivityFreeIneligibleAccountAge,
+		ActivityFreeIneligibleTopupRequired,
+	}, summary.DailyFreeIneligibleReasons)
+	assert.Equal(t, 0, summary.DailyFreeRemaining)
+	assert.Equal(t, 0, summary.TotalAvailableDraws)
+
+	// Cannot consume daily free spins while ineligible.
+	_, err = executeActivityDrawWithRoll(newUser.Id, func() (int, error) { return 0, nil })
+	assert.ErrorIs(t, err, ErrActivityNoDrawChances)
+
+	// Satisfy all three gates -> becomes eligible.
+	require.NoError(t, db.Model(newUser).Updates(map[string]any{
+		"email":      "newbie@example.com",
+		"created_at": now.Add(-4 * 24 * time.Hour).Unix(),
+	}).Error)
+	require.NoError(t, db.Create(&TopUp{
+		UserId:        newUser.Id,
+		TradeNo:       "elig-topup-1",
+		Status:        common.TopUpStatusSuccess,
+		CreditedQuota: 1000,
+	}).Error)
+
+	summary, err = GetActivityUserDrawSummary(newUser.Id, nil)
+	require.NoError(t, err)
+	assert.True(t, summary.DailyFreeEligible)
+	assert.Empty(t, summary.DailyFreeIneligibleReasons)
+	assert.Equal(t, 2, summary.DailyFreeRemaining)
+
+	res, err := executeActivityDrawWithRoll(newUser.Id, func() (int, error) { return 0, nil })
+	require.NoError(t, err)
+	assert.Equal(t, ActivityChanceSourceDailyFree, res.Record.ChanceSource)
+	assert.Equal(t, 1, res.DrawSummary.DailyFreeRemaining)
+}
+
+func TestActivityInviteMinThresholdRedemptionToggleAndPendingQuota(t *testing.T) {
 	db := setupActivityTestDB(t)
 	inviter := createActivityTestUser(t, db, "inviter", common.RoleCommonUser, 0)
 	invitee1 := createActivityTestUser(t, db, "invitee1", common.RoleCommonUser, 0)
 	invitee2 := createActivityTestUser(t, db, "invitee2", common.RoleCommonUser, 0)
+	require.NoError(t, db.Model(invitee1).Update("inviter_id", inviter.Id).Error)
+	require.NoError(t, db.Model(invitee2).Update("inviter_id", inviter.Id).Error)
 
 	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
 	SetActivityNowFuncForTest(func() time.Time { return now })
@@ -216,71 +295,221 @@ func TestActivityInviteAndCumulativeRechargeHooks(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	// Mode 1: invite rewards immediately on register (cap = 2), recharge awards 1 draw per 1000 quota (cap = 3).
+	// Default CountRedemptionAsTopup = false; InviteRequireTopup = true with min quota 1000.
 	_, err = SaveActivityConfig(&ActivityConfig{
-		Visible:             true,
-		StartTime:           now.Add(-time.Hour).Unix(),
-		EndTime:             now.Add(24 * time.Hour).Unix(),
-		InviteRewardDraws:   2,
-		InviteRequireTopup:  false,
-		InviteMaxDraws:      2,
-		TopupThresholdQuota: 1000,
-		TopupRewardDraws:    1,
-		TopupMaxDraws:       3,
+		Visible:                true,
+		StartTime:              now.Add(-time.Hour).Unix(),
+		EndTime:                now.Add(24 * time.Hour).Unix(),
+		InviteRewardDraws:      2,
+		InviteRequireTopup:     true,
+		InviteTopupMinQuota:    1000,
+		InviteMaxDraws:         4,
+		TopupThresholdQuota:    1000,
+		TopupRewardDraws:       1,
+		TopupMaxDraws:          10,
+		CountRedemptionAsTopup: false,
 	})
 	require.NoError(t, err)
 
-	// Invitee1 registers -> inviter gets 2 draws; duplicate hook is idempotent.
+	// Invitee1 registers -> pending.
 	HandleActivityInviteRegistration(inviter.Id, invitee1.Id)
-	HandleActivityInviteRegistration(inviter.Id, invitee1.Id)
-	// Invitee2 registers -> capped at InviteMaxDraws=2, so no extra draws.
-	HandleActivityInviteRegistration(inviter.Id, invitee2.Id)
 
+	// Redemption code must be ignored while CountRedemptionAsTopup is false.
+	HandleActivityRecharge(invitee1.Id, 2000, ActivityRechargeSourceRedemption, "free-promo-code")
 	summary, err := GetActivityUserDrawSummary(inviter.Id, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, summary.BonusDraws, "redemption code should not count when CountRedemptionAsTopup is disabled")
+
+	// Invitee1 online topup of 600 (< 1000 threshold) keeps invite pending.
+	HandleActivityRecharge(invitee1.Id, 600, ActivityRechargeSourceTopup, "inv1-ord-1")
+	HandleActivityRecharge(invitee1.Id, 600, ActivityRechargeSourceTopup, "inv1-ord-1") // duplicate ignored
+	summary, err = GetActivityUserDrawSummary(inviter.Id, nil)
+	require.NoError(t, err)
+	assert.Equal(t, 0, summary.BonusDraws, "below invite_topup_min_quota should remain pending")
+
+	// Invitee1 second online topup of 400 reaches 1000 -> unlocks inviter's 2 draws.
+	HandleActivityRecharge(invitee1.Id, 400, ActivityRechargeSourceTopup, "inv1-ord-2")
+	summary, err = GetActivityUserDrawSummary(inviter.Id, nil)
 	require.NoError(t, err)
 	assert.Equal(t, 2, summary.InviteDrawsAwarded)
 	assert.Equal(t, 2, summary.BonusDraws)
 
-	// Cumulative recharge across online topup (600) + redemption code (500) = 1100 -> 1 draw.
-	HandleActivityRecharge(inviter.Id, 600, ActivityRechargeSourceTopup, "order-1")
-	HandleActivityRecharge(inviter.Id, 600, ActivityRechargeSourceTopup, "order-1") // duplicate ignored
-	HandleActivityRecharge(inviter.Id, 500, ActivityRechargeSourceRedemption, "redeem-1")
+	// Now test mid-round threshold change using incremental pending quota:
+	// inviter recharges 1200 at threshold 1000 -> earns 1 draw, pending = 200.
+	HandleActivityRecharge(inviter.Id, 1200, ActivityRechargeSourceTopup, "inv-ord-1")
 	summary, err = GetActivityUserDrawSummary(inviter.Id, nil)
 	require.NoError(t, err)
-	assert.Equal(t, int64(1100), summary.TopupCumulativeQuota)
 	assert.Equal(t, 1, summary.TopupDrawsAwarded)
-	assert.Equal(t, int64(900), summary.NextTopupRemainingQuota)
-	assert.Equal(t, 3, summary.BonusDraws)
+	assert.Equal(t, int64(200), summary.TopupPendingQuota)
+	assert.Equal(t, int64(800), summary.NextTopupRemainingQuota)
 
-	// Large recharge (5000) -> hits TopupMaxDraws cap of 3 total (+2 more draws).
-	HandleActivityRecharge(inviter.Id, 5000, ActivityRechargeSourceTopup, "order-2")
-	summary, err = GetActivityUserDrawSummary(inviter.Id, nil)
+	// Root lowers threshold from 1000 -> 500 mid-round and enables CountRedemptionAsTopup.
+	cfg, err := GetActivityConfig()
 	require.NoError(t, err)
-	assert.Equal(t, 3, summary.TopupDrawsAwarded)
-	assert.Equal(t, 5, summary.BonusDraws)
-
-	// Reset round -> clears new round stats & enables InviteRequireTopup mode.
-	cfg, err := ResetActivityRound(1)
-	require.NoError(t, err)
-	assert.Equal(t, 2, cfg.RoundId)
-
-	cfg.InviteRequireTopup = true
-	cfg.InviteMaxDraws = 0
+	cfg.TopupThresholdQuota = 500
+	cfg.CountRedemptionAsTopup = true
 	_, err = SaveActivityConfig(cfg)
 	require.NoError(t, err)
 
-	invitee3 := createActivityTestUser(t, db, "invitee3", common.RoleCommonUser, 0)
-	HandleActivityInviteRegistration(inviter.Id, invitee3.Id)
+	// Next recharge of 300 (redemption now allowed): pending = 200 + 300 = 500 -> earns ONLY 1 draw (NOT retroactive on historical 1200!).
+	HandleActivityRecharge(inviter.Id, 300, ActivityRechargeSourceRedemption, "redeem-2")
 	summary, err = GetActivityUserDrawSummary(inviter.Id, nil)
 	require.NoError(t, err)
-	assert.Equal(t, 0, summary.BonusDraws, "invitee has not recharged yet")
+	assert.Equal(t, 2, summary.TopupDrawsAwarded)
+	assert.Equal(t, int64(0), summary.TopupPendingQuota)
+	assert.Equal(t, int64(500), summary.NextTopupRemainingQuota)
+}
 
-	// Once invitee3 completes a redemption recharge, inviter receives the pending invite draws.
-	HandleActivityRecharge(invitee3.Id, 500, ActivityRechargeSourceRedemption, "redeem-invitee3")
-	summary, err = GetActivityUserDrawSummary(inviter.Id, nil)
+func TestActivityPrizeStockPreservationOptimisticLockAndRoundRestore(t *testing.T) {
+	db := setupActivityTestDB(t)
+	player := createActivityTestUser(t, db, "stockplayer", common.RoleCommonUser, 0)
+
+	now := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+	SetActivityNowFuncForTest(func() time.Time { return now })
+
+	prizes, err := ReplaceActivityPrizes([]ActivityPrize{
+		{Name: "Keyboard", Type: ActivityPrizeTypeManual, ProbabilityBps: 5000, TotalStock: 5, RemainingStock: 5},
+		{Name: "Thanks", Type: ActivityPrizeTypeThanks, ProbabilityBps: 5000, TotalStock: -1, RemainingStock: -1},
+	})
 	require.NoError(t, err)
-	assert.Equal(t, 2, summary.InviteDrawsAwarded)
-	assert.Equal(t, 2, summary.BonusDraws)
+	_, err = SaveActivityConfig(&ActivityConfig{Visible: true, DailyFreeDraws: 5})
+	require.NoError(t, err)
+
+	initialVersion := prizes[0].Version
+
+	// User wins 2 Keyboards -> live DB remaining_stock drops from 5 to 3, version increments.
+	_, err = executeActivityDrawWithRoll(player.Id, func() (int, error) { return 100, nil })
+	require.NoError(t, err)
+	_, err = executeActivityDrawWithRoll(player.Id, func() (int, error) { return 100, nil })
+	require.NoError(t, err)
+
+	// 1. Non-stock edit (Root changes prize name/color with stale remaining_stock=5 and StockEdited=false)
+	// MUST preserve live remaining_stock=3 and NEVER resurrect consumed stock!
+	updated, err := ReplaceActivityPrizes([]ActivityPrize{
+		{
+			Id:              prizes[0].Id,
+			Name:            "Mechanical Keyboard",
+			Color:           "#15B597",
+			Type:            ActivityPrizeTypeManual,
+			ProbabilityBps:  5000,
+			TotalStock:      5,
+			RemainingStock:  5, // stale browser snapshot
+			ExpectedVersion: &initialVersion,
+			StockEdited:     false,
+		},
+		{Id: prizes[1].Id, Name: "Thanks", Type: ActivityPrizeTypeThanks, ProbabilityBps: 5000, TotalStock: -1, RemainingStock: -1},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, updated[0].RemainingStock, "non-stock edit must never resurrect consumed stock")
+
+	// 2. Explicit stock edit with stale ExpectedVersion MUST fail with ErrActivityPrizeConflict.
+	_, err = ReplaceActivityPrizes([]ActivityPrize{
+		{
+			Id:              prizes[0].Id,
+			Name:            "Mechanical Keyboard",
+			Type:            ActivityPrizeTypeManual,
+			ProbabilityBps:  5000,
+			TotalStock:      5,
+			RemainingStock:  4,
+			ExpectedVersion: &initialVersion,
+			StockEdited:     true,
+		},
+		{Id: prizes[1].Id, Name: "Thanks", Type: ActivityPrizeTypeThanks, ProbabilityBps: 5000, TotalStock: -1, RemainingStock: -1},
+	})
+	assert.ErrorIs(t, err, ErrActivityPrizeConflict)
+
+	// 3. ResetActivityRound with restoreStock=true restores remaining_stock to total_stock (5).
+	_, err = ResetActivityRound(1, true)
+	require.NoError(t, err)
+	restoredPrizes, err := GetActivityPrizes()
+	require.NoError(t, err)
+	assert.Equal(t, 5, restoredPrizes[0].RemainingStock)
+}
+
+func TestActivityImageAccessDedupAndSafeSearch(t *testing.T) {
+	db := setupActivityTestDB(t)
+	winner := createActivityTestUser(t, db, "alice_100", common.RoleCommonUser, 0)
+	other := createActivityTestUser(t, db, "bob", common.RoleCommonUser, 0)
+
+	img1, err := CreateActivityPrizeImage(&ActivityPrizeImage{
+		MimeType: "image/png",
+		Size:     4,
+		Width:    1,
+		Height:   1,
+		Sha256:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Data:     []byte{1, 2, 3, 4},
+	})
+	require.NoError(t, err)
+	// Same sha256 + mime_type deduplicates to same row.
+	img1Dup, err := CreateActivityPrizeImage(&ActivityPrizeImage{
+		MimeType: "image/png",
+		Size:     4,
+		Width:    1,
+		Height:   1,
+		Sha256:   "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		Data:     []byte{1, 2, 3, 4},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, img1.Id, img1Dup.Id)
+
+	draftImg, err := CreateActivityPrizeImage(&ActivityPrizeImage{
+		MimeType: "image/png",
+		Size:     4,
+		Width:    1,
+		Height:   1,
+		Sha256:   "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		Data:     []byte{5, 6, 7, 8},
+	})
+	require.NoError(t, err)
+
+	_, err = ReplaceActivityPrizes([]ActivityPrize{
+		{Name: "50% Off Coupon", Type: ActivityPrizeTypeManual, ProbabilityBps: 10000, TotalStock: -1, RemainingStock: -1, ImageId: img1.Id},
+	})
+	require.NoError(t, err)
+
+	// While activity is hidden: regular user cannot access pool image, admin can.
+	allowed, err := CanUserAccessActivityPrizeImage(other.Id, common.RoleCommonUser, img1.Id)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+	allowed, err = CanUserAccessActivityPrizeImage(other.Id, common.RoleAdminUser, draftImg.Id)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+
+	// Enable activity -> regular user can access active pool image, still NOT draft image.
+	_, err = SaveActivityConfig(&ActivityConfig{Visible: true, DailyFreeDraws: 1})
+	require.NoError(t, err)
+	allowed, err = CanUserAccessActivityPrizeImage(other.Id, common.RoleCommonUser, img1.Id)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+	allowed, err = CanUserAccessActivityPrizeImage(other.Id, common.RoleCommonUser, draftImg.Id)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+
+	// Winner spins & wins prize with img1.
+	_, err = executeActivityDrawWithRoll(winner.Id, func() (int, error) { return 0, nil })
+	require.NoError(t, err)
+
+	// Hide activity -> winner can still access their historical prize image, other user cannot.
+	_, err = SaveActivityConfig(&ActivityConfig{Visible: false, DailyFreeDraws: 1})
+	require.NoError(t, err)
+	allowed, err = CanUserAccessActivityPrizeImage(winner.Id, common.RoleCommonUser, img1.Id)
+	require.NoError(t, err)
+	assert.True(t, allowed)
+	allowed, err = CanUserAccessActivityPrizeImage(other.Id, common.RoleCommonUser, img1.Id)
+	require.NoError(t, err)
+	assert.False(t, allowed)
+
+	// Search with literal '%' matches "50% Off Coupon", while literal '_' does not match arbitrary chars.
+	pageInfo := &common.PageInfo{Page: 1, PageSize: 20}
+	recs, total, err := GetAdminActivityRecords(ActivityAdminRecordFilter{Keyword: "50%"}, pageInfo)
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, recs, 1)
+
+	recs, total, err = GetAdminActivityRecords(ActivityAdminRecordFilter{Keyword: "a_ice"}, pageInfo)
+	require.NoError(t, err)
+	assert.Equal(t, int64(0), total, "underscore must be escaped as literal character")
+	assert.Empty(t, recs)
 }
 
 func TestActivityClaimRevokeAndRoundPreservesHistory(t *testing.T) {
@@ -331,7 +560,7 @@ func TestActivityClaimRevokeAndRoundPreservesHistory(t *testing.T) {
 	assert.Equal(t, "Wrong click", revoked.RevokeRemark)
 
 	// Resetting round keeps historical record & code verifiable.
-	_, err = ResetActivityRound(admin.Id)
+	_, err = ResetActivityRound(admin.Id, false)
 	require.NoError(t, err)
 	stillFound, err := GetActivityRecordByRedeemCode(code)
 	require.NoError(t, err)

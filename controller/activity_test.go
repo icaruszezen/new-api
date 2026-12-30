@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"mime/multipart"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -30,6 +31,7 @@ func setupActivityControllerTestDB(t *testing.T) *gorm.DB {
 	prevMain, prevLog := common.MainDatabaseType(), common.LogDatabaseType()
 	common.RedisEnabled = false
 	common.SetDatabaseTypes(common.DatabaseTypeSQLite, common.DatabaseTypeSQLite)
+	model.InvalidateActivityCaches()
 
 	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
@@ -51,6 +53,7 @@ func setupActivityControllerTestDB(t *testing.T) *gorm.DB {
 
 	t.Cleanup(func() {
 		model.SetActivityNowFuncForTest(nil)
+		model.InvalidateActivityCaches()
 		model.DB, model.LOG_DB = prevDB, prevLogDB
 		common.RedisEnabled = prevRedis
 		common.SetDatabaseTypes(prevMain, prevLog)
@@ -74,7 +77,31 @@ func makeActivityPNG(t *testing.T) []byte {
 	return buf.Bytes()
 }
 
-func TestActivityControllerFullFlowAndImageSecurity(t *testing.T) {
+func serveActivitySessionRequest(t *testing.T, handler gin.HandlerFunc, actor *model.User, request ticketTestRequest, headers map[string]string, withSession bool) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(request.method, request.target, request.body)
+	if request.contentType != "" {
+		c.Request.Header.Set("Content-Type", request.contentType)
+	}
+	for k, v := range headers {
+		c.Request.Header.Set(k, v)
+	}
+	c.Params = request.params
+	c.Set("id", actor.Id)
+	c.Set("role", actor.Role)
+	c.Set("username", actor.Username)
+	if withSession {
+		c.Set("session_id", "sess-test-1")
+		c.Set("auth_version", int64(1))
+		c.Set("session_version", int64(1))
+	}
+	handler(c)
+	return recorder
+}
+
+func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 	db := setupActivityControllerTestDB(t)
 	rootUser := createTicketControllerUser(t, db, "rootadmin", common.RoleRootUser)
 	adminUser := createTicketControllerUser(t, db, "normaladmin", common.RoleAdminUser)
@@ -107,6 +134,21 @@ func TestActivityControllerFullFlowAndImageSecurity(t *testing.T) {
 	var uploadedImg model.ActivityPrizeImage
 	require.NoError(t, common.Unmarshal(uploadResp.Data, &uploadedImg))
 	require.Greater(t, uploadedImg.Id, 0)
+
+	// 2b. Unreferenced image is hidden (404) from regular users, visible to admins.
+	rec = serveTicketRequest(t, GetActivityPrizeImage, normalUser, ticketTestRequest{
+		method: http.MethodGet,
+		target: fmt.Sprintf("/api/activity/images/%d", uploadedImg.Id),
+		params: gin.Params{{Key: "id", Value: fmt.Sprintf("%d", uploadedImg.Id)}},
+	})
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+
+	rec = serveTicketRequest(t, GetActivityPrizeImage, adminUser, ticketTestRequest{
+		method: http.MethodGet,
+		target: fmt.Sprintf("/api/activity/images/%d", uploadedImg.Id),
+		params: gin.Params{{Key: "id", Value: fmt.Sprintf("%d", uploadedImg.Id)}},
+	})
+	assert.Equal(t, http.StatusOK, rec.Code)
 
 	// 3. Root rejects SVG upload.
 	var svgBody bytes.Buffer
@@ -165,7 +207,7 @@ func TestActivityControllerFullFlowAndImageSecurity(t *testing.T) {
 	})
 	require.True(t, decodeTicketResponse(t, rec).Success)
 
-	// 5. User fetches image with nosniff + sandbox CSP headers.
+	// 5. User fetches referenced image with nosniff + sandbox CSP + ETag headers, and If-None-Match returns 304.
 	rec = serveTicketRequest(t, GetActivityPrizeImage, normalUser, ticketTestRequest{
 		method: http.MethodGet,
 		target: fmt.Sprintf("/api/activity/images/%d", uploadedImg.Id),
@@ -175,12 +217,28 @@ func TestActivityControllerFullFlowAndImageSecurity(t *testing.T) {
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Contains(t, rec.Header().Get("Content-Security-Policy"), "sandbox")
 	assert.Equal(t, "image/png", rec.Header().Get("Content-Type"))
+	etag := rec.Header().Get("ETag")
+	require.NotEmpty(t, etag)
 
-	// 6. User draws and wins manual prize with redeem code.
-	rec = serveTicketRequest(t, DrawActivityWheel, normalUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, GetActivityPrizeImage, normalUser, ticketTestRequest{
+		method: http.MethodGet,
+		target: fmt.Sprintf("/api/activity/images/%d", uploadedImg.Id),
+		params: gin.Params{{Key: "id", Value: fmt.Sprintf("%d", uploadedImg.Id)}},
+	}, map[string]string{"If-None-Match": etag}, true)
+	assert.Equal(t, http.StatusNotModified, rec.Code)
+
+	// 6a. PAT / non-session call to DrawActivityWheel must be rejected with 403.
+	rec = serveActivitySessionRequest(t, DrawActivityWheel, normalUser, ticketTestRequest{
 		method: http.MethodPost,
 		target: "/api/activity/draw",
-	})
+	}, nil, false)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// 6b. Real browser session draws and wins manual prize with redeem code.
+	rec = serveActivitySessionRequest(t, DrawActivityWheel, normalUser, ticketTestRequest{
+		method: http.MethodPost,
+		target: "/api/activity/draw",
+	}, nil, true)
 	drawResp := decodeTicketResponse(t, rec)
 	require.True(t, drawResp.Success, drawResp.Message)
 	var drawResult model.ActivityDrawResult

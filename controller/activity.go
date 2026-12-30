@@ -9,10 +9,11 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 
@@ -34,6 +35,8 @@ func respondActivityError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, model.ErrActivityDisabled):
 		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "活动暂未开放"})
+	case errors.Is(err, model.ErrActivityUserDisabled):
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "当前账号不可参与活动"})
 	case errors.Is(err, model.ErrActivityNotStarted):
 		common.ApiErrorMsg(c, "活动尚未开始")
 	case errors.Is(err, model.ErrActivityEnded):
@@ -41,6 +44,10 @@ func respondActivityError(c *gin.Context, err error) {
 	case errors.Is(err, model.ErrActivityNoDrawChances):
 		common.ApiErrorMsg(c, "暂无可用抽奖次数")
 	case errors.Is(err, model.ErrActivityInvalidPrizePool):
+		common.ApiErrorMsg(c, err.Error())
+	case errors.Is(err, model.ErrActivityPrizeConflict):
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": err.Error()})
+	case errors.Is(err, service.ErrActivityInvalidConfig):
 		common.ApiErrorMsg(c, err.Error())
 	case errors.Is(err, model.ErrActivityRecordNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "未找到对应的中奖记录或兑换码"})
@@ -52,6 +59,8 @@ func respondActivityError(c *gin.Context, err error) {
 		common.ApiErrorMsg(c, "目标用户不存在")
 	case errors.Is(err, model.ErrActivityInsufficientDraw):
 		common.ApiErrorMsg(c, "用户当前额外抽奖次数不足，无法扣减")
+	case errors.Is(err, model.ErrActivityInvalidDelta):
+		common.ApiErrorMsg(c, "调整次数须为非零且在允许范围内的整数")
 	case errors.Is(err, model.ErrTopUpQuotaLimitExceeded):
 		common.ApiErrorMsg(c, model.ErrTopUpQuotaLimitExceeded.Error())
 	case errors.Is(err, service.ErrActivityDrawInProgress):
@@ -72,7 +81,7 @@ func respondActivityError(c *gin.Context, err error) {
 		c.Abort()
 	default:
 		logger.LogError(c, fmt.Sprintf("activity request failed: %v", err))
-		common.ApiErrorMsg(c, err.Error())
+		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 	}
 }
 
@@ -118,25 +127,30 @@ func GetActivityOverview(c *gin.Context) {
 		return
 	}
 
-	now := time.Now().Unix()
+	now := model.ActivityNowUnix()
 	common.ApiSuccess(c, gin.H{
 		"config": gin.H{
-			"round_id":              cfg.RoundId,
-			"visible":               cfg.Visible,
-			"phase":                 cfg.PhaseAt(now),
-			"menu_title":            cfg.MenuTitle,
-			"title":                 cfg.Title,
-			"rules_markdown":        cfg.RulesMarkdown,
-			"start_time":            cfg.StartTime,
-			"end_time":              cfg.EndTime,
-			"server_time":           now,
-			"daily_free_draws":      cfg.DailyFreeDraws,
-			"invite_reward_draws":   cfg.InviteRewardDraws,
-			"invite_require_topup":  cfg.InviteRequireTopup,
-			"invite_max_draws":      cfg.InviteMaxDraws,
-			"topup_threshold_quota": cfg.TopupThresholdQuota,
-			"topup_reward_draws":    cfg.TopupRewardDraws,
-			"topup_max_draws":       cfg.TopupMaxDraws,
+			"round_id":                   cfg.RoundId,
+			"visible":                    cfg.Visible,
+			"phase":                      cfg.PhaseAt(now),
+			"menu_title":                 cfg.MenuTitle,
+			"title":                      cfg.Title,
+			"rules_markdown":             cfg.RulesMarkdown,
+			"start_time":                 cfg.StartTime,
+			"end_time":                   cfg.EndTime,
+			"server_time":                now,
+			"daily_free_draws":           cfg.DailyFreeDraws,
+			"free_draw_require_email":    cfg.FreeDrawRequireEmail,
+			"free_draw_min_account_days": cfg.FreeDrawMinAccountDays,
+			"free_draw_min_topup_quota":  cfg.FreeDrawMinTopupQuota,
+			"invite_reward_draws":        cfg.InviteRewardDraws,
+			"invite_require_topup":       cfg.InviteRequireTopup,
+			"invite_topup_min_quota":     cfg.InviteTopupMinQuota,
+			"invite_max_draws":           cfg.InviteMaxDraws,
+			"topup_threshold_quota":      cfg.TopupThresholdQuota,
+			"topup_reward_draws":         cfg.TopupRewardDraws,
+			"topup_max_draws":            cfg.TopupMaxDraws,
+			"count_redemption_as_topup":  cfg.CountRedemptionAsTopup,
 		},
 		"prizes":       prizes,
 		"draw_summary": drawSummary,
@@ -169,8 +183,16 @@ func GetSelfActivityRecords(c *gin.Context) {
 
 // DrawActivityWheel POST /api/activity/draw
 func DrawActivityWheel(c *gin.Context) {
+	if _, ok := middleware.GetSessionAuthIdentity(c); !ok {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": "请使用网页登录会话参与抽奖，不支持个人访问令牌调用",
+		})
+		return
+	}
+
 	userId := c.GetInt("id")
-	release, err := service.AcquireActivityDrawLock(userId)
+	release, err := service.AcquireActivityDrawLock(c.Request.Context(), userId)
 	if err != nil {
 		respondActivityError(c, err)
 		return
@@ -192,6 +214,16 @@ func GetActivityPrizeImage(c *gin.Context) {
 		respondActivityError(c, model.ErrActivityImageNotFound)
 		return
 	}
+	allowed, err := model.CanUserAccessActivityPrizeImage(c.GetInt("id"), c.GetInt("role"), imageId)
+	if err != nil {
+		respondActivityError(c, err)
+		return
+	}
+	if !allowed {
+		respondActivityError(c, model.ErrActivityImageNotFound)
+		return
+	}
+
 	img, err := model.GetActivityPrizeImage(imageId)
 	if err != nil {
 		respondActivityError(c, err)
@@ -202,11 +234,20 @@ func GetActivityPrizeImage(c *gin.Context) {
 		respondActivityError(c, model.ErrActivityImageNotFound)
 		return
 	}
+
 	c.Header("X-Content-Type-Options", "nosniff")
 	c.Header("Content-Security-Policy", "default-src 'none'; img-src 'self' data: blob:; sandbox")
 	c.Header("Content-Disposition", fmt.Sprintf(`inline; filename="activity-prize-%d.%s"`, img.Id, ext))
 	c.Header("Cache-Control", "private, max-age=86400")
 	c.Header("Cross-Origin-Resource-Policy", "same-origin")
+	if img.Sha256 != "" {
+		etag := fmt.Sprintf(`"%s"`, img.Sha256)
+		c.Header("ETag", etag)
+		if match := strings.TrimSpace(c.GetHeader("If-None-Match")); match == etag || match == "W/"+etag {
+			c.AbortWithStatus(http.StatusNotModified)
+			return
+		}
+	}
 	c.Data(http.StatusOK, img.MimeType, img.Data)
 }
 
@@ -222,7 +263,7 @@ func AdminGetActivityConfig(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
-	now := time.Now().Unix()
+	now := model.ActivityNowUnix()
 	common.ApiSuccess(c, gin.H{
 		"config":      cfg,
 		"phase":       cfg.PhaseAt(now),
@@ -315,6 +356,10 @@ func AdminClaimActivityRecord(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAuditFor(c, record.UserId, "activity.record_claim", map[string]interface{}{
+		"record_id": record.Id,
+		"prize":     record.PrizeName,
+	})
 	common.ApiSuccess(c, record)
 }
 
@@ -346,6 +391,10 @@ func AdminRevokeActivityRecordClaim(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAuditFor(c, record.UserId, "activity.record_revoke", map[string]interface{}{
+		"record_id": record.Id,
+		"remark":    remark,
+	})
 	common.ApiSuccess(c, record)
 }
 
@@ -362,6 +411,10 @@ func RootUpdateActivityConfig(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAudit(c, "activity.config_update", map[string]interface{}{
+		"visible":  saved.Visible,
+		"round_id": saved.RoundId,
+	})
 	common.ApiSuccess(c, saved)
 }
 
@@ -382,6 +435,9 @@ func RootUpdateActivityPrizes(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAudit(c, "activity.prizes_update", map[string]interface{}{
+		"count": len(prizes),
+	})
 	common.ApiSuccess(c, prizes)
 }
 
@@ -431,16 +487,35 @@ func RootUploadActivityPrizeImage(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAudit(c, "activity.image_upload", map[string]interface{}{
+		"image_id": img.Id,
+	})
 	common.ApiSuccess(c, img)
+}
+
+type rootResetRoundRequest struct {
+	RestoreStock bool `json:"restore_stock"`
 }
 
 // RootResetActivityRound POST /api/activity/admin/rounds/reset (Root only)
 func RootResetActivityRound(c *gin.Context) {
-	cfg, err := model.ResetActivityRound(c.GetInt("id"))
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+	var req rootResetRoundRequest
+	if c.Request.ContentLength != 0 {
+		if err := common.DecodeJson(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
+			common.ApiErrorMsg(c, "请求参数格式错误")
+			return
+		}
+	}
+	cfg, err := model.ResetActivityRound(c.GetInt("id"), req.RestoreStock)
 	if err != nil {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAudit(c, "activity.round_reset", map[string]interface{}{
+		"round_id":      cfg.RoundId,
+		"restore_stock": req.RestoreStock,
+	})
 	common.ApiSuccess(c, cfg)
 }
 
@@ -480,6 +555,10 @@ func RootAdjustActivityUserDraws(c *gin.Context) {
 		respondActivityError(c, err)
 		return
 	}
+	recordManageAuditFor(c, targetUserId, "activity.chances_adjust", map[string]interface{}{
+		"delta":    req.Delta,
+		"round_id": state.RoundId,
+	})
 	common.ApiSuccess(c, state)
 }
 

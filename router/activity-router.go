@@ -13,8 +13,8 @@ func registerActivityRoutes(apiRouter *gin.RouterGroup) {
 	{
 		userRoute.GET("/overview", controller.GetActivityOverview)
 		userRoute.GET("/records/self", controller.GetSelfActivityRecords)
-		userRoute.POST("/draw", middleware.CriticalRateLimit(), controller.DrawActivityWheel)
-		userRoute.GET("/images/:id", controller.GetActivityPrizeImage)
+		userRoute.POST("/draw", middleware.UserCriticalRateLimit("activity-draw"), controller.DrawActivityWheel)
+		userRoute.GET("/images/:id", middleware.DownloadRateLimit(), controller.GetActivityPrizeImage)
 	}
 
 	adminRoute := apiRouter.Group("/activity/admin")
@@ -32,7 +32,7 @@ func registerActivityRoutes(apiRouter *gin.RouterGroup) {
 	{
 		rootRoute.PUT("/config", controller.RootUpdateActivityConfig)
 		rootRoute.PUT("/prizes", controller.RootUpdateActivityPrizes)
-		rootRoute.POST("/images", controller.RootUploadActivityPrizeImage)
+		rootRoute.POST("/images", middleware.UploadRateLimit(), controller.RootUploadActivityPrizeImage)
 		rootRoute.POST("/rounds/reset", controller.RootResetActivityRound)
 		rootRoute.POST("/chances/adjust", controller.RootAdjustActivityUserDraws)
 		rootRoute.GET("/chances/logs", controller.RootGetActivityChanceLogs)

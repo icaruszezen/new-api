@@ -76,11 +76,23 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
   const [dailyFreeDraws, setDailyFreeDraws] = useState(
     String(props.config.daily_free_draws)
   )
+  const [freeDrawRequireEmail, setFreeDrawRequireEmail] = useState(
+    Boolean(props.config.free_draw_require_email)
+  )
+  const [freeDrawMinAccountDays, setFreeDrawMinAccountDays] = useState(
+    String(props.config.free_draw_min_account_days ?? 0)
+  )
+  const [freeDrawMinTopupQuota, setFreeDrawMinTopupQuota] = useState(
+    String(props.config.free_draw_min_topup_quota ?? 0)
+  )
   const [inviteRewardDraws, setInviteRewardDraws] = useState(
     String(props.config.invite_reward_draws)
   )
   const [inviteRequireTopup, setInviteRequireTopup] = useState(
     props.config.invite_require_topup
+  )
+  const [inviteTopupMinQuota, setInviteTopupMinQuota] = useState(
+    String(props.config.invite_topup_min_quota ?? 0)
   )
   const [inviteMaxDraws, setInviteMaxDraws] = useState(
     String(props.config.invite_max_draws)
@@ -94,7 +106,11 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
   const [topupMaxDraws, setTopupMaxDraws] = useState(
     String(props.config.topup_max_draws)
   )
+  const [countRedemptionAsTopup, setCountRedemptionAsTopup] = useState(
+    Boolean(props.config.count_redemption_as_topup)
+  )
   const [resetDialogOpen, setResetDialogOpen] = useState(false)
+  const [resetRestoreStock, setResetRestoreStock] = useState(false)
 
   useEffect(() => {
     setVisible(props.config.visible)
@@ -112,12 +128,21 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
         : undefined
     )
     setDailyFreeDraws(String(props.config.daily_free_draws))
+    setFreeDrawRequireEmail(Boolean(props.config.free_draw_require_email))
+    setFreeDrawMinAccountDays(
+      String(props.config.free_draw_min_account_days ?? 0)
+    )
+    setFreeDrawMinTopupQuota(
+      String(props.config.free_draw_min_topup_quota ?? 0)
+    )
     setInviteRewardDraws(String(props.config.invite_reward_draws))
     setInviteRequireTopup(props.config.invite_require_topup)
+    setInviteTopupMinQuota(String(props.config.invite_topup_min_quota ?? 0))
     setInviteMaxDraws(String(props.config.invite_max_draws))
     setTopupThresholdQuota(String(props.config.topup_threshold_quota))
     setTopupRewardDraws(String(props.config.topup_reward_draws))
     setTopupMaxDraws(String(props.config.topup_max_draws))
+    setCountRedemptionAsTopup(Boolean(props.config.count_redemption_as_topup))
   }, [props.config])
 
   const saveMutation = useMutation({
@@ -140,12 +165,14 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
   })
 
   const resetMutation = useMutation({
-    mutationFn: resetAdminActivityRound,
+    mutationFn: (restoreStock: boolean) =>
+      resetAdminActivityRound({ restore_stock: restoreStock }),
     onSuccess: (updated) => {
       toast.success(
         t('Started new activity round #{{round}}', { round: updated.round_id })
       )
       setResetDialogOpen(false)
+      setResetRestoreStock(false)
       void queryClient.invalidateQueries({
         queryKey: ACTIVITY_QUERY_KEYS.adminConfig,
       })
@@ -161,6 +188,14 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
   const parsedThreshold = Math.max(
     0,
     Math.floor(Number(topupThresholdQuota) || 0)
+  )
+  const parsedFreeMinTopup = Math.max(
+    0,
+    Math.floor(Number(freeDrawMinTopupQuota) || 0)
+  )
+  const parsedInviteMinTopup = Math.max(
+    0,
+    Math.floor(Number(inviteTopupMinQuota) || 0)
   )
 
   const handleSave = (e: React.FormEvent) => {
@@ -179,11 +214,18 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
       start_time: startTs,
       end_time: endTs,
       daily_free_draws: Math.max(0, Math.floor(Number(dailyFreeDraws) || 0)),
+      free_draw_require_email: freeDrawRequireEmail,
+      free_draw_min_account_days: Math.max(
+        0,
+        Math.floor(Number(freeDrawMinAccountDays) || 0)
+      ),
+      free_draw_min_topup_quota: parsedFreeMinTopup,
       invite_reward_draws: Math.max(
         0,
         Math.floor(Number(inviteRewardDraws) || 0)
       ),
       invite_require_topup: inviteRequireTopup,
+      invite_topup_min_quota: parsedInviteMinTopup,
       invite_max_draws: Math.max(0, Math.floor(Number(inviteMaxDraws) || 0)),
       topup_threshold_quota: parsedThreshold,
       topup_reward_draws: Math.max(
@@ -191,6 +233,7 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
         Math.floor(Number(topupRewardDraws) || 0)
       ),
       topup_max_draws: Math.max(0, Math.floor(Number(topupMaxDraws) || 0)),
+      count_redemption_as_topup: countRedemptionAsTopup,
     })
   }
 
@@ -349,20 +392,75 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
           </CardDescription>
         </CardHeader>
         <CardContent className='space-y-6'>
-          {/* Daily Free */}
-          <div className='space-y-2'>
-            <Label htmlFor='activity-daily-free'>
-              {t('Daily Free Spins (non-cumulative)')}
-            </Label>
-            <Input
-              id='activity-daily-free'
-              type='number'
-              min={0}
-              max={1000}
-              value={dailyFreeDraws}
-              onChange={(e) => setDailyFreeDraws(e.target.value)}
-              className='max-w-xs'
-            />
+          {/* Daily Free & Anti-Abuse Gates */}
+          <div className='space-y-4 rounded-xl border p-4'>
+            <div className='space-y-2'>
+              <Label htmlFor='activity-daily-free'>
+                {t('Daily Free Spins (non-cumulative)')}
+              </Label>
+              <Input
+                id='activity-daily-free'
+                type='number'
+                min={0}
+                max={1000}
+                value={dailyFreeDraws}
+                onChange={(e) => setDailyFreeDraws(e.target.value)}
+                className='max-w-xs'
+              />
+            </div>
+
+            <div className='grid gap-4 border-t pt-3 sm:grid-cols-2'>
+              <div className='space-y-1.5'>
+                <Label htmlFor='activity-free-min-days'>
+                  {t('Min Account Age for Free Spins (Days, 0 = no limit)')}
+                </Label>
+                <Input
+                  id='activity-free-min-days'
+                  type='number'
+                  min={0}
+                  max={3650}
+                  value={freeDrawMinAccountDays}
+                  onChange={(e) => setFreeDrawMinAccountDays(e.target.value)}
+                />
+              </div>
+              <div className='space-y-1.5'>
+                <Label htmlFor='activity-free-min-topup'>
+                  {t('Min Historical Recharge for Free Spins (Quota)')}
+                </Label>
+                <Input
+                  id='activity-free-min-topup'
+                  type='number'
+                  min={0}
+                  value={freeDrawMinTopupQuota}
+                  onChange={(e) => setFreeDrawMinTopupQuota(e.target.value)}
+                />
+                <p className='text-muted-foreground text-xs'>
+                  {parsedFreeMinTopup > 0
+                    ? t('Equivalent: {{amount}}', {
+                        amount: formatQuotaWithCurrency(parsedFreeMinTopup),
+                      })
+                    : t('No minimum recharge required when 0')}
+                </p>
+              </div>
+            </div>
+
+            <div className='flex items-center justify-between pt-1'>
+              <div className='space-y-0.5'>
+                <Label htmlFor='activity-free-require-email'>
+                  {t('Require Bound Email for Daily Free Spins')}
+                </Label>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Only users with a bound email address can claim daily free spins.'
+                  )}
+                </p>
+              </div>
+              <Switch
+                id='activity-free-require-email'
+                checked={freeDrawRequireEmail}
+                onCheckedChange={setFreeDrawRequireEmail}
+              />
+            </div>
           </div>
 
           {/* Invite */}
@@ -403,7 +501,7 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
                 </Label>
                 <p className='text-muted-foreground text-xs'>
                   {t(
-                    'When enabled, invite spins are awarded only after the invited user completes their first recharge.'
+                    'When enabled, invite spins are awarded only after the invited user reaches the qualifying recharge threshold.'
                   )}
                 </p>
               </div>
@@ -413,6 +511,28 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
                 onCheckedChange={setInviteRequireTopup}
               />
             </div>
+            {inviteRequireTopup && (
+              <div className='space-y-1.5 border-t pt-3'>
+                <Label htmlFor='activity-invite-min-topup'>
+                  {t('Invitee Min Recharge Threshold (Quota, 0 = any amount)')}
+                </Label>
+                <Input
+                  id='activity-invite-min-topup'
+                  type='number'
+                  min={0}
+                  value={inviteTopupMinQuota}
+                  onChange={(e) => setInviteTopupMinQuota(e.target.value)}
+                  className='max-w-xs'
+                />
+                <p className='text-muted-foreground text-xs'>
+                  {parsedInviteMinTopup > 0
+                    ? t('Equivalent: {{amount}}', {
+                        amount: formatQuotaWithCurrency(parsedInviteMinTopup),
+                      })
+                    : t('Any qualifying recharge triggers the invite reward')}
+                </p>
+              </div>
+            )}
           </div>
 
           {/* Cumulative Recharge */}
@@ -423,7 +543,7 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
               </p>
               <p className='text-muted-foreground text-xs'>
                 {t(
-                  'Counts both online payment top-ups and site redemption code recharges during the active window.'
+                  'Counts qualifying recharges during the active window using incremental progress so mid-round threshold updates never trigger retroactive spikes.'
                 )}
               </p>
             </div>
@@ -474,6 +594,23 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
                 />
               </div>
             </div>
+            <div className='flex items-center justify-between border-t pt-3'>
+              <div className='space-y-0.5'>
+                <Label htmlFor='activity-count-redemption'>
+                  {t('Count Redemption Codes as Activity Recharge')}
+                </Label>
+                <p className='text-muted-foreground text-xs'>
+                  {t(
+                    'Disabled by default to prevent promotional redemption codes from farming spins. Enable only if redemption codes represent paid recharges.'
+                  )}
+                </p>
+              </div>
+              <Switch
+                id='activity-count-redemption'
+                checked={countRedemptionAsTopup}
+                onCheckedChange={setCountRedemptionAsTopup}
+              />
+            </div>
           </div>
         </CardContent>
       </Card>
@@ -502,17 +639,40 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
 
       <ConfirmDialog
         open={resetDialogOpen}
-        onOpenChange={setResetDialogOpen}
+        onOpenChange={(open) => {
+          setResetDialogOpen(open)
+          if (!open) {
+            setResetRestoreStock(false)
+          }
+        }}
         destructive
         title={t('Start a New Activity Round?')}
         desc={t(
-          'This increments the activity round to #{{nextRound}}, resetting all users’ cumulative recharge progress, invite spin caps, and unused bonus spins for the new round. Historical winning records and redeem codes will be preserved.',
+          'This increments the activity round to #{{nextRound}}, resetting all users’ cumulative recharge progress, invite spin caps, and unused bonus spins for the new round. Daily free spins remain limited once per calendar day, and historical winning records and redeem codes will be preserved.',
           { nextRound: props.config.round_id + 1 }
         )}
         confirmText={t('Start New Round')}
         isLoading={resetMutation.isPending}
-        handleConfirm={() => resetMutation.mutate()}
-      />
+        handleConfirm={() => resetMutation.mutate(resetRestoreStock)}
+      >
+        <div className='flex items-center justify-between gap-3 rounded-lg border p-3'>
+          <div className='space-y-0.5'>
+            <Label htmlFor='activity-reset-restore-stock' className='text-sm'>
+              {t('Also restore limited-stock prizes to full stock')}
+            </Label>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Off by default to prevent accidental restocking. Enable to reset remaining stock to total stock.'
+              )}
+            </p>
+          </div>
+          <Switch
+            id='activity-reset-restore-stock'
+            checked={resetRestoreStock}
+            onCheckedChange={setResetRestoreStock}
+          />
+        </div>
+      </ConfirmDialog>
     </form>
   )
 }

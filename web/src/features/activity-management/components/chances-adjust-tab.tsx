@@ -73,6 +73,9 @@ export function ChancesAdjustTab(props: ChancesAdjustTabProps) {
   const queryClient = useQueryClient()
 
   // Adjustment form
+  const [targetType, setTargetType] = useState<'username' | 'user_id'>(
+    'username'
+  )
   const [targetIdentifier, setTargetIdentifier] = useState('')
   const [deltaInput, setDeltaInput] = useState('1')
   const [remark, setRemark] = useState('')
@@ -127,7 +130,11 @@ export function ChancesAdjustTab(props: ChancesAdjustTabProps) {
     e.preventDefault()
     const target = targetIdentifier.trim()
     if (!target) {
-      toast.error(t('Please enter a username or user ID'))
+      toast.error(
+        targetType === 'user_id'
+          ? t('Please enter a user ID')
+          : t('Please enter a username')
+      )
       return
     }
     const delta = Math.trunc(Number(deltaInput))
@@ -135,10 +142,20 @@ export function ChancesAdjustTab(props: ChancesAdjustTabProps) {
       toast.error(t('Adjustment must be a non-zero integer'))
       return
     }
-    const isNumericId = /^\d+$/.test(target)
+    if (targetType === 'user_id') {
+      if (!/^\d+$/.test(target) || Number(target) <= 0) {
+        toast.error(t('User ID must be a positive integer'))
+        return
+      }
+      adjustMutation.mutate({
+        user_id: Number(target),
+        delta,
+        remark: remark.trim(),
+      })
+      return
+    }
     adjustMutation.mutate({
-      user_id: isNumericId ? Number(target) : undefined,
-      username: isNumericId ? undefined : target,
+      username: target,
       delta,
       remark: remark.trim(),
     })
@@ -180,14 +197,39 @@ export function ChancesAdjustTab(props: ChancesAdjustTabProps) {
           >
             <div className='space-y-1.5'>
               <Label htmlFor='activity-adjust-target'>
-                {t('Username or User ID')}
+                {targetType === 'user_id' ? t('User ID') : t('Username')}
               </Label>
-              <Input
-                id='activity-adjust-target'
-                value={targetIdentifier}
-                onChange={(e) => setTargetIdentifier(e.target.value)}
-                placeholder={t('e.g. alice or 42')}
-              />
+              <div className='flex items-center gap-2'>
+                <Select
+                  value={targetType}
+                  onValueChange={(value) => {
+                    if (value === 'username' || value === 'user_id') {
+                      setTargetType(value)
+                    }
+                  }}
+                >
+                  <SelectTrigger
+                    aria-label={t('Target lookup mode')}
+                    className='w-28 shrink-0'
+                  >
+                    <SelectValue>
+                      {targetType === 'user_id' ? t('User ID') : t('Username')}
+                    </SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='username'>{t('Username')}</SelectItem>
+                    <SelectItem value='user_id'>{t('User ID')}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input
+                  id='activity-adjust-target'
+                  value={targetIdentifier}
+                  onChange={(e) => setTargetIdentifier(e.target.value)}
+                  placeholder={
+                    targetType === 'user_id' ? t('e.g. 42') : t('e.g. alice')
+                  }
+                />
+              </div>
             </div>
             <div className='space-y-1.5'>
               <Label htmlFor='activity-adjust-delta'>

@@ -165,10 +165,12 @@ export async function uploadActivityPrizeImage(
   return unwrapEnvelope(res.data)
 }
 
-export async function resetAdminActivityRound(): Promise<ActivityConfig> {
+export async function resetAdminActivityRound(options?: {
+  restore_stock?: boolean
+}): Promise<ActivityConfig> {
   const res = await api.post<ApiEnvelope<ActivityConfig>>(
     '/api/activity/admin/rounds/reset',
-    undefined,
+    { restore_stock: options?.restore_stock ?? false },
     { skipErrorHandler: true }
   )
   return unwrapEnvelope(res.data)

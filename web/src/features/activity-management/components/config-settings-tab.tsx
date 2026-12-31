@@ -58,8 +58,9 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
   const queryClient = useQueryClient()
 
   const [visible, setVisible] = useState(props.config.visible)
-  const [menuTitle, setMenuTitle] = useState(props.config.menu_title)
-  const [title, setTitle] = useState(props.config.title)
+  const [title, setTitle] = useState(
+    props.config.title.trim() || props.config.menu_title.trim()
+  )
   const [rulesMarkdown, setRulesMarkdown] = useState(
     props.config.rules_markdown
   )
@@ -114,8 +115,7 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
 
   useEffect(() => {
     setVisible(props.config.visible)
-    setMenuTitle(props.config.menu_title)
-    setTitle(props.config.title)
+    setTitle(props.config.title.trim() || props.config.menu_title.trim())
     setRulesMarkdown(props.config.rules_markdown)
     setStartDate(
       props.config.start_time > 0
@@ -147,8 +147,26 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
 
   const saveMutation = useMutation({
     mutationFn: updateAdminActivityConfig,
-    onSuccess: () => {
+    onSuccess: (saved) => {
       toast.success(t('Activity settings saved'))
+      const syncedTitle = saved.title.trim() || saved.menu_title.trim()
+      queryClient.setQueryData(
+        ['status'],
+        (prev: Record<string, unknown> | null | undefined) => {
+          if (!prev) return prev
+          const next = {
+            ...prev,
+            activity_visible: saved.visible,
+            activity_menu_title: syncedTitle,
+          }
+          try {
+            window.localStorage.setItem('status', JSON.stringify(next))
+          } catch {
+            /* empty */
+          }
+          return next
+        }
+      )
       void queryClient.invalidateQueries({
         queryKey: ACTIVITY_QUERY_KEYS.adminConfig,
       })
@@ -206,10 +224,11 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
       toast.error(t('End time must be later than start time'))
       return
     }
+    const syncedTitle = title.trim()
     saveMutation.mutate({
       visible,
-      menu_title: menuTitle.trim(),
-      title: title.trim(),
+      menu_title: syncedTitle,
+      title: syncedTitle,
       rules_markdown: rulesMarkdown,
       start_time: startTs,
       end_time: endTs,
@@ -277,27 +296,20 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
             />
           </div>
 
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='space-y-1.5'>
-              <Label htmlFor='activity-menu-title'>{t('Top Menu Title')}</Label>
-              <Input
-                id='activity-menu-title'
-                value={menuTitle}
-                onChange={(e) => setMenuTitle(e.target.value)}
-                placeholder={t('Leave empty to use default "Activity"')}
-                maxLength={64}
-              />
-            </div>
-            <div className='space-y-1.5'>
-              <Label htmlFor='activity-page-title'>{t('Activity Title')}</Label>
-              <Input
-                id='activity-page-title'
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                placeholder={t('e.g. Spring Lucky Wheel')}
-                maxLength={128}
-              />
-            </div>
+          <div className='space-y-1.5'>
+            <Label htmlFor='activity-page-title'>{t('Activity Title')}</Label>
+            <Input
+              id='activity-page-title'
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder={t('e.g. Spring Lucky Wheel')}
+              maxLength={64}
+            />
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Automatically synced with the top navigation menu bar. Leave empty to use the default title.'
+              )}
+            </p>
           </div>
 
           <div className='grid gap-4 sm:grid-cols-2'>

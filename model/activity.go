@@ -496,6 +496,18 @@ func GetActivityConfig() (*ActivityConfig, error) {
 	return &cfg, nil
 }
 
+func normalizeActivityTitles(title, menuTitle string) (string, string) {
+	synced := strings.TrimSpace(title)
+	if synced == "" {
+		synced = strings.TrimSpace(menuTitle)
+	}
+	menuRunes := []rune(synced)
+	if len(menuRunes) > 64 {
+		return synced, string(menuRunes[:64])
+	}
+	return synced, synced
+}
+
 func GetActivityStatusSummary() ActivityStatusSummary {
 	db := DB
 	if db == nil {
@@ -512,10 +524,11 @@ func GetActivityStatusSummary() ActivityStatusSummary {
 
 	var cfg ActivityConfig
 	summary := ActivityStatusSummary{}
-	if err := db.Select("visible", "menu_title").Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error; err == nil {
+	if err := db.Select("visible", "title", "menu_title").Where("id = ?", ActivityConfigSingletonId).First(&cfg).Error; err == nil {
+		_, syncedMenuTitle := normalizeActivityTitles(cfg.Title, cfg.MenuTitle)
 		summary = ActivityStatusSummary{
 			Visible:   cfg.Visible,
-			MenuTitle: strings.TrimSpace(cfg.MenuTitle),
+			MenuTitle: syncedMenuTitle,
 		}
 	}
 
@@ -546,9 +559,10 @@ func SaveActivityConfig(cfg *ActivityConfig) (*ActivityConfig, error) {
 			existing.RoundId = 1
 		}
 
+		syncedTitle, syncedMenuTitle := normalizeActivityTitles(cfg.Title, cfg.MenuTitle)
 		existing.Visible = cfg.Visible
-		existing.MenuTitle = strings.TrimSpace(cfg.MenuTitle)
-		existing.Title = strings.TrimSpace(cfg.Title)
+		existing.MenuTitle = syncedMenuTitle
+		existing.Title = syncedTitle
 		existing.RulesMarkdown = cfg.RulesMarkdown
 		existing.StartTime = cfg.StartTime
 		existing.EndTime = cfg.EndTime

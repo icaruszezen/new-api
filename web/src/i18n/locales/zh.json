@@ -653,6 +653,7 @@
     "Automatically replaces upstream callback URLs with the server address.": "自动将上游回调 URL 替换为服务器地址。",
     "Automatically selects the best available group with circuit breaker mechanism": "自动选择可用分组，失败时触发熔断切换",
     "Automatically sync model list when upstream changes are detected": "检测到上游模型变更时自动同步模型列表",
+    "Automatically synced with the top navigation menu bar. Leave empty to use the default title.": "将自动同步到顶部导航菜单栏，留空则使用默认标题。",
     "Availability": "可用性",
     "Availability · last {{count}} records": "可用性 · 近 {{count}} 次记录",
     "Availability (last 24h)": "可用率（最近 24 小时）",

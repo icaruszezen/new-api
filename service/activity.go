@@ -114,11 +114,21 @@ type ActivityFallbackPrizeInput struct {
 }
 
 func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.ActivityConfig, error) {
-	if len([]rune(strings.TrimSpace(input.MenuTitle))) > 64 {
+	trimmedTitle := strings.TrimSpace(input.Title)
+	trimmedMenuTitle := strings.TrimSpace(input.MenuTitle)
+	if len([]rune(trimmedMenuTitle)) > 64 {
 		return nil, fmt.Errorf("%w：菜单标题不能超过 64 个字符", ErrActivityInvalidConfig)
 	}
-	if len([]rune(strings.TrimSpace(input.Title))) > 128 {
+	if len([]rune(trimmedTitle)) > 128 {
 		return nil, fmt.Errorf("%w：活动标题不能超过 128 个字符", ErrActivityInvalidConfig)
+	}
+	syncedTitle := trimmedTitle
+	if syncedTitle == "" {
+		syncedTitle = trimmedMenuTitle
+	}
+	syncedMenuTitle := syncedTitle
+	if menuRunes := []rune(syncedMenuTitle); len(menuRunes) > 64 {
+		syncedMenuTitle = string(menuRunes[:64])
 	}
 	if len([]rune(input.RulesMarkdown)) > 20000 {
 		return nil, fmt.Errorf("%w：活动规则说明过长", ErrActivityInvalidConfig)
@@ -159,8 +169,8 @@ func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.Activ
 
 	cfg := &model.ActivityConfig{
 		Visible:                input.Visible,
-		MenuTitle:              strings.TrimSpace(input.MenuTitle),
-		Title:                  strings.TrimSpace(input.Title),
+		MenuTitle:              syncedMenuTitle,
+		Title:                  syncedTitle,
 		RulesMarkdown:          input.RulesMarkdown,
 		StartTime:              input.StartTime,
 		EndTime:                input.EndTime,

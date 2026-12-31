@@ -205,6 +205,41 @@ function ActivityPageContent() {
   }, [overviewQuery.data?.config.server_time])
 
   useEffect(() => {
+    const cfg = overviewQuery.data?.config
+    if (!cfg) return
+    const syncedTitle = cfg.title.trim() || cfg.menu_title.trim()
+    queryClient.setQueryData(
+      ['status'],
+      (prev: Record<string, unknown> | null | undefined) => {
+        if (!prev) return prev
+        if (
+          prev.activity_menu_title === syncedTitle &&
+          prev.activity_visible === cfg.visible
+        ) {
+          return prev
+        }
+        const next = {
+          ...prev,
+          activity_visible: cfg.visible,
+          activity_menu_title: syncedTitle,
+        }
+        try {
+          window.localStorage.setItem('status', JSON.stringify(next))
+        } catch {
+          /* empty */
+        }
+        return next
+      }
+    )
+  }, [
+    overviewQuery.data?.config,
+    overviewQuery.data?.config.menu_title,
+    overviewQuery.data?.config.title,
+    overviewQuery.data?.config.visible,
+    queryClient,
+  ])
+
+  useEffect(() => {
     const syncClock = () => {
       setNowSeconds(Math.floor((Date.now() + serverOffsetMsRef.current) / 1000))
     }
@@ -539,7 +574,9 @@ function ActivityPageContent() {
             </div>
 
             <h1 className='bg-gradient-to-b from-[#FFFDF7] via-[#FFF4D6] to-[#FBD37C] bg-clip-text text-[clamp(2rem,4.6vw,2.9rem)] leading-tight font-bold tracking-tight text-transparent drop-shadow-[0_2px_14px_rgba(74,6,14,0.38)]'>
-              {config.title || t('Lucky Wheel Activity')}
+              {config.title.trim() ||
+                config.menu_title.trim() ||
+                t('Lucky Wheel Activity')}
             </h1>
 
             {(config.start_time > 0 || config.end_time > 0) && (

@@ -451,20 +451,10 @@ export function LuckyWheel(props: LuckyWheelProps) {
               fill='url(#wheel-gloss-festive)'
               pointerEvents='none'
             />
-            {/* Subtle hub shadow collar */}
-            <circle
-              cx={CENTER}
-              cy={CENTER}
-              r='53'
-              fill='none'
-              stroke='rgba(92, 8, 17, 0.26)'
-              strokeWidth='8'
-              pointerEvents='none'
-            />
           </g>
         </svg>
 
-        {/* Center tactile ruby-gold medallion spin button */}
+        {/* Center brushed champagne-gold medallion spin button */}
         <button
           type='button'
           data-slot='lucky-wheel-spin-button'
@@ -472,18 +462,21 @@ export function LuckyWheel(props: LuckyWheelProps) {
           onClick={props.onSpin}
           aria-label={centerLabel}
           className={cn(
-            'absolute top-1/2 left-1/2 z-10 flex size-24 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center overflow-hidden rounded-full border-[4px] text-center font-bold tracking-tight transition-all duration-200 focus-visible:ring-4 focus-visible:ring-amber-200/75 focus-visible:outline-none sm:size-[104px]',
+            'absolute top-1/2 left-1/2 z-10 flex size-24 -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center overflow-hidden rounded-full border-[3.5px] text-center font-bold tracking-tight transition-all duration-200 focus-visible:ring-4 focus-visible:ring-amber-200/75 focus-visible:outline-none sm:size-[104px]',
             isInteractive
-              ? 'activity-hub-pulse cursor-pointer border-[#FCE29A] bg-[radial-gradient(circle_at_35%_24%,#FB7185_0%,#DC2626_38%,#A61221_78%,#6E0B15_100%)] text-[#FFFDF5] ring-2 ring-[#9E5F0B]/75 hover:scale-105 hover:brightness-105 active:scale-95'
-              : 'cursor-not-allowed border-amber-200/45 bg-[radial-gradient(circle_at_35%_24%,#8F565A_0%,#663136_68%,#451C20_100%)] text-amber-100/80 shadow-[0_8px_20px_rgba(48,4,10,0.4)]'
+              ? 'activity-hub-pulse cursor-pointer border-[#880D1B] bg-gradient-to-b from-[#FFF6D4] via-[#F4C452] to-[#C88418] text-[#6E1018] shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.82),0_10px_24px_-4px_rgba(58,4,10,0.52)] ring-2 ring-[#FCE29A]/90 hover:scale-105 hover:brightness-[1.03] active:scale-95'
+              : 'cursor-not-allowed border-[#6B2D33]/75 bg-gradient-to-b from-[#DFC7A0] via-[#C3A374] to-[#9E7E52] text-[#5B2126]/80 shadow-[0_8px_20px_rgba(48,4,10,0.36)] ring-2 ring-amber-200/45'
           )}
         >
-          {/* Specular dome sheen */}
+          {/* Delicate concentric engraved inner ring */}
           <span
             aria-hidden='true'
-            className='pointer-events-none absolute inset-x-3 top-1.5 h-6 rounded-full bg-gradient-to-b from-white/35 to-transparent'
+            className={cn(
+              'pointer-events-none absolute inset-[4px] rounded-full border',
+              isInteractive ? 'border-[#FFFDF5]/65' : 'border-[#FFFDF5]/30'
+            )}
           />
-          <span className='relative z-10 px-2 text-sm leading-tight drop-shadow-[0_1px_2px_rgba(74,8,16,0.55)] sm:text-[15.5px]'>
+          <span className='relative z-10 px-2 text-sm leading-tight sm:text-[15.5px]'>
             {centerLabel}
           </span>
         </button>

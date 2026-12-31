@@ -653,6 +653,7 @@
     "Automatically replaces upstream callback URLs with the server address.": "Automatically replaces upstream callback URLs with the server address.",
     "Automatically selects the best available group with circuit breaker mechanism": "Automatically selects the best available group with circuit breaker mechanism",
     "Automatically sync model list when upstream changes are detected": "Automatically sync model list when upstream changes are detected",
+    "Automatically synced with the top navigation menu bar. Leave empty to use the default title.": "Automatically synced with the top navigation menu bar. Leave empty to use the default title.",
     "Availability": "Availability",
     "Availability · last {{count}} records": "Availability · last {{count}} records",
     "Availability (last 24h)": "Availability (last 24h)",

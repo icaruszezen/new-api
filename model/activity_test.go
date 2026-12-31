@@ -829,3 +829,29 @@ func TestActivityDrawFallbackPrizeFixedRangeDegradeAndFilters(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, beforeSummary.DailyFreeRemaining, afterSummary.DailyFreeRemaining, "failed wallet credit must roll back draw consumption")
 }
+
+func TestActivityTitleAndMenuTitleSync(t *testing.T) {
+	_ = setupActivityTestDB(t)
+
+	// Saving Title with an empty or mismatched MenuTitle syncs both to Title.
+	saved, err := SaveActivityConfig(&ActivityConfig{
+		Visible:   false,
+		Title:     "新春鸿运大转盘",
+		MenuTitle: "旧菜单名",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "新春鸿运大转盘", saved.Title)
+	assert.Equal(t, "新春鸿运大转盘", saved.MenuTitle)
+	assert.Equal(t, "新春鸿运大转盘", GetActivityStatusSummary().MenuTitle)
+
+	// Legacy caller supplying only MenuTitle mirrors it into Title.
+	savedLegacy, err := SaveActivityConfig(&ActivityConfig{
+		Visible:   false,
+		Title:     "",
+		MenuTitle: "Spring Wheel",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, "Spring Wheel", savedLegacy.Title)
+	assert.Equal(t, "Spring Wheel", savedLegacy.MenuTitle)
+	assert.Equal(t, "Spring Wheel", GetActivityStatusSummary().MenuTitle)
+}

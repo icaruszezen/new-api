@@ -718,13 +718,100 @@ const markdownParser = new Marked({
 
 markdownParser.use(...markdownExtensions)
 
-function addExternalLinkAttributes(html: string): string {
+const SAFE_INLINE_STYLE_PROPERTIES = new Set([
+  'background-color',
+  'border',
+  'border-bottom',
+  'border-bottom-color',
+  'border-bottom-style',
+  'border-bottom-width',
+  'border-color',
+  'border-left',
+  'border-left-color',
+  'border-left-style',
+  'border-left-width',
+  'border-right',
+  'border-right-color',
+  'border-right-style',
+  'border-right-width',
+  'border-style',
+  'border-top',
+  'border-top-color',
+  'border-top-style',
+  'border-top-width',
+  'border-width',
+  'bottom',
+  'color',
+  'font-size',
+  'font-style',
+  'font-weight',
+  'height',
+  'left',
+  'line-height',
+  'margin',
+  'margin-bottom',
+  'margin-left',
+  'margin-right',
+  'margin-top',
+  'max-height',
+  'max-width',
+  'min-height',
+  'min-width',
+  'padding',
+  'padding-bottom',
+  'padding-left',
+  'padding-right',
+  'padding-top',
+  'position',
+  'right',
+  'text-align',
+  'top',
+  'vertical-align',
+  'width',
+])
+
+const UNSAFE_CSS_VALUE_PATTERN =
+  /url\s*\(|expression\s*\(|@import|javascript:|vbscript:|behavior\s*:|-moz-binding|\\|\/\*/i
+
+function sanitizeInlineStyle(rawStyle: string): string {
+  const safeDeclarations: string[] = []
+  for (const part of rawStyle.split(';')) {
+    const colonIdx = part.indexOf(':')
+    if (colonIdx <= 0) {
+      continue
+    }
+    const prop = part.slice(0, colonIdx).trim().toLowerCase()
+    const val = part.slice(colonIdx + 1).trim()
+    if (!prop || !val || !SAFE_INLINE_STYLE_PROPERTIES.has(prop)) {
+      continue
+    }
+    if (UNSAFE_CSS_VALUE_PATTERN.test(val)) {
+      continue
+    }
+    if (prop === 'position' && val.toLowerCase() !== 'relative' && val.toLowerCase() !== 'static') {
+      continue
+    }
+    safeDeclarations.push(`${prop}:${val}`)
+  }
+  return safeDeclarations.join(';')
+}
+
+function postProcessSanitizedHtml(html: string): string {
   if (typeof window === 'undefined') {
     return html
   }
 
   const template = document.createElement('template')
   template.innerHTML = html
+
+  template.content.querySelectorAll('[style]').forEach((el) => {
+    const cleaned = sanitizeInlineStyle(el.getAttribute('style') ?? '')
+    if (cleaned) {
+      el.setAttribute('style', cleaned)
+    } else {
+      el.removeAttribute('style')
+    }
+  })
 
   template.content.querySelectorAll('a[href]').forEach((link) => {
     link.setAttribute('target', '_blank')
@@ -741,7 +828,7 @@ function renderMarkdown(markdown: string, breaks = false): string {
   })
   const html = DOMPurify.sanitize(parsedHtml, sanitizeOptions)
 
-  return addExternalLinkAttributes(html)
+  return postProcessSanitizedHtml(html)
 }
 
 export function Markdown(props: MarkdownProps) {

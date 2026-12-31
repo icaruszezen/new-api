@@ -773,6 +773,7 @@ func applyRegistrationRewards(userId int, inviterId int) {
 		RecordLog(userId, LogTypeSystem, fmt.Sprintf("使用邀请码赠送 %s", logger.LogQuota(common.QuotaForInvitee)))
 	}
 	IssueInviteRegisterRebate(inviterId, userId)
+	HandleActivityInviteRegistration(inviterId, userId)
 }
 
 func (user *User) FinishInsert(inviterId int) {

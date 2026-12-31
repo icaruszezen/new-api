@@ -88,6 +88,7 @@ const NEXT_CONSOLE_PATH_PREFIXES = [
   '/models',
   '/users',
   '/redemption-codes',
+  '/activity-management',
   '/subscriptions',
   '/system-info',
   '/system-settings',

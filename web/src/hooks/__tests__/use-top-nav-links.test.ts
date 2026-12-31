@@ -147,3 +147,39 @@ describe('useTopNavLinks IQ check', () => {
     expect(result.current.map((link) => link.title)).not.toContain('IQ Check')
   })
 })
+
+describe('useTopNavLinks activity entry', () => {
+  afterEach(() => {
+    setUiSkin('classic')
+    mockStatus = null
+  })
+
+  test('shows Activity link requiring auth when activity_visible is true on classic and next skins', () => {
+    mockStatus = {
+      activity_visible: true,
+      activity_menu_title: 'Spring Spin',
+    }
+
+    setUiSkin('classic')
+    const classicResult = renderHook(() => useTopNavLinks()).result
+    expect(classicResult.current).toContainEqual({
+      title: 'Spring Spin',
+      href: '/activity',
+      requiresAuth: true,
+    })
+
+    setUiSkin('next')
+    const nextResult = renderHook(() => useTopNavLinks()).result
+    expect(nextResult.current).toContainEqual({
+      title: 'Spring Spin',
+      href: '/activity',
+      requiresAuth: true,
+    })
+  })
+
+  test('hides Activity link when activity_visible is false', () => {
+    mockStatus = { activity_visible: false }
+    const { result } = renderHook(() => useTopNavLinks())
+    expect(result.current.map((link) => link.href)).not.toContain('/activity')
+  })
+})

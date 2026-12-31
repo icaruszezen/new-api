@@ -24,6 +24,7 @@ import {
   FileText,
   FlaskConical,
   Gauge,
+  Gift,
   Headset,
   HeartPulse,
   Key,
@@ -197,6 +198,11 @@ export function useSidebarData(): SidebarData {
             title: t('Redemption Codes'),
             url: '/redemption-codes',
             icon: Ticket,
+          },
+          {
+            title: t('Activity Management'),
+            url: '/activity-management',
+            icon: Gift,
           },
           {
             title: t('Subscriptions'),

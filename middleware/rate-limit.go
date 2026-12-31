@@ -292,6 +292,9 @@ func SearchRateLimit() func(c *gin.Context) {
 const (
 	ticketWriteRateLimitNum      = 20
 	ticketWriteRateLimitDuration = 600
+
+	activityImageRateLimitNum      = 120
+	activityImageRateLimitDuration = 60
 )
 
 // TicketWriteRateLimit limits ticket create / reply / close requests per user
@@ -299,6 +302,14 @@ const (
 // decode and store. Must be used after UserAuth.
 func TicketWriteRateLimit() func(c *gin.Context) {
 	return userRateLimitFactory(ticketWriteRateLimitNum, ticketWriteRateLimitDuration, "TK")
+}
+
+// ActivityImageRateLimit limits authenticated prize image downloads per user
+// (mark AI, 120 req / 60s) so multi-prize wheels and shared NAT IPs are not
+// throttled by the IP-wide DownloadRateLimit while still bounding single-user
+// abuse. Must be used after UserAuth.
+func ActivityImageRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(activityImageRateLimitNum, activityImageRateLimitDuration, "AI")
 }
 
 const channelMonitoringStatusRateLimitMark = "CM"

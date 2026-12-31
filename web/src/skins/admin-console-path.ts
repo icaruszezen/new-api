@@ -28,6 +28,7 @@ const ADMIN_CONSOLE_PATHS = [
   '/models',
   '/users',
   '/redemption-codes',
+  '/activity-management',
   '/subscriptions',
   '/system-info',
   '/system-settings',

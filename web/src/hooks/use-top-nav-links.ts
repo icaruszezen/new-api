@@ -92,6 +92,19 @@ export function useTopNavLinks(): TopNavLink[] {
     links.push({ title: t('Rankings'), href: '/rankings', requiresAuth })
   }
 
+  // Activity wheel entry (visible across both classic and next skins when enabled)
+  if (status?.activity_visible === true) {
+    const customTitle =
+      typeof status.activity_menu_title === 'string'
+        ? status.activity_menu_title.trim()
+        : ''
+    links.push({
+      title: customTitle || t('Activity'),
+      href: '/activity',
+      requiresAuth: !isAuthed,
+    })
+  }
+
   // Channel monitoring is a next-skin surface and only appears once an admin
   // has turned the public status page on.
   if (uiSkin === 'next' && status?.channel_monitoring_enabled === true) {

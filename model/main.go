@@ -309,6 +309,15 @@ func migrateDB() error {
 		&Ticket{},
 		&TicketMessage{},
 		&TicketAttachment{},
+		&ActivityConfig{},
+		&ActivityPrize{},
+		&ActivityPrizeImage{},
+		&ActivityUserRoundState{},
+		&ActivityDailyUsage{},
+		&ActivityInviteGrant{},
+		&ActivityTopupGrant{},
+		&ActivityChanceLog{},
+		&ActivityDrawRecord{},
 	)
 	if err != nil {
 		return err
@@ -388,6 +397,15 @@ func migrateDBFast() error {
 		{&Ticket{}, "Ticket"},
 		{&TicketMessage{}, "TicketMessage"},
 		{&TicketAttachment{}, "TicketAttachment"},
+		{&ActivityConfig{}, "ActivityConfig"},
+		{&ActivityPrize{}, "ActivityPrize"},
+		{&ActivityPrizeImage{}, "ActivityPrizeImage"},
+		{&ActivityUserRoundState{}, "ActivityUserRoundState"},
+		{&ActivityDailyUsage{}, "ActivityDailyUsage"},
+		{&ActivityInviteGrant{}, "ActivityInviteGrant"},
+		{&ActivityTopupGrant{}, "ActivityTopupGrant"},
+		{&ActivityChanceLog{}, "ActivityChanceLog"},
+		{&ActivityDrawRecord{}, "ActivityDrawRecord"},
 	}
 	// 动态计算migration数量，确保errChan缓冲区足够大
 	errChan := make(chan error, len(migrations))

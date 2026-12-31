@@ -26,7 +26,10 @@ import (
 
 func setupActivityControllerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	prevTranslate := common.TranslateMessage
+	t.Cleanup(func() { common.TranslateMessage = prevTranslate })
 	require.NoError(t, i18n.Init())
+	common.TranslateMessage = i18n.T
 	gin.SetMode(gin.TestMode)
 	prevDB, prevLogDB := model.DB, model.LOG_DB
 	prevRedis := common.RedisEnabled

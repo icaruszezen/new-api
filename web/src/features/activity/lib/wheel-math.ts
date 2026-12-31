@@ -16,7 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ACTIVITY_WHEEL_PALETTE } from '../constants'
+import {
+  ACTIVITY_THANKS_SECTOR_COLOR,
+  ACTIVITY_WHEEL_PALETTE,
+} from '../constants'
 import type { ActivityPrize } from '../types'
 
 const HEX_COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/
@@ -30,9 +33,28 @@ export function getPrizeSectorColor(
     return trimmed
   }
   if (prize.type === 'thanks') {
-    return '#64748B'
+    return ACTIVITY_THANKS_SECTOR_COLOR
   }
   return ACTIVITY_WHEEL_PALETTE[index % ACTIVITY_WHEEL_PALETTE.length]
+}
+
+export function isLightHexColor(hexColor: string): boolean {
+  const trimmed = hexColor.trim()
+  if (!HEX_COLOR_PATTERN.test(trimmed)) {
+    return false
+  }
+  const r = Number.parseInt(trimmed.slice(1, 3), 16) / 255
+  const g = Number.parseInt(trimmed.slice(3, 5), 16) / 255
+  const b = Number.parseInt(trimmed.slice(5, 7), 16) / 255
+  const toLinear = (channel: number) =>
+    channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  const luminance =
+    0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b)
+  return luminance > 0.42
+}
+
+export function getSectorTextColor(sectorColor: string): string {
+  return isLightHexColor(sectorColor) ? '#7A161E' : '#FFFDF7'
 }
 
 export function polarToCartesian(

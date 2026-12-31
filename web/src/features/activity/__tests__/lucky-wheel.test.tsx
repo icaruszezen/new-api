@@ -36,7 +36,7 @@ const SAMPLE_PRIZES: ActivityPrize[] = [
     remaining_stock: 3,
     unlimited_stock: false,
     image_id: 0,
-    color: '#E11D48',
+    color: '#C81E2B',
     sort_order: 0,
   },
   {
@@ -51,7 +51,7 @@ const SAMPLE_PRIZES: ActivityPrize[] = [
     remaining_stock: -1,
     unlimited_stock: true,
     image_id: 0,
-    color: '#64748B',
+    color: '#FFF5E1',
     sort_order: 1,
   },
 ]
@@ -101,9 +101,9 @@ describe('LuckyWheel', () => {
     expect(onSpin).not.toHaveBeenCalled()
   })
 
-  test('disables spin button while spinning', () => {
+  test('disables spin button while spinning and switches marquee bulbs to chase mode', () => {
     const onSpin = vi.fn()
-    renderWheel(
+    const { container } = renderWheel(
       <LuckyWheel
         prizes={SAMPLE_PRIZES}
         rotation={1800}
@@ -115,6 +115,25 @@ describe('LuckyWheel', () => {
 
     const spinBtn = screen.getByRole('button', { name: 'Spinning' })
     expect(spinBtn).toBeDisabled()
+
+    const bulbs = container.querySelectorAll('[data-slot="lucky-wheel-bulb"]')
+    expect(bulbs.length).toBe(24)
+    expect(bulbs[0]).toHaveClass('activity-bulb-chase')
+  })
+
+  test('adapts sector label text color to contrast dark crimson and light champagne sectors', () => {
+    renderWheel(
+      <LuckyWheel
+        prizes={SAMPLE_PRIZES}
+        rotation={0}
+        spinning={false}
+        disabled={false}
+        onSpin={vi.fn()}
+      />
+    )
+
+    expect(screen.getByText('Keyboard')).toHaveAttribute('fill', '#FFFDF7')
+    expect(screen.getByText('Thanks')).toHaveAttribute('fill', '#7A161E')
   })
 
   test('displays guaranteed prize name on thanks sectors when fallback is enabled', () => {

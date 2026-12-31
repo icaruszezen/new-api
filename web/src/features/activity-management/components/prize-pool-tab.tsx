@@ -61,6 +61,7 @@ import {
 import { PrizeImage } from '@/features/activity/components/prize-image'
 import {
   ACTIVITY_QUERY_KEYS,
+  ACTIVITY_THANKS_SECTOR_COLOR,
   ACTIVITY_WHEEL_PALETTE,
 } from '@/features/activity/constants'
 import type {
@@ -287,7 +288,7 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
           remaining_manually_edited: false,
           image_id: 0,
           color: isThanks
-            ? '#64748B'
+            ? ACTIVITY_THANKS_SECTOR_COLOR
             : ACTIVITY_WHEEL_PALETTE[idx % ACTIVITY_WHEEL_PALETTE.length],
         },
       ]

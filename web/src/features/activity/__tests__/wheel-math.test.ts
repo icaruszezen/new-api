@@ -18,10 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { describe, expect, test } from 'vitest'
 
+import { ACTIVITY_THANKS_SECTOR_COLOR } from '../constants'
 import {
   computeSpinTargetAngle,
   formatCountdownParts,
   getPrizeSectorColor,
+  getSectorTextColor,
+  isLightHexColor,
   truncateSectorLabel,
 } from '../lib/wheel-math'
 
@@ -61,16 +64,27 @@ describe('wheel-math', () => {
     })
   })
 
-  test('getPrizeSectorColor prefers valid hex, falls back to slate for thanks, and uses palette otherwise', () => {
+  test('getPrizeSectorColor prefers valid hex, falls back to warm champagne for thanks, and uses festive palette otherwise', () => {
     expect(getPrizeSectorColor({ color: '#12AB34', type: 'manual' }, 0)).toBe(
       '#12AB34'
     )
     expect(getPrizeSectorColor({ color: 'invalid', type: 'thanks' }, 0)).toBe(
-      '#64748B'
+      ACTIVITY_THANKS_SECTOR_COLOR
     )
     expect(getPrizeSectorColor({ color: '', type: 'quota' }, 1)).toMatch(
       /^#[0-9A-F]{6}$/i
     )
+  })
+
+  test('getSectorTextColor chooses high-contrast dark burgundy on light/champagne sectors and warm ivory on dark/red sectors', () => {
+    expect(isLightHexColor('#FFF5E1')).toBe(true)
+    expect(isLightHexColor('#FDE6B8')).toBe(true)
+    expect(isLightHexColor('#C81E2B')).toBe(false)
+    expect(isLightHexColor('#9E1422')).toBe(false)
+    expect(isLightHexColor('invalid')).toBe(false)
+
+    expect(getSectorTextColor('#FFF5E1')).toBe('#7A161E')
+    expect(getSectorTextColor('#C81E2B')).toBe('#FFFDF7')
   })
 
   test('truncateSectorLabel shortens long labels with ellipsis', () => {

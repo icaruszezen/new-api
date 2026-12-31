@@ -25,13 +25,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { formatQuotaWithCurrency } from '@/lib/currency'
 import dayjs from '@/lib/dayjs'
 import { cn } from '@/lib/utils'
-import {
-  CONSOLE_GLASS_CARD_CLASS,
-  CONSOLE_SECONDARY_BUTTON_CLASS,
-} from '@/skins/next/console/home/lib/surface'
 
 import { getSelfActivityRecords } from '../api'
 import { ACTIVITY_CLAIM_STATUS, ACTIVITY_QUERY_KEYS } from '../constants'
+import {
+  ACTIVITY_OUTLINE_BUTTON_CLASS,
+  ACTIVITY_WARM_CARD_CLASS,
+} from '../lib/surface'
 import type { ActivityDrawRecord } from '../types'
 import { PrizeImage } from './prize-image'
 
@@ -52,10 +52,10 @@ function RecordStatusPill(props: { record: ActivityDrawRecord }) {
   }
   if (props.record.claim_status === ACTIVITY_CLAIM_STATUS.AUTO_ISSUED) {
     return (
-      <span className='inline-flex items-center gap-1.5 rounded-full bg-teal-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300'>
+      <span className='inline-flex items-center gap-1.5 rounded-full border border-red-300/45 bg-red-500/10 px-2.5 py-0.5 text-[11.5px] font-medium text-[#B91C1C] dark:border-red-400/25 dark:bg-red-500/18 dark:text-rose-200'>
         <span
           aria-hidden='true'
-          className='size-1.5 rounded-full bg-teal-500 dark:bg-teal-400'
+          className='size-1.5 rounded-full bg-[#DC2626] dark:bg-rose-400'
         />
         {t('Auto Issued')}
       </span>
@@ -63,7 +63,7 @@ function RecordStatusPill(props: { record: ActivityDrawRecord }) {
   }
   if (props.record.claim_status === ACTIVITY_CLAIM_STATUS.PENDING) {
     return (
-      <span className='inline-flex items-center gap-1.5 rounded-full bg-amber-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-amber-700 dark:bg-amber-400/15 dark:text-amber-300'>
+      <span className='inline-flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-amber-500/12 px-2.5 py-0.5 text-[11.5px] font-medium text-amber-800 dark:border-amber-300/25 dark:bg-amber-400/15 dark:text-amber-200'>
         <span
           aria-hidden='true'
           className='size-1.5 rounded-full bg-amber-500 dark:bg-amber-400'
@@ -73,7 +73,7 @@ function RecordStatusPill(props: { record: ActivityDrawRecord }) {
     )
   }
   return (
-    <span className='inline-flex items-center rounded-full bg-slate-100/90 px-2.5 py-0.5 text-[11.5px] font-medium text-slate-600 dark:bg-white/[0.06] dark:text-slate-300'>
+    <span className='inline-flex items-center rounded-full bg-rose-100/70 px-2.5 py-0.5 text-[11.5px] font-medium text-rose-900/70 dark:bg-white/[0.06] dark:text-rose-200/75'>
       {t('Thanks')}
     </span>
   )
@@ -102,13 +102,19 @@ export function MyRecordsCard() {
   return (
     <section
       data-slot='next-activity-records'
-      className={cn(CONSOLE_GLASS_CARD_CLASS, 'overflow-hidden')}
+      className={cn(ACTIVITY_WARM_CARD_CLASS, 'overflow-hidden')}
     >
       <div className='flex flex-wrap items-start justify-between gap-3 px-5 py-5 sm:px-6'>
         <div className='min-w-0'>
-          <h2 className='text-foreground text-base font-semibold tracking-tight'>
-            {t('My Winning Records')}
-          </h2>
+          <div className='flex items-center gap-2'>
+            <span
+              aria-hidden='true'
+              className='h-4 w-1 rounded-full bg-gradient-to-b from-[#DC2626] to-[#F59E0B]'
+            />
+            <h2 className='text-foreground text-base font-semibold tracking-tight'>
+              {t('My Winning Records')}
+            </h2>
+          </div>
           <p className='text-muted-foreground mt-1 text-xs sm:text-sm'>
             {t(
               'Copy your redeem code and contact an administrator to claim physical or manual gifts.'
@@ -118,7 +124,7 @@ export function MyRecordsCard() {
         <div
           role='group'
           aria-label={t('My Winning Records')}
-          className='flex shrink-0 gap-1 rounded-[10px] border border-slate-200/70 bg-slate-100/75 p-1 dark:border-white/[0.06] dark:bg-[#0c1320]/70'
+          className='flex shrink-0 gap-1 rounded-full border border-red-200/65 bg-[#FFF4EE] p-1 dark:border-amber-200/12 dark:bg-[#14070B]'
         >
           <button
             type='button'
@@ -128,10 +134,10 @@ export function MyRecordsCard() {
               setPage(1)
             }}
             className={cn(
-              'cursor-pointer rounded-[7px] px-2.5 py-1 text-xs font-medium transition-colors',
+              'cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors',
               onlyWinners
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-[#1a2436] dark:text-white'
-                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                ? 'bg-gradient-to-b from-[#DC2626] to-[#B91C1C] text-amber-50 shadow-xs'
+                : 'text-rose-900/65 hover:text-[#991B1B] dark:text-amber-100/65 dark:hover:text-amber-100'
             )}
           >
             {t('Winners only')}
@@ -144,10 +150,10 @@ export function MyRecordsCard() {
               setPage(1)
             }}
             className={cn(
-              'cursor-pointer rounded-[7px] px-2.5 py-1 text-xs font-medium transition-colors',
+              'cursor-pointer rounded-full px-3 py-1 text-xs font-semibold transition-colors',
               !onlyWinners
-                ? 'bg-white text-slate-900 shadow-xs dark:bg-[#1a2436] dark:text-white'
-                : 'text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                ? 'bg-gradient-to-b from-[#DC2626] to-[#B91C1C] text-amber-50 shadow-xs'
+                : 'text-rose-900/65 hover:text-[#991B1B] dark:text-amber-100/65 dark:hover:text-amber-100'
             )}
           >
             {t('All')}
@@ -155,7 +161,7 @@ export function MyRecordsCard() {
         </div>
       </div>
 
-      <div className='border-t border-slate-200/70 dark:border-white/[0.07]'>
+      <div className='border-t border-red-200/50 dark:border-amber-200/10'>
         {query.isLoading && (
           <div className='space-y-3 p-5 sm:p-6'>
             <Skeleton className='h-12 w-full rounded-[10px]' />
@@ -174,7 +180,7 @@ export function MyRecordsCard() {
             <div className='overflow-x-auto'>
               <table className='w-full min-w-[34rem] text-left text-sm'>
                 <thead>
-                  <tr className='text-muted-foreground border-b border-slate-200/60 bg-slate-50/55 text-xs dark:border-white/[0.06] dark:bg-white/[0.02]'>
+                  <tr className='text-muted-foreground border-b border-red-200/45 bg-[#FFF7F3]/85 text-xs dark:border-amber-200/8 dark:bg-white/[0.025]'>
                     <th className='px-5 py-2.5 font-medium sm:px-6'>
                       {t('Prize')}
                     </th>
@@ -187,11 +193,11 @@ export function MyRecordsCard() {
                     </th>
                   </tr>
                 </thead>
-                <tbody className='divide-y divide-slate-200/60 dark:divide-white/[0.06]'>
+                <tbody className='divide-y divide-red-200/40 dark:divide-amber-200/8'>
                   {items.map((record) => (
                     <tr
                       key={record.id}
-                      className='transition-colors hover:bg-slate-50/60 dark:hover:bg-white/[0.025]'
+                      className='transition-colors hover:bg-[#FFF6F0]/75 dark:hover:bg-white/[0.03]'
                     >
                       <td className='px-5 py-3.5 sm:px-6'>
                         <div className='flex items-center gap-3'>
@@ -200,7 +206,7 @@ export function MyRecordsCard() {
                             name={record.prize_name}
                             type={record.prize_type}
                             isFallback={Boolean(record.is_fallback)}
-                            className='size-9 rounded-[8px]'
+                            className='size-9 rounded-[9px]'
                             iconClassName='size-4'
                           />
                           <div className='min-w-0'>
@@ -209,7 +215,7 @@ export function MyRecordsCard() {
                                 {record.prize_name || t('Guaranteed Prize')}
                               </p>
                               {record.is_fallback && (
-                                <span className='inline-flex items-center rounded-full bg-teal-500/12 px-2 py-0.5 text-[10.5px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300'>
+                                <span className='inline-flex items-center rounded-full border border-amber-400/40 bg-amber-500/12 px-2 py-0.5 text-[10.5px] font-semibold text-amber-800 dark:border-amber-300/25 dark:bg-amber-400/15 dark:text-amber-200'>
                                   {t('Guaranteed')}
                                 </span>
                               )}
@@ -234,12 +240,12 @@ export function MyRecordsCard() {
                       <td className='px-4 py-3.5'>
                         {record.redeem_code ? (
                           <div className='flex items-center gap-1.5'>
-                            <code className='rounded-[6px] border border-slate-200/80 bg-slate-50/90 px-2 py-0.5 font-mono text-xs font-semibold text-slate-800 dark:border-white/[0.08] dark:bg-[#0c1320]/80 dark:text-slate-200'>
+                            <code className='rounded-[7px] border border-amber-300/65 bg-amber-50/75 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#881337] dark:border-amber-300/25 dark:bg-[#14070B] dark:text-amber-100'>
                               {record.redeem_code}
                             </code>
                             <CopyButton
                               value={record.redeem_code}
-                              className='size-7 rounded-[6px]'
+                              className='size-7 rounded-[7px]'
                             />
                           </div>
                         ) : (
@@ -263,7 +269,7 @@ export function MyRecordsCard() {
             </div>
 
             {totalPages > 1 && (
-              <div className='flex items-center justify-between border-t border-slate-200/70 px-5 py-3 sm:px-6 dark:border-white/[0.07]'>
+              <div className='flex items-center justify-between border-t border-red-200/50 px-5 py-3 sm:px-6 dark:border-amber-200/10'>
                 <span className='text-muted-foreground text-xs tabular-nums'>
                   {t('Page {{page}} of {{total}}', {
                     page,
@@ -275,10 +281,7 @@ export function MyRecordsCard() {
                     type='button'
                     disabled={page <= 1}
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className={cn(
-                      CONSOLE_SECONDARY_BUTTON_CLASS,
-                      'h-8 px-3 text-xs'
-                    )}
+                    className={ACTIVITY_OUTLINE_BUTTON_CLASS}
                   >
                     {t('Previous')}
                   </button>
@@ -286,10 +289,7 @@ export function MyRecordsCard() {
                     type='button'
                     disabled={page >= totalPages}
                     onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className={cn(
-                      CONSOLE_SECONDARY_BUTTON_CLASS,
-                      'h-8 px-3 text-xs'
-                    )}
+                    className={ACTIVITY_OUTLINE_BUTTON_CLASS}
                   >
                     {t('Next')}
                   </button>

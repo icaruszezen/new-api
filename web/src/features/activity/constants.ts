@@ -31,19 +31,21 @@ export const ACTIVITY_PRIZE_TYPES: readonly ActivityPrizeType[] = [
   'thanks',
 ]
 
+export const ACTIVITY_THANKS_SECTOR_COLOR = '#F3DFC8'
+
 export const ACTIVITY_WHEEL_PALETTE = [
-  '#14B8A6',
-  '#6366F1',
-  '#F43F5E',
-  '#F59E0B',
-  '#0EA5E9',
-  '#8B5CF6',
-  '#10B981',
-  '#F97316',
-  '#06B6D4',
-  '#EC4899',
-  '#3B82F6',
-  '#84CC16',
+  '#C81E2B',
+  '#FFF5E1',
+  '#E03131',
+  '#FDE6B8',
+  '#9E1422',
+  '#FFEBD2',
+  '#C2410C',
+  '#FBE3A4',
+  '#B91C1C',
+  '#FFF1E6',
+  '#B45309',
+  '#FDE2CC',
 ] as const
 
 export const ACTIVITY_ACCEPTED_IMAGE_TYPES = [

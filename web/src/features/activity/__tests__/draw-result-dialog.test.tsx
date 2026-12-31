@@ -40,7 +40,7 @@ function buildResult(
       remaining_stock: -1,
       unlimited_stock: true,
       image_id: 0,
-      color: '#64748B',
+      color: '#F3DFC8',
       sort_order: 0,
     },
     record: {
@@ -93,8 +93,8 @@ function renderDialog(result: ActivityDrawResult) {
   )
 }
 
-describe('DrawResultDialog guaranteed consolation prize rendering', () => {
-  test('renders guaranteed prize title, badge, and credited banner when is_fallback is true', () => {
+describe('DrawResultDialog festive and consolation prize rendering', () => {
+  test('renders festive celebratory header, confetti, badge, and credited banner when is_fallback is true', () => {
     renderDialog(
       buildResult({
         prize_name: 'Sunshine Bonus',
@@ -111,9 +111,36 @@ describe('DrawResultDialog guaranteed consolation prize rendering', () => {
     expect(
       screen.getByText(/Automatically credited to your account:/)
     ).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="draw-result-header-festive"]')
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="draw-result-confetti"]')
+    ).toBeInTheDocument()
   })
 
-  test('renders plain thanks state without credited banner when is_fallback is false', () => {
+  test('renders gilded redeem code voucher for manual gift winners', () => {
+    renderDialog(
+      buildResult({
+        prize_name: 'Mechanical Keyboard',
+        prize_type: 'manual',
+        prize_quota: 0,
+        redeem_code: 'ACT-8888-9999',
+        claim_status: 1,
+      })
+    )
+
+    expect(
+      screen.getByText('Congratulations! You won a prize')
+    ).toBeInTheDocument()
+    expect(screen.getByText('Mechanical Keyboard')).toBeInTheDocument()
+    expect(screen.getByText('ACT-8888-9999')).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="draw-result-confetti"]')
+    ).toBeInTheDocument()
+  })
+
+  test('renders calm header without confetti or credited banner when plain thanks is drawn', () => {
     renderDialog(
       buildResult({
         prize_name: 'Thanks',
@@ -128,6 +155,12 @@ describe('DrawResultDialog guaranteed consolation prize rendering', () => {
     expect(screen.queryByText('Guaranteed')).not.toBeInTheDocument()
     expect(
       screen.queryByText(/Automatically credited to your account:/)
+    ).not.toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="draw-result-header-calm"]')
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="draw-result-confetti"]')
     ).not.toBeInTheDocument()
   })
 })

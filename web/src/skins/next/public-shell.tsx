@@ -27,6 +27,7 @@ type NextPublicShellProps = {
   children: ReactNode
   atmosphere?: ReactNode
   alwaysLandingMotion?: boolean
+  fullBleed?: boolean
 }
 
 /**
@@ -57,7 +58,13 @@ export function NextPublicShell(props: NextPublicShellProps) {
     >
       {props.atmosphere}
       <MinimalHeader />
-      <main className={`${PUBLIC_MEASURE_CLASS} flex flex-1 flex-col`}>
+      <main
+        className={
+          props.fullBleed
+            ? 'flex w-full flex-1 flex-col'
+            : `${PUBLIC_MEASURE_CLASS} flex flex-1 flex-col`
+        }
+      >
         {props.children}
       </main>
       <MinimalFooter />

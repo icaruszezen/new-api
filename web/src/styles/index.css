@@ -1111,3 +1111,210 @@ For commercial licensing, please contact support@quantumnous.com
     display: none;
   }
 }
+
+/* ── Festive Red & Gold Activity Theme ── */
+.activity-festive-atmosphere {
+  background-color: #fffaf5;
+  background-image:
+    radial-gradient(
+      ellipse 60% 44% at 12% 76%,
+      rgb(254 215 170 / 0.28) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 56% 42% at 88% 82%,
+      rgb(254 202 202 / 0.26) 0%,
+      transparent 68%
+    ),
+    linear-gradient(180deg, #fff9f5 0%, #fffbf7 52%, #fff5ef 100%);
+}
+
+.dark .activity-festive-atmosphere {
+  background-color: #12080b;
+  background-image:
+    radial-gradient(
+      ellipse 58% 46% at 14% 78%,
+      rgb(185 28 28 / 0.14) 0%,
+      transparent 68%
+    ),
+    radial-gradient(
+      ellipse 52% 44% at 86% 84%,
+      rgb(217 119 6 / 0.1) 0%,
+      transparent 68%
+    ),
+    linear-gradient(180deg, #14080c 0%, #11070a 56%, #18090e 100%);
+}
+
+.activity-hero-stage {
+  background-color: #b11226;
+  background-image:
+    radial-gradient(
+      ellipse 64% 56% at 24% 26%,
+      rgb(251 191 36 / 0.22) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      ellipse 54% 52% at 78% 18%,
+      rgb(248 113 113 / 0.24) 0%,
+      transparent 60%
+    ),
+    radial-gradient(
+      ellipse 70% 62% at 50% 68%,
+      rgb(220 38 38 / 0.42) 0%,
+      transparent 72%
+    ),
+    linear-gradient(152deg, #c81e2b 0%, #b11226 48%, #840c1c 100%);
+}
+
+.dark .activity-hero-stage {
+  background-color: #2b070e;
+  background-image:
+    radial-gradient(
+      ellipse 60% 54% at 26% 28%,
+      rgb(245 158 11 / 0.16) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      ellipse 54% 52% at 78% 20%,
+      rgb(220 38 38 / 0.24) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      ellipse 74% 64% at 50% 72%,
+      rgb(153 27 27 / 0.34) 0%,
+      transparent 72%
+    ),
+    linear-gradient(155deg, #590d19 0%, #3a0812 50%, #20060c 100%);
+}
+
+@keyframes activity-bulb-twinkle {
+  0%,
+  100% {
+    opacity: 1;
+    filter: brightness(1.12);
+  }
+  50% {
+    opacity: 0.42;
+    filter: brightness(0.85);
+  }
+}
+
+@keyframes activity-bulb-chase {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  25% {
+    opacity: 1;
+  }
+}
+
+@keyframes activity-gold-shimmer {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  36%,
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+@keyframes activity-hub-glow {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 0 rgb(253 224 139 / 0.45),
+      0 12px 26px -4px rgb(88 12 18 / 0.55);
+  }
+  50% {
+    box-shadow:
+      0 0 0 9px rgb(253 224 139 / 0),
+      0 14px 30px -4px rgb(245 158 11 / 0.42);
+  }
+}
+
+@keyframes activity-pointer-tick {
+  0%,
+  100% {
+    transform: rotate(0deg);
+  }
+  35% {
+    transform: rotate(-7deg);
+  }
+  70% {
+    transform: rotate(4deg);
+  }
+}
+
+@keyframes activity-confetti-fall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14px, 0) rotate(0deg) scale(0.75);
+  }
+  18% {
+    opacity: 1;
+  }
+  82% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--confetti-dx, 14px), 112px, 0)
+      rotate(var(--confetti-rot, 240deg)) scale(0.95);
+  }
+}
+
+.activity-bulb-even {
+  animation: activity-bulb-twinkle 1.8s ease-in-out infinite;
+}
+
+.activity-bulb-odd {
+  animation: activity-bulb-twinkle 1.8s ease-in-out 0.9s infinite;
+}
+
+.activity-bulb-chase {
+  animation: activity-bulb-chase 0.48s linear infinite;
+}
+
+.activity-gold-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 44%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(255 255 255 / 0.55) 50%,
+    transparent 100%
+  );
+  pointer-events: none;
+  animation: activity-gold-shimmer 3.2s ease-in-out infinite;
+}
+
+.activity-hub-pulse {
+  animation: activity-hub-glow 2.4s ease-in-out infinite;
+}
+
+.activity-pointer-tick {
+  transform-origin: 50% 24%;
+  animation: activity-pointer-tick 0.28s ease-in-out infinite;
+}
+
+.activity-confetti-piece {
+  animation: activity-confetti-fall 2.2s cubic-bezier(0.22, 0.72, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-bulb-even,
+  .activity-bulb-odd,
+  .activity-bulb-chase,
+  .activity-gold-shimmer::after,
+  .activity-hub-pulse,
+  .activity-pointer-tick,
+  .activity-confetti-piece {
+    animation: none !important;
+  }
+  .activity-gold-shimmer::after {
+    display: none;
+  }
+}

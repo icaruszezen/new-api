@@ -65,7 +65,7 @@ export function ActivityManagement() {
           )}
         {!configQuery.isLoading && !configQuery.isError && configQuery.data && (
           <Tabs defaultValue='records' className='space-y-4'>
-            <TabsList className='flex-wrap'>
+            <TabsList className='flex-wrap gap-1 group-data-horizontal/tabs:h-auto'>
               <TabsTrigger value='records'>
                 {t('Winning Records & Verification')}
               </TabsTrigger>

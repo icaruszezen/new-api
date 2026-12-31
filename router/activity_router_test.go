@@ -117,11 +117,48 @@ func TestActivityRouterAuthBoundaries(t *testing.T) {
 	rec = doReq(http.MethodPost, "/api/activity/admin/chances/adjust", adminToken, []byte(`{"user_id":1,"delta":1}`))
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 
-	// Root user CAN update config and reset round.
-	rec = doReq(http.MethodPut, "/api/activity/admin/config", rootToken, []byte(`{"visible":false,"menu_title":"Spin"}`))
+	// Root PAT CAN read admin endpoints, but CANNOT call admin/root write endpoints (session-only).
+	rec = doReq(http.MethodGet, "/api/activity/admin/config", rootToken, nil)
 	assert.Equal(t, http.StatusOK, rec.Code)
+
+	rec = doReq(http.MethodGet, "/api/activity/admin/chances/logs", rootToken, nil)
+	assert.Equal(t, http.StatusOK, rec.Code)
+
+	rec = doReq(http.MethodPut, "/api/activity/admin/config", rootToken, []byte(`{"visible":false,"menu_title":"Spin"}`))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doReq(http.MethodPut, "/api/activity/admin/prizes", rootToken, []byte(`{"prizes":[]}`))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doReq(http.MethodPost, "/api/activity/admin/rounds/reset", rootToken, nil)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doReq(http.MethodPost, "/api/activity/admin/chances/adjust", rootToken, []byte(`{"user_id":1,"delta":1}`))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doReq(http.MethodPost, "/api/activity/admin/records/1/claim", adminToken, []byte(`{"remark":"pat"}`))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = doReq(http.MethodPost, "/api/activity/admin/records/1/revoke", adminToken, []byte(`{"remark":"pat"}`))
+	assert.Equal(t, http.StatusForbidden, rec.Code)
 
 	// PAT-authenticated user CANNOT invoke /activity/draw (requires live browser session).
 	rec = doReq(http.MethodPost, "/api/activity/draw", userToken, nil)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	// Prize image route must NOT emit conflicting Pragma/Expires no-cache headers from DisableCache.
+	img := &model.ActivityPrizeImage{
+		MimeType: "image/png",
+		Size:     4,
+		Width:    1,
+		Height:   1,
+		Sha256:   "deadbeef",
+		Data:     []byte{0x89, 0x50, 0x4e, 0x47},
+	}
+	require.NoError(t, db.Create(img).Error)
+	rec = doReq(http.MethodGet, fmt.Sprintf("/api/activity/images/%d", img.Id), adminToken, nil)
+	require.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, "private, max-age=86400", rec.Header().Get("Cache-Control"))
+	assert.Empty(t, rec.Header().Get("Pragma"))
+	assert.Empty(t, rec.Header().Get("Expires"))
 }

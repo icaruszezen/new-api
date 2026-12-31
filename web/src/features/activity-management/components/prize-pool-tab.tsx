@@ -706,6 +706,7 @@ export function PrizePoolTab(props: PrizePoolTabProps) {
                         imageId={item.image_id}
                         name={item.name || t('Prize')}
                         type={item.type}
+                        isFallback={isThanks && fallbackEnabled}
                         className='size-16 rounded-xl'
                       />
                       <div className='flex items-center gap-1'>

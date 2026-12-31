@@ -14,7 +14,15 @@ func registerActivityRoutes(apiRouter *gin.RouterGroup) {
 		userRoute.GET("/overview", controller.GetActivityOverview)
 		userRoute.GET("/records/self", controller.GetSelfActivityRecords)
 		userRoute.POST("/draw", middleware.UserCriticalRateLimit("activity-draw"), controller.DrawActivityWheel)
-		userRoute.GET("/images/:id", middleware.DownloadRateLimit(), controller.GetActivityPrizeImage)
+	}
+
+	// Prize images are immutable content-addressed blobs with ETag + private Cache-Control;
+	// keep them outside DisableCache() to avoid conflicting Pragma/Expires headers, and
+	// rate-limit per authenticated user rather than IP-wide DownloadRateLimit.
+	imageRoute := apiRouter.Group("/activity")
+	imageRoute.Use(middleware.UserAuth(), middleware.ActivityImageRateLimit())
+	{
+		imageRoute.GET("/images/:id", controller.GetActivityPrizeImage)
 	}
 
 	adminRoute := apiRouter.Group("/activity/admin")

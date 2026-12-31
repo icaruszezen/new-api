@@ -32,57 +32,77 @@ var activityImageExtensions = map[string]string{
 }
 
 func respondActivityError(c *gin.Context, err error) {
+	var i18nErr *model.ActivityI18nError
+	if errors.As(err, &i18nErr) && i18nErr.Key != "" {
+		common.ApiErrorI18n(c, i18nErr.Key, i18nErr.Data)
+		return
+	}
 	switch {
 	case errors.Is(err, model.ErrActivityDisabled):
-		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "活动暂未开放"})
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgActivityDisabled)})
 	case errors.Is(err, model.ErrActivityUserDisabled):
-		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "当前账号不可参与活动"})
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgActivityUserDisabled)})
 	case errors.Is(err, model.ErrActivityNotStarted):
-		common.ApiErrorMsg(c, "活动尚未开始")
+		common.ApiErrorI18n(c, i18n.MsgActivityNotStarted)
 	case errors.Is(err, model.ErrActivityEnded):
-		common.ApiErrorMsg(c, "活动已结束")
+		common.ApiErrorI18n(c, i18n.MsgActivityEnded)
 	case errors.Is(err, model.ErrActivityNoDrawChances):
-		common.ApiErrorMsg(c, "暂无可用抽奖次数")
+		common.ApiErrorI18n(c, i18n.MsgActivityNoDrawChances)
 	case errors.Is(err, model.ErrActivityInvalidPrizePool):
-		common.ApiErrorMsg(c, err.Error())
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidPrizePool)
 	case errors.Is(err, model.ErrActivityPrizeConflict):
-		c.JSON(http.StatusConflict, gin.H{"success": false, "message": err.Error()})
+		c.JSON(http.StatusConflict, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgActivityPrizeConflict)})
 	case errors.Is(err, service.ErrActivityInvalidConfig):
-		common.ApiErrorMsg(c, err.Error())
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidConfig)
 	case errors.Is(err, model.ErrActivityRecordNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "未找到对应的中奖记录或兑换码"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgActivityRecordNotFound)})
 	case errors.Is(err, model.ErrActivityInvalidClaimOp):
-		common.ApiErrorMsg(c, "当前记录状态不支持该操作")
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidClaimOp)
 	case errors.Is(err, model.ErrActivityImageNotFound):
-		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "奖品图片不存在"})
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgActivityImageNotFound)})
 	case errors.Is(err, model.ErrActivityUserNotFound):
-		common.ApiErrorMsg(c, "目标用户不存在")
+		common.ApiErrorI18n(c, i18n.MsgActivityUserNotFound)
 	case errors.Is(err, model.ErrActivityInsufficientDraw):
-		common.ApiErrorMsg(c, "用户当前额外抽奖次数不足，无法扣减")
+		common.ApiErrorI18n(c, i18n.MsgActivityInsufficientDraw)
 	case errors.Is(err, model.ErrActivityInvalidDelta):
-		common.ApiErrorMsg(c, "调整次数须为非零且在允许范围内的整数")
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidDelta)
 	case errors.Is(err, model.ErrTopUpQuotaLimitExceeded):
 		common.ApiErrorMsg(c, model.ErrTopUpQuotaLimitExceeded.Error())
 	case errors.Is(err, service.ErrActivityDrawInProgress):
-		common.ApiErrorMsg(c, "抽奖请求正在处理中，请稍候")
+		common.ApiErrorI18n(c, i18n.MsgActivityDrawInProgress)
 	case errors.Is(err, service.ErrTicketImageTooLarge):
-		common.ApiErrorMsg(c, fmt.Sprintf("图片过大，最大支持 %d MB", service.TicketImageMaxUploadBytes>>20))
+		common.ApiErrorI18n(c, i18n.MsgTicketImageTooLarge, map[string]any{"MaxMB": service.TicketImageMaxUploadBytes >> 20})
 	case errors.Is(err, service.ErrTicketImageType):
-		common.ApiErrorMsg(c, "仅支持 PNG、JPEG、GIF、WebP 格式图片")
+		common.ApiErrorI18n(c, i18n.MsgTicketImageInvalidType)
 	case errors.Is(err, service.ErrTicketImageDimensions):
-		common.ApiErrorMsg(c, "图片分辨率超出限制")
+		common.ApiErrorI18n(c, i18n.MsgTicketImageDimensionsTooLarge, map[string]any{
+			"MaxSide":       service.TicketImageMaxSide,
+			"MaxMegapixels": service.TicketImageMaxPixels / 1_000_000,
+			"MaxPixelsWan":  service.TicketImageMaxPixels / 10_000,
+		})
 	case errors.Is(err, service.ErrTicketImageInvalid):
-		common.ApiErrorMsg(c, "图片文件无效或已损坏")
+		common.ApiErrorI18n(c, i18n.MsgTicketImageInvalid)
 	case errors.Is(err, service.ErrTicketImageTooComplex):
-		common.ApiErrorMsg(c, "图片压缩后仍超出大小限制")
+		common.ApiErrorI18n(c, i18n.MsgTicketImageTooComplex)
 	case errors.Is(err, service.ErrTicketImageBusy):
-		common.ApiErrorMsg(c, "图片处理服务繁忙，请稍后重试")
+		common.ApiErrorI18n(c, i18n.MsgTicketImageBusy)
 	case errors.Is(err, context.Canceled):
 		c.Abort()
 	default:
 		logger.LogError(c, fmt.Sprintf("activity request failed: %v", err))
 		common.ApiErrorI18n(c, i18n.MsgDatabaseError)
 	}
+}
+
+func requireActivitySession(c *gin.Context, msgKey string) bool {
+	if _, ok := middleware.GetSessionAuthIdentity(c); !ok {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": common.TranslateMessage(c, msgKey),
+		})
+		return false
+	}
+	return true
 }
 
 func parsePositiveInt(raw string) int {
@@ -188,11 +208,7 @@ func GetSelfActivityRecords(c *gin.Context) {
 
 // DrawActivityWheel POST /api/activity/draw
 func DrawActivityWheel(c *gin.Context) {
-	if _, ok := middleware.GetSessionAuthIdentity(c); !ok {
-		c.JSON(http.StatusForbidden, gin.H{
-			"success": false,
-			"message": "请使用网页登录会话参与抽奖，不支持个人访问令牌调用",
-		})
+	if !requireActivitySession(c, i18n.MsgActivitySessionRequired) {
 		return
 	}
 
@@ -290,7 +306,7 @@ func AdminGetActivityRecords(c *gin.Context) {
 	if rawStatus := strings.TrimSpace(c.Query("claim_status")); rawStatus != "" {
 		v, err := strconv.Atoi(rawStatus)
 		if err != nil || v < model.ActivityClaimStatusNone || v > model.ActivityClaimStatusAutoIssued {
-			common.ApiErrorMsg(c, "无效的兑奖状态筛选值")
+			common.ApiErrorI18n(c, i18n.MsgActivityInvalidClaimStatusFilter)
 			return
 		}
 		filter.ClaimStatus = &v
@@ -321,7 +337,7 @@ func AdminGetActivityRecords(c *gin.Context) {
 func AdminVerifyActivityRedeemCode(c *gin.Context) {
 	code := strings.TrimSpace(c.Query("code"))
 	if code == "" {
-		common.ApiErrorMsg(c, "请输入兑换码")
+		common.ApiErrorI18n(c, i18n.MsgActivityRedeemCodeRequired)
 		return
 	}
 	record, err := model.GetActivityRecordByRedeemCode(code)
@@ -336,8 +352,11 @@ type activityClaimRequest struct {
 	Remark string `json:"remark"`
 }
 
-// AdminClaimActivityRecord POST /api/activity/admin/records/:id/claim (Admin + Root)
+// AdminClaimActivityRecord POST /api/activity/admin/records/:id/claim (Admin + Root, session-only)
 func AdminClaimActivityRecord(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	recordId := parsePositiveInt(c.Param("id"))
 	if recordId == 0 {
 		respondActivityError(c, model.ErrActivityRecordNotFound)
@@ -347,12 +366,12 @@ func AdminClaimActivityRecord(c *gin.Context) {
 	var req activityClaimRequest
 	if c.Request.ContentLength != 0 {
 		if err := common.DecodeJson(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
-			common.ApiErrorMsg(c, "请求参数格式错误")
+			common.ApiErrorI18n(c, i18n.MsgActivityInvalidParams)
 			return
 		}
 	}
 	if len([]rune(strings.TrimSpace(req.Remark))) > 500 {
-		common.ApiErrorMsg(c, "核销备注不能超过 500 个字符")
+		common.ApiErrorI18n(c, i18n.MsgActivityClaimRemarkTooLong)
 		return
 	}
 
@@ -368,8 +387,11 @@ func AdminClaimActivityRecord(c *gin.Context) {
 	common.ApiSuccess(c, record)
 }
 
-// AdminRevokeActivityRecordClaim POST /api/activity/admin/records/:id/revoke (Admin + Root)
+// AdminRevokeActivityRecordClaim POST /api/activity/admin/records/:id/revoke (Admin + Root, session-only)
 func AdminRevokeActivityRecordClaim(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	recordId := parsePositiveInt(c.Param("id"))
 	if recordId == 0 {
 		respondActivityError(c, model.ErrActivityRecordNotFound)
@@ -378,16 +400,16 @@ func AdminRevokeActivityRecordClaim(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 	var req activityClaimRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		common.ApiErrorMsg(c, "请求参数格式错误")
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidParams)
 		return
 	}
 	remark := strings.TrimSpace(req.Remark)
 	if remark == "" {
-		common.ApiErrorMsg(c, "请填写撤销核销原因")
+		common.ApiErrorI18n(c, i18n.MsgActivityRevokeReasonRequired)
 		return
 	}
 	if len([]rune(remark)) > 500 {
-		common.ApiErrorMsg(c, "撤销备注不能超过 500 个字符")
+		common.ApiErrorI18n(c, i18n.MsgActivityRevokeRemarkTooLong)
 		return
 	}
 
@@ -403,12 +425,15 @@ func AdminRevokeActivityRecordClaim(c *gin.Context) {
 	common.ApiSuccess(c, record)
 }
 
-// RootUpdateActivityConfig PUT /api/activity/admin/config (Root only)
+// RootUpdateActivityConfig PUT /api/activity/admin/config (Root only, session-only)
 func RootUpdateActivityConfig(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, activityJSONMaxBytes)
 	var req service.ActivityConfigInput
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		common.ApiErrorMsg(c, "活动配置参数格式错误")
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidConfigParams)
 		return
 	}
 	saved, err := service.SaveActivityConfig(req, c.GetInt("id"))
@@ -428,12 +453,15 @@ type rootUpdatePrizesRequest struct {
 	FallbackPrize *service.ActivityFallbackPrizeInput `json:"fallback_prize,omitempty"`
 }
 
-// RootUpdateActivityPrizes PUT /api/activity/admin/prizes (Root only)
+// RootUpdateActivityPrizes PUT /api/activity/admin/prizes (Root only, session-only)
 func RootUpdateActivityPrizes(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, activityJSONMaxBytes)
 	var req rootUpdatePrizesRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		common.ApiErrorMsg(c, "奖品列表参数格式错误")
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidPrizesParams)
 		return
 	}
 	prizes, cfg, err := service.SaveActivityPrizesWithFallback(req.Prizes, req.FallbackPrize, c.GetInt("id"))
@@ -451,11 +479,14 @@ func RootUpdateActivityPrizes(c *gin.Context) {
 	common.ApiSuccess(c, prizes)
 }
 
-// RootUploadActivityPrizeImage POST /api/activity/admin/images (Root only)
+// RootUploadActivityPrizeImage POST /api/activity/admin/images (Root only, session-only)
 func RootUploadActivityPrizeImage(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
 	if err != nil || mediaType != "multipart/form-data" {
-		common.ApiErrorMsg(c, "请使用 multipart/form-data 上传图片")
+		common.ApiErrorI18n(c, i18n.MsgActivityUploadMultipartRequired)
 		return
 	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, activityImageMaxRequestBytes)
@@ -464,7 +495,7 @@ func RootUploadActivityPrizeImage(c *gin.Context) {
 			respondActivityError(c, service.ErrTicketImageTooLarge)
 			return
 		}
-		common.ApiErrorMsg(c, "上传表单解析失败")
+		common.ApiErrorI18n(c, i18n.MsgActivityUploadFormInvalid)
 		return
 	}
 	form := c.Request.MultipartForm
@@ -472,19 +503,19 @@ func RootUploadActivityPrizeImage(c *gin.Context) {
 
 	files := form.File["file"]
 	if len(files) == 0 {
-		common.ApiErrorMsg(c, "请选择要上传的图片")
+		common.ApiErrorI18n(c, i18n.MsgActivityUploadFileRequired)
 		return
 	}
 	fh := files[0]
 	f, err := fh.Open()
 	if err != nil {
-		common.ApiErrorMsg(c, "读取上传图片失败")
+		common.ApiErrorI18n(c, i18n.MsgActivityUploadReadFailed)
 		return
 	}
 	raw, err := io.ReadAll(io.LimitReader(f, service.TicketImageMaxUploadBytes+1))
 	_ = f.Close()
 	if err != nil {
-		common.ApiErrorMsg(c, "读取上传图片失败")
+		common.ApiErrorI18n(c, i18n.MsgActivityUploadReadFailed)
 		return
 	}
 	if len(raw) > service.TicketImageMaxUploadBytes {
@@ -507,13 +538,16 @@ type rootResetRoundRequest struct {
 	RestoreStock bool `json:"restore_stock"`
 }
 
-// RootResetActivityRound POST /api/activity/admin/rounds/reset (Root only)
+// RootResetActivityRound POST /api/activity/admin/rounds/reset (Root only, session-only)
 func RootResetActivityRound(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
 	var req rootResetRoundRequest
 	if c.Request.ContentLength != 0 {
 		if err := common.DecodeJson(c.Request.Body, &req); err != nil && !errors.Is(err, io.EOF) {
-			common.ApiErrorMsg(c, "请求参数格式错误")
+			common.ApiErrorI18n(c, i18n.MsgActivityInvalidParams)
 			return
 		}
 	}
@@ -536,12 +570,15 @@ type rootAdjustChancesRequest struct {
 	Remark   string `json:"remark"`
 }
 
-// RootAdjustActivityUserDraws POST /api/activity/admin/chances/adjust (Root only)
+// RootAdjustActivityUserDraws POST /api/activity/admin/chances/adjust (Root only, session-only)
 func RootAdjustActivityUserDraws(c *gin.Context) {
+	if !requireActivitySession(c, i18n.MsgActivityAdminSessionRequired) {
+		return
+	}
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
 	var req rootAdjustChancesRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
-		common.ApiErrorMsg(c, "调整参数格式错误")
+		common.ApiErrorI18n(c, i18n.MsgActivityInvalidAdjustParams)
 		return
 	}
 	targetUserId := req.UserId
@@ -556,7 +593,7 @@ func RootAdjustActivityUserDraws(c *gin.Context) {
 		return
 	}
 	if len([]rune(strings.TrimSpace(req.Remark))) > 255 {
-		common.ApiErrorMsg(c, "备注不能超过 255 个字符")
+		common.ApiErrorI18n(c, i18n.MsgActivityAdjustRemarkTooLong)
 		return
 	}
 

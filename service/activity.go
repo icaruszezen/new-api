@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 )
 
@@ -117,10 +118,10 @@ func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.Activ
 	trimmedTitle := strings.TrimSpace(input.Title)
 	trimmedMenuTitle := strings.TrimSpace(input.MenuTitle)
 	if len([]rune(trimmedMenuTitle)) > 64 {
-		return nil, fmt.Errorf("%w：菜单标题不能超过 64 个字符", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityMenuTitleTooLong, nil)
 	}
 	if len([]rune(trimmedTitle)) > 128 {
-		return nil, fmt.Errorf("%w：活动标题不能超过 128 个字符", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityTitleTooLong, nil)
 	}
 	syncedTitle := trimmedTitle
 	if syncedTitle == "" {
@@ -131,40 +132,40 @@ func SaveActivityConfig(input ActivityConfigInput, operatorId int) (*model.Activ
 		syncedMenuTitle = string(menuRunes[:64])
 	}
 	if len([]rune(input.RulesMarkdown)) > 20000 {
-		return nil, fmt.Errorf("%w：活动规则说明过长", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityRulesTooLong, nil)
 	}
 	if input.StartTime < 0 || input.EndTime < 0 {
-		return nil, fmt.Errorf("%w：活动时间不能为负数", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityTimeNegative, nil)
 	}
 	if input.StartTime > 0 && input.EndTime > 0 && input.EndTime <= input.StartTime {
-		return nil, fmt.Errorf("%w：活动结束时间必须晚于开始时间", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityEndBeforeStart, nil)
 	}
 	if input.DailyFreeDraws < 0 || input.DailyFreeDraws > model.ActivityMaxDailyFreeDraws {
-		return nil, fmt.Errorf("%w：每日免费抽奖次数超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityDailyFreeOutOfRange, nil)
 	}
 	if input.FreeDrawMinAccountDays < 0 || input.FreeDrawMinAccountDays > model.ActivityMaxFreeMinAccountDays {
-		return nil, fmt.Errorf("%w：免费抽奖最低注册天数超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityFreeMinDaysOutOfRange, nil)
 	}
 	if input.FreeDrawMinTopupQuota < 0 || input.FreeDrawMinTopupQuota >= common.MaxWalletQuota {
-		return nil, fmt.Errorf("%w：免费抽奖最低历史充值额度超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityFreeMinTopupOutOfRange, nil)
 	}
 	if input.InviteRewardDraws < 0 || input.InviteRewardDraws > model.ActivityMaxRewardDraws {
-		return nil, fmt.Errorf("%w：邀请赠送抽奖次数超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityInviteRewardOutOfRange, nil)
 	}
 	if input.InviteTopupMinQuota < 0 || input.InviteTopupMinQuota >= common.MaxWalletQuota {
-		return nil, fmt.Errorf("%w：被邀请人最低充值门槛超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityInviteTopupOutOfRange, nil)
 	}
 	if input.InviteMaxDraws < 0 || input.InviteMaxDraws > model.ActivityMaxCapDraws {
-		return nil, fmt.Errorf("%w：邀请获次上限超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityInviteMaxOutOfRange, nil)
 	}
 	if input.TopupThresholdQuota < 0 || input.TopupThresholdQuota >= common.MaxWalletQuota {
-		return nil, fmt.Errorf("%w：充值门槛额度超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityTopupThresholdOutOfRange, nil)
 	}
 	if input.TopupRewardDraws < 0 || input.TopupRewardDraws > model.ActivityMaxRewardDraws {
-		return nil, fmt.Errorf("%w：充值赠送抽奖次数超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityTopupRewardOutOfRange, nil)
 	}
 	if input.TopupMaxDraws < 0 || input.TopupMaxDraws > model.ActivityMaxCapDraws {
-		return nil, fmt.Errorf("%w：充值获次上限超出允许范围", ErrActivityInvalidConfig)
+		return nil, model.NewActivityI18nError(ErrActivityInvalidConfig, i18n.MsgActivityTopupMaxOutOfRange, nil)
 	}
 
 	cfg := &model.ActivityConfig{

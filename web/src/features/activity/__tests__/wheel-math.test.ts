@@ -87,8 +87,12 @@ describe('wheel-math', () => {
     expect(getSectorTextColor('#C81E2B')).toBe('#FFFDF7')
   })
 
-  test('truncateSectorLabel shortens long labels with ellipsis', () => {
+  test('truncateSectorLabel shortens long labels by CJK/ASCII display width', () => {
     expect(truncateSectorLabel('VIP', 5)).toBe('VIP')
-    expect(truncateSectorLabel('Mechanical Keyboard', 6)).toBe('Mecha…')
+    expect(truncateSectorLabel('定制机械键盘', 7)).toBe('定制机械键盘')
+    expect(truncateSectorLabel('$0.5 幸运红包', 7)).toBe('$0.5 幸运红包')
+    expect(truncateSectorLabel('$50 算力大礼包', 7)).toBe('$50 算力大礼包')
+    expect(truncateSectorLabel('VIP 专属纪念徽章', 7)).toBe('VIP 专属纪念…')
+    expect(truncateSectorLabel('Mechanical Keyboard', 6)).toBe('Mechanical…')
   })
 })

@@ -240,7 +240,7 @@ export function MyRecordsCard() {
                       <td className='px-4 py-3.5'>
                         {record.redeem_code ? (
                           <div className='flex items-center gap-1.5'>
-                            <code className='rounded-[7px] border border-amber-300/65 bg-amber-50/75 px-2.5 py-0.5 font-mono text-xs font-semibold text-[#881337] dark:border-amber-300/25 dark:bg-[#14070B] dark:text-amber-100'>
+                            <code className='rounded-[7px] border border-amber-300/65 bg-amber-50/75 px-2.5 py-0.5 font-mono text-xs font-semibold whitespace-nowrap text-[#881337] dark:border-amber-300/25 dark:bg-[#14070B] dark:text-amber-100'>
                               {record.redeem_code}
                             </code>
                             <CopyButton

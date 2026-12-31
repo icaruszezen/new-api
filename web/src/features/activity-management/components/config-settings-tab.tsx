@@ -315,45 +315,21 @@ export function ConfigSettingsTab(props: ConfigSettingsTabProps) {
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='space-y-1.5'>
               <Label>{t('Start Time')}</Label>
-              <div className='flex items-center gap-2'>
-                <DateTimePicker
-                  value={startDate}
-                  onChange={setStartDate}
-                  placeholder={t('Select start time (optional)')}
-                  className='flex-1'
-                />
-                {startDate && (
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='ghost'
-                    onClick={() => setStartDate(undefined)}
-                  >
-                    {t('Clear')}
-                  </Button>
-                )}
-              </div>
+              <DateTimePicker
+                value={startDate}
+                onChange={setStartDate}
+                placeholder={t('Select start time (optional)')}
+                className='w-full'
+              />
             </div>
             <div className='space-y-1.5'>
               <Label>{t('End Time')}</Label>
-              <div className='flex items-center gap-2'>
-                <DateTimePicker
-                  value={endDate}
-                  onChange={setEndDate}
-                  placeholder={t('Select end time (optional)')}
-                  className='flex-1'
-                />
-                {endDate && (
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='ghost'
-                    onClick={() => setEndDate(undefined)}
-                  >
-                    {t('Clear')}
-                  </Button>
-                )}
-              </div>
+              <DateTimePicker
+                value={endDate}
+                onChange={setEndDate}
+                placeholder={t('Select end time (optional)')}
+                className='w-full'
+              />
             </div>
           </div>
 

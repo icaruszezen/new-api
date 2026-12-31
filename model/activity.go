@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 
 	"gorm.io/gorm"
@@ -57,9 +58,8 @@ const (
 	ActivityMaxAdjustDelta        = 10000
 	ActivityMaxDailyFreeDraws     = 1000
 	ActivityMaxRewardDraws        = 1000
-	ActivityMaxCapDraws              = 100000
-	ActivityMaxFreeMinAccountDays    = 3650
-	ActivityDefaultFallbackPrizeName = "保底奖励"
+	ActivityMaxCapDraws           = 100000
+	ActivityMaxFreeMinAccountDays = 3650
 
 	activityStatusCacheTTL       = 5 * time.Second
 	activityImageCacheMaxEntries = 32
@@ -70,8 +70,8 @@ var (
 	ErrActivityDisabled         = errors.New("activity is not enabled")
 	ErrActivityNotStarted       = errors.New("activity has not started yet")
 	ErrActivityEnded            = errors.New("activity has ended")
-	ErrActivityInvalidPrizePool = errors.New("奖池配置无效")
-	ErrActivityPrizeConflict    = errors.New("奖品库存或配置已发生变化，请刷新后重试")
+	ErrActivityInvalidPrizePool = errors.New("invalid activity prize pool")
+	ErrActivityPrizeConflict    = errors.New("activity prize configuration or stock changed")
 	ErrActivityNoDrawChances    = errors.New("no draw chances remaining")
 	ErrActivityRecordNotFound   = errors.New("activity draw record not found")
 	ErrActivityInvalidClaimOp   = errors.New("invalid activity claim operation")
@@ -81,6 +81,39 @@ var (
 	ErrActivityInsufficientDraw = errors.New("user has insufficient bonus draws to deduct")
 	ErrActivityInvalidDelta     = errors.New("invalid draw adjustment delta")
 )
+
+// ActivityI18nError wraps a sentinel activity error with a backend i18n message
+// key and optional template arguments so controllers can return localized copy
+// while preserving errors.Is matching on Base.
+type ActivityI18nError struct {
+	Base error
+	Key  string
+	Data map[string]any
+}
+
+func NewActivityI18nError(base error, key string, data map[string]any) error {
+	return &ActivityI18nError{Base: base, Key: key, Data: data}
+}
+
+func (e *ActivityI18nError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if e.Key != "" {
+		return fmt.Sprintf("%v: %s", e.Base, e.Key)
+	}
+	if e.Base != nil {
+		return e.Base.Error()
+	}
+	return ""
+}
+
+func (e *ActivityI18nError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Base
+}
 
 const activityRedeemAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
@@ -162,8 +195,8 @@ type ActivityPrize struct {
 	Quota           int     `json:"quota" gorm:"type:int;default:0"`
 	ProbabilityBps  int     `json:"probability_bps" gorm:"type:int;not null"`
 	Probability     float64 `json:"probability" gorm:"-"`
-	TotalStock      int     `json:"total_stock" gorm:"type:int;default:-1"`
-	RemainingStock  int     `json:"remaining_stock" gorm:"type:int;default:-1"`
+	TotalStock      int     `json:"total_stock" gorm:"type:int"`
+	RemainingStock  int     `json:"remaining_stock" gorm:"type:int"`
 	UnlimitedStock  bool    `json:"unlimited_stock" gorm:"-"`
 	ImageId         int     `json:"image_id" gorm:"type:int;default:0"`
 	Color           string  `json:"color" gorm:"type:varchar(32)"`
@@ -650,7 +683,7 @@ func ResetActivityRound(operatorId int, restoreStock bool) (*ActivityConfig, err
 
 func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 	if len(prizes) == 0 || len(prizes) > ActivityMaxPrizes {
-		return fmt.Errorf("%w：奖品数量须在 1 到 %d 个之间", ErrActivityInvalidPrizePool, ActivityMaxPrizes)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeCountRange, map[string]any{"Max": ActivityMaxPrizes})
 	}
 	totalBps := 0
 	hasFiniteStock := false
@@ -659,17 +692,17 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 		p := prizes[i]
 		name := strings.TrimSpace(p.Name)
 		if name == "" || len([]rune(name)) > 128 {
-			return fmt.Errorf("%w：请填写有效的奖品名称（不超过 128 字）", ErrActivityInvalidPrizePool)
+			return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeNameInvalid, nil)
 		}
 		if len([]rune(p.Description)) > 512 {
-			return fmt.Errorf("%w：奖品说明不能超过 512 字", ErrActivityInvalidPrizePool)
+			return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeDescTooLong, nil)
 		}
 		color := strings.TrimSpace(p.Color)
 		if color != "" && !activityHexColorPattern.MatchString(color) {
-			return fmt.Errorf("%w：扇区颜色必须为合法的十六进制色值（如 #15B597）", ErrActivityInvalidPrizePool)
+			return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeColorInvalid, nil)
 		}
 		if p.ProbabilityBps < 0 || p.ProbabilityBps > ActivityTotalProbabilityBps {
-			return fmt.Errorf("%w：奖品爆率必须在 0%%~100%% 之间", ErrActivityInvalidPrizePool)
+			return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeProbRange, nil)
 		}
 		totalBps += p.ProbabilityBps
 		switch p.Type {
@@ -679,28 +712,28 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 			if !p.UnlimitedStock && p.TotalStock >= 0 {
 				hasFiniteStock = true
 				if p.RemainingStock < 0 || p.RemainingStock > p.TotalStock {
-					return fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
+					return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeStockInvalid, nil)
 				}
 			}
 		case ActivityPrizeTypeQuota:
 			if p.Quota <= 0 || p.Quota >= common.MaxWalletQuota {
-				return fmt.Errorf("%w：额度奖品的奖励额度超出允许范围", ErrActivityInvalidPrizePool)
+				return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeQuotaOutOfRange, nil)
 			}
 			if !p.UnlimitedStock && p.TotalStock >= 0 {
 				hasFiniteStock = true
 				if p.RemainingStock < 0 || p.RemainingStock > p.TotalStock {
-					return fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
+					return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeStockInvalid, nil)
 				}
 			}
 		default:
-			return fmt.Errorf("%w：不支持的奖品类型", ErrActivityInvalidPrizePool)
+			return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeTypeUnsupported, nil)
 		}
 	}
 	if totalBps != ActivityTotalProbabilityBps {
-		return fmt.Errorf("%w：所有奖品爆率总和必须严格等于 100.00%%", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeProbSumExact, nil)
 	}
 	if hasFiniteStock && !hasThanks {
-		return fmt.Errorf("%w：配置限量库存奖品时至少需包含 1 个「谢谢参与」扇区", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeFiniteNeedsThanks, nil)
 	}
 	return nil
 }
@@ -708,21 +741,21 @@ func ValidateActivityPrizePool(prizes []ActivityPrize) error {
 func ValidateActivityFallbackPrize(fallback ActivityFallbackPrizeConfig, prizes []ActivityPrize) error {
 	name := strings.TrimSpace(fallback.Name)
 	if len([]rune(name)) > 128 {
-		return fmt.Errorf("%w：保底奖品名称不能超过 128 字", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityFallbackNameTooLong, nil)
 	}
 	desc := strings.TrimSpace(fallback.Description)
 	if len([]rune(desc)) > 512 {
-		return fmt.Errorf("%w：保底奖品说明不能超过 512 字", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityFallbackDescTooLong, nil)
 	}
 	if fallback.MinQuota < 0 || fallback.MaxQuota < 0 ||
 		fallback.MinQuota >= common.MaxWalletQuota || fallback.MaxQuota >= common.MaxWalletQuota {
-		return fmt.Errorf("%w：保底奖品额度超出允许范围", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityFallbackQuotaOutOfRange, nil)
 	}
 	if !fallback.Enabled {
 		return nil
 	}
 	if fallback.MinQuota <= 0 || fallback.MaxQuota <= 0 || fallback.MaxQuota < fallback.MinQuota {
-		return fmt.Errorf("%w：开启保底奖品时，保底额度须大于 0 且最大额度不能小于最小额度", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityFallbackQuotaRangeInvalid, nil)
 	}
 	hasThanks := false
 	for i := range prizes {
@@ -732,7 +765,7 @@ func ValidateActivityFallbackPrize(fallback ActivityFallbackPrizeConfig, prizes 
 		}
 	}
 	if !hasThanks {
-		return fmt.Errorf("%w：开启保底奖品时至少需包含 1 个「谢谢参与」扇区", ErrActivityInvalidPrizePool)
+		return NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityFallbackNeedsThanks, nil)
 	}
 	return nil
 }
@@ -772,7 +805,7 @@ func resolveUpdatedPrizeStock(prev ActivityPrize, item ActivityPrize) (int, int,
 			return 0, 0, false, ErrActivityPrizeConflict
 		}
 		if item.RemainingStock < 0 || item.RemainingStock > item.TotalStock {
-			return 0, 0, false, fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
+			return 0, 0, false, NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeStockInvalid, nil)
 		}
 		return item.TotalStock, item.RemainingStock, true, nil
 	}
@@ -787,7 +820,7 @@ func resolveUpdatedPrizeStock(prev ActivityPrize, item ActivityPrize) (int, int,
 		newTotal := prev.TotalStock + delta
 		newRemaining := prev.RemainingStock + delta
 		if newTotal < 0 || newRemaining < 0 || newRemaining > newTotal {
-			return 0, 0, false, fmt.Errorf("%w：调整后的库存不能小于 0 或超出总库存", ErrActivityInvalidPrizePool)
+			return 0, 0, false, NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeStockDeltaInvalid, nil)
 		}
 		return newTotal, newRemaining, true, nil
 	}
@@ -804,7 +837,7 @@ func resolveUpdatedPrizeStock(prev ActivityPrize, item ActivityPrize) (int, int,
 
 	if item.StockEdited {
 		if item.TotalStock < 0 || item.RemainingStock < 0 || item.RemainingStock > item.TotalStock {
-			return 0, 0, false, fmt.Errorf("%w：剩余库存不能大于总库存或小于 0", ErrActivityInvalidPrizePool)
+			return 0, 0, false, NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeStockInvalid, nil)
 		}
 		return item.TotalStock, item.RemainingStock, true, nil
 	}
@@ -813,7 +846,7 @@ func resolveUpdatedPrizeStock(prev ActivityPrize, item ActivityPrize) (int, int,
 	totalDiff := item.TotalStock - prev.TotalStock
 	newRemaining := prev.RemainingStock + totalDiff
 	if newRemaining < 0 || newRemaining > item.TotalStock {
-		return 0, 0, false, fmt.Errorf("%w：总库存缩减后剩余库存不足，请刷新后重新调整", ErrActivityInvalidPrizePool)
+		return 0, 0, false, NewActivityI18nError(ErrActivityInvalidPrizePool, i18n.MsgActivityPrizeStockShrinkInsufficient, nil)
 	}
 	return item.TotalStock, newRemaining, true, nil
 }
@@ -1556,11 +1589,7 @@ func executeActivityDrawWithFuncs(userId int, rollFn func() (int, error), fallba
 				return ErrActivityInvalidPrizePool
 			}
 			recordQuota = rolledQuota
-			if customName := strings.TrimSpace(cfg.FallbackPrizeName); customName != "" {
-				recordName = customName
-			} else {
-				recordName = ActivityDefaultFallbackPrizeName
-			}
+			recordName = strings.TrimSpace(cfg.FallbackPrizeName)
 			selected.Name = recordName
 			selected.Quota = recordQuota
 			if customDesc := strings.TrimSpace(cfg.FallbackPrizeDescription); customDesc != "" {
@@ -1658,7 +1687,11 @@ func executeActivityDrawWithFuncs(userId int, rollFn func() (int, error), fallba
 	if creditedQuota > 0 {
 		if awardedIsFallback {
 			syncCreditUserQuotaCache(userId, creditedQuota, "activity fallback prize")
-			RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得保底额度奖励 %s（奖品：%s）", logger.LogQuota(creditedQuota), awardedPrize.Name))
+			if awardedPrize.Name != "" {
+				RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得保底额度奖励 %s（奖品：%s）", logger.LogQuota(creditedQuota), awardedPrize.Name))
+			} else {
+				RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得保底额度奖励 %s", logger.LogQuota(creditedQuota)))
+			}
 		} else {
 			syncCreditUserQuotaCache(userId, creditedQuota, "activity prize")
 			RecordLog(userId, LogTypeSystem, fmt.Sprintf("活动抽奖获得额度奖励 %s（奖品：%s）", logger.LogQuota(creditedQuota), awardedPrize.Name))
@@ -2208,7 +2241,7 @@ func GetUserActivityRecords(userId int, onlyWinners bool, pageInfo *common.PageI
 func GetAdminActivityRecords(filter ActivityAdminRecordFilter, pageInfo *common.PageInfo) ([]ActivityDrawRecord, int64, error) {
 	query := DB.Model(&ActivityDrawRecord{})
 
-	if filter.OnlyWinners {
+	if filter.OnlyWinners && (filter.ClaimStatus == nil || *filter.ClaimStatus != ActivityClaimStatusNone) {
 		query = query.Where("(prize_type <> ? OR claim_status <> ?)", ActivityPrizeTypeThanks, ActivityClaimStatusNone)
 	}
 	if filter.RoundId > 0 {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -25,6 +26,7 @@ import (
 
 func setupActivityControllerTestDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	require.NoError(t, i18n.Init())
 	gin.SetMode(gin.TestMode)
 	prevDB, prevLogDB := model.DB, model.LOG_DB
 	prevRedis := common.RedisEnabled
@@ -107,14 +109,51 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 	adminUser := createTicketControllerUser(t, db, "normaladmin", common.RoleAdminUser)
 	normalUser := createTicketControllerUser(t, db, "guest1", common.RoleCommonUser)
 
-	// 1. Disabled activity rejects overview.
-	rec := serveTicketRequest(t, GetActivityOverview, normalUser, ticketTestRequest{
+	decodeJSONBody := func(rec *httptest.ResponseRecorder) struct {
+		Success bool   `json:"success"`
+		Message string `json:"message"`
+	} {
+		t.Helper()
+		var resp struct {
+			Success bool   `json:"success"`
+			Message string `json:"message"`
+		}
+		require.NoError(t, common.Unmarshal(rec.Body.Bytes(), &resp), rec.Body.String())
+		return resp
+	}
+
+	// 1. Disabled activity rejects overview with localized messages.
+	rec := serveActivitySessionRequest(t, GetActivityOverview, normalUser, ticketTestRequest{
 		method: http.MethodGet,
 		target: "/api/activity/overview",
-	})
+	}, map[string]string{"Accept-Language": "en"}, true)
 	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "Activity is currently unavailable", decodeJSONBody(rec).Message)
 
-	// 2. Root uploads a valid PNG prize image.
+	rec = serveActivitySessionRequest(t, GetActivityOverview, normalUser, ticketTestRequest{
+		method: http.MethodGet,
+		target: "/api/activity/overview",
+	}, map[string]string{"Accept-Language": "zh-CN"}, true)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Equal(t, "活动暂未开放", decodeJSONBody(rec).Message)
+
+	// 2. Root uploads a valid PNG prize image (session required; PAT rejected).
+	var patUploadBody bytes.Buffer
+	patWriter := multipart.NewWriter(&patUploadBody)
+	patPart, err := patWriter.CreateFormFile("file", "gift.png")
+	require.NoError(t, err)
+	_, err = patPart.Write(makeActivityPNG(t))
+	require.NoError(t, err)
+	require.NoError(t, patWriter.Close())
+	rec = serveActivitySessionRequest(t, RootUploadActivityPrizeImage, rootUser, ticketTestRequest{
+		method:      http.MethodPost,
+		target:      "/api/activity/admin/images",
+		body:        &patUploadBody,
+		contentType: patWriter.FormDataContentType(),
+	}, map[string]string{"Accept-Language": "en"}, false)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+	assert.Contains(t, decodeJSONBody(rec).Message, "browser login session")
+
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", "gift.png")
@@ -123,12 +162,12 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, writer.Close())
 
-	rec = serveTicketRequest(t, RootUploadActivityPrizeImage, rootUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, RootUploadActivityPrizeImage, rootUser, ticketTestRequest{
 		method:      http.MethodPost,
 		target:      "/api/activity/admin/images",
 		body:        &body,
 		contentType: writer.FormDataContentType(),
-	})
+	}, nil, true)
 	uploadResp := decodeTicketResponse(t, rec)
 	require.True(t, uploadResp.Success, uploadResp.Message)
 	var uploadedImg model.ActivityPrizeImage
@@ -158,14 +197,15 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 	_, err = svgPart.Write([]byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`))
 	require.NoError(t, err)
 	require.NoError(t, svgWriter.Close())
-	rec = serveTicketRequest(t, RootUploadActivityPrizeImage, rootUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, RootUploadActivityPrizeImage, rootUser, ticketTestRequest{
 		method:      http.MethodPost,
 		target:      "/api/activity/admin/images",
 		body:        &svgBody,
 		contentType: svgWriter.FormDataContentType(),
-	})
+	}, map[string]string{"Accept-Language": "en"}, true)
 	svgResp := decodeTicketResponse(t, rec)
 	assert.False(t, svgResp.Success)
+	assert.Contains(t, svgResp.Message, "PNG, JPEG, GIF and WebP")
 
 	// 4. Root saves prizes (100% total) and enables activity.
 	prizesPayload, err := common.Marshal(map[string]any{
@@ -180,12 +220,12 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	rec = serveTicketRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
 		method:      http.MethodPut,
 		target:      "/api/activity/admin/prizes",
 		body:        bytes.NewReader(prizesPayload),
 		contentType: "application/json",
-	})
+	}, nil, true)
 	require.True(t, decodeTicketResponse(t, rec).Success)
 
 	now := time.Now().Unix()
@@ -199,12 +239,12 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 		"daily_free_draws": 1,
 	})
 	require.NoError(t, err)
-	rec = serveTicketRequest(t, RootUpdateActivityConfig, rootUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, RootUpdateActivityConfig, rootUser, ticketTestRequest{
 		method:      http.MethodPut,
 		target:      "/api/activity/admin/config",
 		body:        bytes.NewReader(cfgPayload),
 		contentType: "application/json",
-	})
+	}, nil, true)
 	require.True(t, decodeTicketResponse(t, rec).Success)
 
 	// 5. User fetches referenced image with nosniff + sandbox CSP + ETag headers, and If-None-Match returns 304.
@@ -254,36 +294,48 @@ func TestActivityControllerFullFlowAndSecurityGuards(t *testing.T) {
 	require.True(t, verifyResp.Success)
 
 	claimBody, _ := common.Marshal(map[string]string{"remark": "Delivered via WeChat"})
-	rec = serveTicketRequest(t, AdminClaimActivityRecord, adminUser, ticketTestRequest{
+	// PAT call to AdminClaimActivityRecord must be rejected with 403.
+	rec = serveActivitySessionRequest(t, AdminClaimActivityRecord, adminUser, ticketTestRequest{
 		method:      http.MethodPost,
 		target:      fmt.Sprintf("/api/activity/admin/records/%d/claim", drawResult.Record.Id),
 		body:        bytes.NewReader(claimBody),
 		contentType: "application/json",
 		params:      gin.Params{{Key: "id", Value: fmt.Sprintf("%d", drawResult.Record.Id)}},
-	})
+	}, nil, false)
+	assert.Equal(t, http.StatusForbidden, rec.Code)
+
+	rec = serveActivitySessionRequest(t, AdminClaimActivityRecord, adminUser, ticketTestRequest{
+		method:      http.MethodPost,
+		target:      fmt.Sprintf("/api/activity/admin/records/%d/claim", drawResult.Record.Id),
+		body:        bytes.NewReader(claimBody),
+		contentType: "application/json",
+		params:      gin.Params{{Key: "id", Value: fmt.Sprintf("%d", drawResult.Record.Id)}},
+	}, nil, true)
 	claimResp := decodeTicketResponse(t, rec)
 	require.True(t, claimResp.Success)
 
 	// Revoke without remark must fail.
 	emptyRevoke, _ := common.Marshal(map[string]string{"remark": "   "})
-	rec = serveTicketRequest(t, AdminRevokeActivityRecordClaim, adminUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, AdminRevokeActivityRecordClaim, adminUser, ticketTestRequest{
 		method:      http.MethodPost,
 		target:      fmt.Sprintf("/api/activity/admin/records/%d/revoke", drawResult.Record.Id),
 		body:        bytes.NewReader(emptyRevoke),
 		contentType: "application/json",
 		params:      gin.Params{{Key: "id", Value: fmt.Sprintf("%d", drawResult.Record.Id)}},
-	})
-	assert.False(t, decodeTicketResponse(t, rec).Success)
+	}, map[string]string{"Accept-Language": "en"}, true)
+	emptyRevokeResp := decodeTicketResponse(t, rec)
+	assert.False(t, emptyRevokeResp.Success)
+	assert.Equal(t, "Please provide a reason for revoking this claim", emptyRevokeResp.Message)
 
 	// Revoke with remark succeeds.
 	validRevoke, _ := common.Marshal(map[string]string{"remark": "Mistakenly marked"})
-	rec = serveTicketRequest(t, AdminRevokeActivityRecordClaim, adminUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, AdminRevokeActivityRecordClaim, adminUser, ticketTestRequest{
 		method:      http.MethodPost,
 		target:      fmt.Sprintf("/api/activity/admin/records/%d/revoke", drawResult.Record.Id),
 		body:        bytes.NewReader(validRevoke),
 		contentType: "application/json",
 		params:      gin.Params{{Key: "id", Value: fmt.Sprintf("%d", drawResult.Record.Id)}},
-	})
+	}, nil, true)
 	revokeResp := decodeTicketResponse(t, rec)
 	require.True(t, revokeResp.Success)
 
@@ -315,13 +367,15 @@ func TestActivityControllerFallbackPrizeFlow(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	rec := serveTicketRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
+	rec := serveActivitySessionRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
 		method:      http.MethodPut,
 		target:      "/api/activity/admin/prizes",
 		body:        bytes.NewReader(badPayload),
 		contentType: "application/json",
-	})
-	assert.False(t, decodeTicketResponse(t, rec).Success)
+	}, map[string]string{"Accept-Language": "en"}, true)
+	badFallbackResp := decodeTicketResponse(t, rec)
+	assert.False(t, badFallbackResp.Success)
+	assert.Contains(t, badFallbackResp.Message, "Thanks")
 
 	// 2. Save 100% thanks pool with fallback prize enabled.
 	goodPayload, err := common.Marshal(map[string]any{
@@ -342,12 +396,12 @@ func TestActivityControllerFallbackPrizeFlow(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
-	rec = serveTicketRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, RootUpdateActivityPrizes, rootUser, ticketTestRequest{
 		method:      http.MethodPut,
 		target:      "/api/activity/admin/prizes",
 		body:        bytes.NewReader(goodPayload),
 		contentType: "application/json",
-	})
+	}, nil, true)
 	require.True(t, decodeTicketResponse(t, rec).Success)
 
 	// 3. Enable activity via RootUpdateActivityConfig and confirm fallback settings survive.
@@ -360,12 +414,12 @@ func TestActivityControllerFallbackPrizeFlow(t *testing.T) {
 		"daily_free_draws": 1,
 	})
 	require.NoError(t, err)
-	rec = serveTicketRequest(t, RootUpdateActivityConfig, rootUser, ticketTestRequest{
+	rec = serveActivitySessionRequest(t, RootUpdateActivityConfig, rootUser, ticketTestRequest{
 		method:      http.MethodPut,
 		target:      "/api/activity/admin/config",
 		body:        bytes.NewReader(cfgPayload),
 		contentType: "application/json",
-	})
+	}, nil, true)
 	require.True(t, decodeTicketResponse(t, rec).Success)
 
 	// 4. Overview exposes fallback configuration to frontend.

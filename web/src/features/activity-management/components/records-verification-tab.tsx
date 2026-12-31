@@ -321,7 +321,7 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                   <div className='space-y-1'>
                     <div className='flex flex-wrap items-center gap-2'>
                       <p className='font-semibold'>
-                        {verifiedRecord.prize_name}
+                        {verifiedRecord.prize_name || t('Guaranteed Prize')}
                       </p>
                       <ClaimStatusBadge record={verifiedRecord} />
                       {verifiedRecord.is_fallback && (
@@ -351,7 +351,7 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                     </p>
                     {verifiedRecord.redeem_code && (
                       <div className='flex items-center gap-1.5'>
-                        <code className='bg-background rounded border px-2 py-0.5 font-mono text-xs font-semibold'>
+                        <code className='bg-background rounded border px-2 py-0.5 font-mono text-xs font-semibold whitespace-nowrap'>
                           {verifiedRecord.redeem_code}
                         </code>
                         <CopyButton value={verifiedRecord.redeem_code} />
@@ -485,6 +485,9 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
               onValueChange={(value) => {
                 if (value !== null) {
                   setClaimStatusFilter(value)
+                  if (value === String(ACTIVITY_CLAIM_STATUS.NONE)) {
+                    setOnlyWinners(false)
+                  }
                   setPage(1)
                 }
               }}
@@ -551,6 +554,12 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                 checked={onlyWinners}
                 onCheckedChange={(checked) => {
                   setOnlyWinners(checked)
+                  if (
+                    checked &&
+                    claimStatusFilter === String(ACTIVITY_CLAIM_STATUS.NONE)
+                  ) {
+                    setClaimStatusFilter('all')
+                  }
                   setPage(1)
                 }}
               />
@@ -641,7 +650,7 @@ export function RecordsVerificationTab(props: RecordsVerificationTabProps) {
                         <TableCell>
                           {record.redeem_code ? (
                             <div className='flex items-center gap-1'>
-                              <code className='bg-muted rounded px-1.5 py-0.5 font-mono text-xs font-semibold'>
+                              <code className='bg-muted rounded px-1.5 py-0.5 font-mono text-xs font-semibold whitespace-nowrap'>
                                 {record.redeem_code}
                               </code>
                               <CopyButton value={record.redeem_code} />

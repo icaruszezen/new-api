@@ -878,7 +878,7 @@ function ActivityPageContent() {
                         <div className='space-y-1.5'>
                           <Progress
                             value={topupProgressPercent}
-                            className='h-1.5 bg-red-200/60 dark:bg-white/[0.08] [&>[data-slot=progress-indicator]]:bg-gradient-to-r [&>[data-slot=progress-indicator]]:from-[#C81E2B] [&>[data-slot=progress-indicator]]:to-[#F59E0B]'
+                            className='[&_[data-slot=progress-indicator]]:bg-gradient-to-r [&_[data-slot=progress-indicator]]:from-[#C81E2B] [&_[data-slot=progress-indicator]]:to-[#F59E0B] [&_[data-slot=progress-track]]:h-1.5 [&_[data-slot=progress-track]]:bg-red-200/60 dark:[&_[data-slot=progress-track]]:bg-white/[0.08]'
                           />
                           <p className='text-muted-foreground font-mono text-[11px] tabular-nums'>
                             {t(

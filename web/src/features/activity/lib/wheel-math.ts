@@ -141,10 +141,42 @@ export function formatCountdownParts(diffSeconds: number): {
   return { days, hours, minutes, seconds }
 }
 
+function charDisplayUnits(ch: string): number {
+  return /[\u1100-\u115f\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff00-\uff60\uffe0-\uffe6]/.test(
+    ch
+  )
+    ? 2
+    : 1
+}
+
+/**
+ * Truncates a wheel sector label by display width (wide CJK/fullwidth = 2 units,
+ * ASCII/narrow = 1 unit) against a budget of `maxChars * 2` units so mixed
+ * numbers/English + Chinese prize names fit naturally without premature clipping.
+ */
 export function truncateSectorLabel(label: string, maxChars: number): string {
   const chars = [...label.trim()]
-  if (chars.length <= maxChars) {
+  const maxUnits = Math.max(2, Math.floor(maxChars) * 2)
+  let totalUnits = 0
+  for (const ch of chars) {
+    totalUnits += charDisplayUnits(ch)
+  }
+  if (totalUnits <= maxUnits) {
     return chars.join('')
   }
-  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`
+  const ellipsisBudget = maxUnits - 2
+  let used = 0
+  let kept = ''
+  for (const ch of chars) {
+    const w = charDisplayUnits(ch)
+    if (used + w > ellipsisBudget) {
+      break
+    }
+    used += w
+    kept += ch
+  }
+  if (!kept && chars.length > 0) {
+    kept = chars[0]
+  }
+  return `${kept.trimEnd()}…`
 }

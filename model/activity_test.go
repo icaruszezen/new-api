@@ -758,7 +758,7 @@ func TestActivityDrawFallbackPrizeFixedRangeDegradeAndFilters(t *testing.T) {
 	assert.True(t, res3.Record.IsFallback)
 	assert.Equal(t, prizes[0].Id, res3.Record.OriginalPrizeId)
 	assert.Equal(t, prizes[1].Id, res3.Record.PrizeId)
-	assert.Equal(t, ActivityDefaultFallbackPrizeName, res3.Record.PrizeName)
+	assert.Equal(t, "", res3.Record.PrizeName)
 	assert.Equal(t, 6500, res3.Record.PrizeQuota)
 	assert.Equal(t, ActivityClaimStatusAutoIssued, res3.Record.ClaimStatus)
 	assert.Equal(t, "Sector desc", res3.Prize.Description)
@@ -854,4 +854,86 @@ func TestActivityTitleAndMenuTitleSync(t *testing.T) {
 	assert.Equal(t, "Spring Wheel", savedLegacy.Title)
 	assert.Equal(t, "Spring Wheel", savedLegacy.MenuTitle)
 	assert.Equal(t, "Spring Wheel", GetActivityStatusSummary().MenuTitle)
+}
+
+func TestActivityCreateZeroStockPrizesAndAdminThanksFilter(t *testing.T) {
+	db := setupActivityTestDB(t)
+	now := time.Date(2026, 5, 1, 10, 0, 0, 0, time.UTC)
+	SetActivityNowFuncForTest(func() time.Time { return now })
+
+	user := &User{
+		Username: "zero_stock_player",
+		Password: "secret",
+		Role:     common.RoleCommonUser,
+		Status:   common.UserStatusEnabled,
+		Group:    "default",
+		AffCode:  "zsp1",
+	}
+	require.NoError(t, db.Create(user).Error)
+
+	// P0-1 regression: creating new limited-stock prizes with total_stock=0 or remaining_stock=0
+	// must persist literal 0 rather than falling back to -1 (unlimited or invalid negative stock).
+	created, err := ReplaceActivityPrizes([]ActivityPrize{
+		{
+			Name:           "Zero Total Gift",
+			Type:           ActivityPrizeTypeManual,
+			ProbabilityBps: 5000,
+			TotalStock:     0,
+			RemainingStock: 0,
+			UnlimitedStock: false,
+		},
+		{
+			Name:           "Depleted Gift",
+			Type:           ActivityPrizeTypeManual,
+			ProbabilityBps: 5000,
+			TotalStock:     1,
+			RemainingStock: 0,
+			UnlimitedStock: false,
+		},
+		{
+			Name:           "Thanks",
+			Type:           ActivityPrizeTypeThanks,
+			ProbabilityBps: 0,
+			TotalStock:     -1,
+			RemainingStock: -1,
+			UnlimitedStock: true,
+		},
+	})
+	require.NoError(t, err)
+	require.Len(t, created, 3)
+
+	assert.Equal(t, 0, created[0].TotalStock)
+	assert.Equal(t, 0, created[0].RemainingStock)
+	assert.False(t, created[0].UnlimitedStock)
+
+	assert.Equal(t, 1, created[1].TotalStock)
+	assert.Equal(t, 0, created[1].RemainingStock)
+	assert.False(t, created[1].UnlimitedStock)
+
+	_, err = SaveActivityConfig(&ActivityConfig{
+		Visible:        true,
+		Title:          "Zero Stock Wheel",
+		StartTime:      now.Add(-time.Hour).Unix(),
+		EndTime:        now.Add(time.Hour).Unix(),
+		DailyFreeDraws: 2,
+	})
+	require.NoError(t, err)
+
+	// Drawing against a newly created 0-remaining prize must degrade cleanly to Thanks without pool errors.
+	drawRes, err := executeActivityDrawWithRoll(user.Id, func() (int, error) { return 6000, nil })
+	require.NoError(t, err)
+	assert.True(t, drawRes.Degraded)
+	assert.Equal(t, ActivityPrizeTypeThanks, drawRes.Record.PrizeType)
+	assert.Equal(t, ActivityClaimStatusNone, drawRes.Record.ClaimStatus)
+
+	// P1-1 regression: explicit claim_status=0 (Thanks) must still return Thanks records even if OnlyWinners=true.
+	thanksStatus := ActivityClaimStatusNone
+	records, total, err := GetAdminActivityRecords(ActivityAdminRecordFilter{
+		OnlyWinners: true,
+		ClaimStatus: &thanksStatus,
+	}, &common.PageInfo{Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	assert.Equal(t, int64(1), total)
+	require.Len(t, records, 1)
+	assert.Equal(t, drawRes.Record.Id, records[0].Id)
 }
